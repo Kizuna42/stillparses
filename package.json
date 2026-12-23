@@ -1,0 +1,46 @@
+{
+  "name": "stillparses",
+  "version": "0.1.0",
+  "description": "Shows the smallest payload that a Zod schema change rejects, accepts or reads differently.",
+  "keywords": [
+    "zod",
+    "schema",
+    "breaking-changes",
+    "compatibility",
+    "differential-testing",
+    "cli",
+    "typescript"
+  ],
+  "license": "MIT",
+  "author": "Kizuna Ishino (https://github.com/Kizuna42)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kizuna42/stillparses.git"
+  },
+  "bugs": "https://github.com/Kizuna42/stillparses/issues",
+  "homepage": "https://github.com/Kizuna42/stillparses#readme",
+  "type": "module",
+  "bin": {
+    "stillparses": "dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "esbuild": "^0.28.0",
+    "zod": "^4.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.0",
+    "acorn": "^8.19.0",
+    "typescript": "^7.1.0"
+  }
+}
