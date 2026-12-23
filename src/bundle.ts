@@ -128,7 +128,8 @@ async function attempt(tree: Tree, outdir: string, real: ReadonlySet<string>, ev
     // Zod is compiled on its own, so that it can be prepared before anything uses it.
     if (libraries.size) {
       const entryPoints = Object.fromEntries([...libraries].map(([path, name]) => [name, path]));
-      await build({ ...OPTIONS, absWorkingDir: tree.root, entryPoints, outdir, splitting: true });
+      const { outputFiles } = await build({ ...OPTIONS, write: false, absWorkingDir: tree.root, entryPoints, outdir, splitting: true });
+      await Promise.all(outputFiles.map(({ path, contents }) => writeFile(path, contents)));
     }
     result.libraries = Object.fromEntries([...libraries.values()].map((name) => [name, join(outdir, name + '.mjs')]));
     const nameOf = (path: string) => own(tree, resolve(tree.root, path.replace(/^(?:broken|loose):(.*)\?$/, '$1')));

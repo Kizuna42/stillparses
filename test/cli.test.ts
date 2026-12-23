@@ -663,17 +663,33 @@ test('recorded payloads and data for the old version', () => {
   assert.match(run(root, '--base', 'main', '--payloads', 'log.jsonl').err, /log\.jsonl:2 is not JSON/);
 });
 
-test('being stopped halfway', { skip: process.platform === 'win32' && 'there are no signals' }, async () => {
+test('being stopped halfway', { skip: process.platform === 'win32' && 'there are no signals' }, async (context) => {
   const waiting = (most: number) => "import { z } from 'zod';\nexport const a = z.string().max(" + most + ');\nawait new Promise(() => {});\n';
   const root = repository({ 'a.ts': waiting(9) }, { 'a.ts': waiting(5) });
   const temporary = put({});
-  const child = spawn(process.execPath, [CLI, '--base', 'main'], { cwd: root, env: { ...process.env, TMPDIR: temporary }, stdio: 'ignore' });
-  const modules = () => readdirSync(temporary).map((name) => join(temporary, name, 'modules', 'older')).some(existsSync);
-  for (let tries = 0; !modules() && tries < 300; tries++) await sleep(50);
-  assert.ok(modules());
-  child.kill('SIGTERM');
-  assert.deepEqual(await once(child, 'exit'), [143, null]);
-  assert.deepEqual(readdirSync(temporary), []);
+  // npm keeps something there as well, which is its own business.
+  const work = () => readdirSync(temporary).filter((name) => name.startsWith('stillparses-'));
+  const until = async (condition: () => boolean) => {
+    for (let tries = 0; !condition() && tries < 300; tries++) await sleep(50);
+    assert.ok(condition());
+  };
+  const stop = async (args: string[], env: Record<string, string>, ready: () => boolean) => {
+    const child = spawn(process.execPath, [CLI, ...args], { cwd: root, env: { ...process.env, ...env, TMPDIR: temporary }, stdio: 'ignore' });
+    await until(ready);
+    child.kill('SIGTERM');
+    assert.deepEqual(await once(child, 'exit'), [143, null]);
+    assert.deepEqual(work(), []);
+  };
+  await stop(['--base', 'main'], {}, () => work().map((name) => join(temporary, name, 'modules', 'older')).some(existsSync));
+
+  // A registry that never answers. npm would go on waiting for it, and then write to a directory that is gone.
+  let waitingFor = 0;
+  const server = createServer((socket) => (waitingFor++, socket.resume().on('error', () => {}).on('close', () => waitingFor--))).listen(0, '127.0.0.1');
+  context.after(() => server.close());
+  await once(server, 'listening');
+  const registry = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/';
+  await stop(['a@1.0.0', 'a@2.0.0'], { npm_config_registry: registry, npm_config_noproxy: '127.0.0.1' }, () => waitingFor > 0);
+  await until(() => waitingFor === 0);
 });
 
 test('questions that make no sense', () => {
