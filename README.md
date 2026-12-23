@@ -1,0 +1,219 @@
+# stillparses
+
+Does yesterday's payload still parse?
+
+`stillparses` compares two versions of the [Zod](https://zod.dev) schemas in a project, such as a pull request and `main`. It prints the smallest payloads that the old version accepts and that the new one rejects or reads differently.
+
+It is meant for schemas that check data older than the code: rows in the database, queued jobs, webhooks that are sent again, browser tabs that have been open since Monday. That data was valid for the last release, and TypeScript cannot see it.
+
+```
+$ stillparses 92953e1e..51587319 --only upsertApiKey
+Accepted before, rejected now
+
+  upsertApiKeySchema  apps/api/src/schemas/api-keys.ts:4
+    {"name":"a","scopes":["chat.read"]}
+    scopes[]: Invalid option: expected one of "bank-accounts.read"|"bank-accounts.write"|"customers.read"|"customers.write"|…
+    also "chat.write", "insights.read"
+    api-keys.ts did not change, but apps/api/src/utils/scopes.ts did
+```
+
+This is [midday](https://github.com/midday-ai/midday) between March and June 2026. The file with the schema is the same in both commits. Three strings were removed from a list in another file, and the diff of that file does not say which payloads depend on it. The change may well have been intended.
+
+## Try it
+
+In a repository that uses Zod 3 or 4, with Node.js 22.18 or later:
+
+```sh
+npx --allow-git=root github:Kizuna42/stillparses --base main
+```
+
+On this page, `stillparses` is short for `npx --allow-git=root github:Kizuna42/stillparses`. It is not on the npm registry yet. npm 12 needs `--allow-git` to install from GitHub, and older versions do not mind it.
+
+| Command | Compares |
+| --- | --- |
+| `stillparses --base main` | your working tree with the commit where it branched off `main` |
+| `stillparses v1.2.0..v1.3.0` | two commits |
+| `stillparses ai@5.0.86 ai@5.0.93` | two published versions of a package |
+| `stillparses old.ts new.ts` | two files, or two directories |
+| `stillparses --zod 4` | the same code on the Zod that it uses now and on the latest Zod 4 |
+| `stillparses --zod 3.25.76..4` | the same code on two versions of Zod |
+
+There is nothing to configure. In a subdirectory, only the schemas in there are compared. `--help` has all options.
+
+The exit code is 0 if nothing was found, and 1 if old data is no longer read the same way. It is 2 if something that changed could not be checked, for example a file that does not load, and if there was something to compare but nothing was compared. Other things that could not be checked are listed at the end, but they do not change the exit code.
+
+### In pull requests
+
+On GitHub Actions:
+
+```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 0
+- uses: actions/setup-node@v7
+  with:
+    node-version: 24
+- run: npm ci
+- run: npx --yes --allow-git=root github:Kizuna42/stillparses#v0.1.0 --base "origin/$GITHUB_BASE_REF"
+```
+
+It also runs without `npm ci`, but then on its own copy of Zod instead of yours, and without the rules that need another package.
+
+A change that is intended fails as well. `--ignore 'upsertApiKeySchema:scopes[]'` accepts it. Once it is merged, both versions have it, and the option can go. `--ignore src/legacy.ts` leaves out a whole file, for example one that does not load.
+
+<details>
+<summary>The output of <code>--json</code></summary>
+
+```jsonc
+{
+  "version": "0.1.0",
+  "zod": { "older": [{ "version": "4.6.7", "installed": false }], "newer": [{ "version": "4.6.7", "installed": false }] },
+  "compared": 1,
+  "notCompared": 0, // schemas that were found, but for which there is a reason in "notChecked"
+  "payloads": 74,
+  "ignored": 0, // findings that --ignore left out
+  "findings": [
+    {
+      "kind": "rejected", // or "changed", or with --forward "accepted"
+      "schema": "upsertApiKeySchema",
+      "file": "apps/api/src/schemas/api-keys.ts",
+      "line": 4,
+      "path": "scopes[]",
+      "reason": "Invalid option: expected one of …",
+      "values": ["\"chat.read\"", "\"chat.write\"", "\"insights.read\""],
+      "payload": { "name": "a", "scopes": ["chat.read"] }, // missing if JSON cannot hold it, as with a date
+      "code": "{\"name\":\"a\",\"scopes\":[\"chat.read\"]}", // the same as JavaScript
+      "through": ["apps/api/src/utils/scopes.ts"], // what changed, if the file of the schema did not
+      "missing": [] // packages in the rules of the schema that were not loaded
+    }
+  ],
+  "notChecked": [
+    "The upgrade of Zod from ^4.3.5 to ^4.3.6, as both versions ran on 4.6.7. To compare them: --zod 4.3.5..4.3.6",
+    "Zod is not installed here, so this ran on the copy that comes with stillparses, version 4.6.7"
+  ]
+}
+```
+
+</details>
+
+## What it reports
+
+- **Accepted before, rejected now.**
+- **Accepted before and now, with a different result.** A field that is dropped, another default, a string that is trimmed.
+- **Rejected before, accepted now.** Old data is not affected, but a server that still runs the old version is. A single line tells how many schemas do this. `--forward` shows them, and then they count for the exit code, too.
+
+A new optional field is not reported, since old data does not have it.
+
+Whether a finding is a bug depends on the data that exists. stillparses cannot know whether a client still sends `chat.read`.
+
+## Moving to Zod 4
+
+`--zod 4` leaves your code as it is and changes only the version of Zod. This is [Dub](https://github.com/dubinc/dub.link) in January 2026, one commit before it moved to Zod 4:
+
+```
+$ stillparses --zod 4 --only domains.ts#updateDomainBodySchema
+Accepted before and now, with a different result
+
+  updateDomainBodySchema  apps/web/lib/zod/schemas/domains.ts:170
+    {}
+    archived: was missing, is now false
+    leaving out rules that use file-type
+```
+
+Nothing was installed for this, hence the last line. The schema is `createDomainBodySchema.partial()`. In Zod 4, a default also fills in a key that is missing from a partial object. The route behind it writes the result to the database, so a request that changes something else about an archived domain now unarchives it as well ([reported](https://github.com/dubinc/dub.link/issues/4808)). The types are the same, so `tsc` has nothing to say about it.
+
+If the upgrade is already in your working tree, name both versions, as in `--zod 3.25.76..4`.
+
+## How it works
+
+1. It looks for modules with schemas. With `--base` or two commits, only those matter that changed, or that import something that did. Tests and examples are left out unless you add `--tests`.
+2. esbuild compiles both versions, together with the Zod that is installed. In place of the other packages there are stand-ins: objects that can be called and read in any way, and that do nothing. So no server starts, and nothing connects to a database. Only packages that the rule of a schema uses are loaded for real, if they are installed.
+3. Child processes load the modules and collect the schemas, exported or not. `validator('json', z.object({ … }))` in the middle of a route counts as well.
+4. Schemas are paired by file and name. Files that were renamed are followed.
+5. The definitions of both versions tell which payloads are worth a try: the smallest and the fullest that the old version accepts, and then one change after another. A field is missing or null, every choice is taken, limits are tried from both sides. For a `refine`, the constants in its code are used, so one that compares with 30 gets 29, 30 and 31.
+6. Both versions parse each payload, with a clock that stands at the start of today and random numbers that repeat. When they disagree, the payload is reduced until nothing more can be left out.
+
+## What it cannot see
+
+This is a search and not a proof. "No difference found" means that none of the payloads showed one. If a rule only breaks when several fields have particular values at once, stillparses will often miss it.
+
+- A schema that a function makes from its arguments, such as `(max) => z.string().max(max)`, is listed but not checked.
+- Schemas are paired by name. One that is renamed counts as removed, and so does one in a route whose path changes, since its name is `post("/users").validator("json")`.
+- A module matters if it uses Zod or derives something from a schema that it imports, as in `User.extend({ … })`. One that only passes a schema to a function, as in `paginated(User)`, is not looked at.
+- For some rules it finds no value that passes, for example if there is a checksum. The schema is listed then, and `--payloads file.jsonl` can add real payloads, one per line. The output may show values from them.
+- If a package is not installed, the rules that use it are left out, and so are schemas that come from it, such as those of `drizzle-zod`.
+- Generated code that git ignores, such as a Prisma client, is taken from the working tree for both versions. A change in it goes unnoticed.
+- Schemas in `.vue`, `.svelte` and `.astro` files are not read, and neither are those of other libraries than Zod 3 and 4.
+- A submodule is a repository of its own. If it changed, it is listed but not looked at.
+
+Every run ends with a list of what was not checked.
+
+**It runs your code.** The modules that it looks at are executed, in both versions. They run without environment variables, network or access to your files, so that a script that is loaded by accident does no damage. A file that is imported is compiled in, wherever it is. This is no protection against code that is written to do harm. Only use it on repositories that you trust.
+
+## Other tools
+
+If you already have JSON Schemas, look at [jsoncompat](https://github.com/ostrowr/jsoncompat) first. It can tell that two versions are compatible, which stillparses never can. A JSON Schema does not contain everything that a Zod schema does, though. Here are twelve small changes, picked by hand, in both. For jsoncompat 0.6.0 the schemas went through `z.toJSONSchema()`, as [`bench/cases.ts`](bench/cases.ts) has it.
+
+| Change | jsoncompat | stillparses |
+| --- | --- | --- |
+| An optional field is added | compatible | nothing |
+| A required field is added | incompatible `{"a":"GA87Z"}` | rejected `{"a":"a"}` |
+| A choice is removed | incompatible `{"role":"editor"}` | rejected `{"role":"editor"}` |
+| `.max(80)` is added | unknown | rejected `{"name":"a".repeat(81)}` |
+| null is no longer allowed | incompatible `{"note":null}` | rejected `{"note":null}` |
+| `z.string()` becomes `z.email()` | incompatible `{"to":"GA87Z"}` | rejected `{"to":"a"}` |
+| `z.object()` becomes `z.strictObject()` | unknown | rejected `{"a":"a","undeclaredKey":1}` |
+| A field is removed | compatible | changed `{"a":"a","b":"a"}`<br>b: is now dropped |
+| A default changes | compatible | changed `{}`<br>limit: 20 is now 50 |
+| `.trim().min(1)` replaces `.min(1)` | compatible | rejected `{"title":" "}`<br>changed `{"title":" a "}`<br>title: " a " is now "a" |
+| A `refine` is added | compatible | rejected `{"minutes":1}` |
+| A `transform` changes | compatible | changed `{"tags":","}`<br>tags: ["",""] is now [","] |
+
+"unknown" means that jsoncompat can neither rule out a problem nor give an example.
+
+- [zod-compare](https://github.com/lawvs/zod-compare) compares the definitions of two Zod schemas and tells whether they are the same or compatible.
+- [contracts](https://github.com/HoshinoTatsuya/contracts) keeps snapshots of the schemas that you declare as contracts between repositories.
+- [schemawitness](https://github.com/dcz66614/schemawitness) also runs two versions on the same payloads, for JSON Schema.
+- [trpc-diff](https://github.com/mattiacerutti/trpc-diff) turns tRPC routers into OpenAPI to compare them. [zodkit](https://github.com/JSONbored/zodkit), now archived, compared the source of Zod 3 schemas.
+- Notion [compares the TypeScript types](https://www.notion.com/blog/how-notion-catches-breaking-schema-changes) of its schemas.
+- [ai-fuzz-corpus](https://github.com/sambitmallick/ai-fuzz-corpus) and [zod-upgrade-gotchas](https://github.com/FightJs/zod-upgrade-gotchas) are about moving to Zod 4.
+
+## Does it read real code?
+
+These ten public repositories were picked before stillparses had run on any of them. Each was compared with itself about three months earlier (two for cal.diy), and nothing was installed.
+
+| Repository | Modules | Did not load | Schemas | Compared | With all rules | Payloads | Seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| calcom/cal.diy | 546 | 0 | 822 | 778 (94.6%) | 721 (87.7%) | 19,278 | 17 |
+| documenso/documenso | 590 | 2 | 1,047 | 965 (92.1%) | 701 (66.9%) | 75,295 | 16 |
+| Infisical/infisical | 2,056 | 0 | 6,176 | 5,790 (93.7%) | 4,656 (75.3%) | 1,202,962 | 159 |
+| novuhq/novu | 741 | 0 | 1,255 | 1,193 (95%) | 1,191 (94.9%) | 1,097,756 | 88 |
+| lobehub/lobehub | 731 | 0 | 1,649 | 1,572 (95.3%) | 1,565 (94.9%) | 313,040 | 65 |
+| baptisteArno/typebot.io | 329 | 0 | 870 | 825 (94.8%) | 783 (90%) | 232,802 | 52 |
+| n8n-io/n8n | 1,337 | 0 | 2,557 | 2,370 (92.6%) | 2,361 (92.3%) | 641,037 | 105 |
+| cline/cline | 71 | 0 | 276 | 270 (97.8%) | 270 (97.8%) | 53,395 | 10 |
+| vercel/ai | 515 | 0 | 853 | 781 (91.5%) | 781 (91.5%) | 62,912 | 14 |
+| mastra-ai/mastra | 2,612 | 0 | 6,537 | 6,304 (96.4%) | 6,297 (96.3%) | 597,311 | 111 |
+| **Total** | 9,528 | 2 | 22,042 | 20,848 (94.5%) | 19,326 (87.6%) | 4,295,788 | 637 |
+
+"Compared" means that both versions of a schema ran on the same payloads, or that they are defined the same way. "With all rules" leaves out those where a rule needs a package that is not installed. Most of the schemas that could not be compared sit inside a function and depend on its arguments.
+
+On the very first run, only eight of the ten finished, with about 95% of their schemas compared. Infisical has a script that asks a question again and again until it gets an answer, and mastra a loop that reads from Redis until something arrives. Neither ends when a stand-in answers. That is fixed, and so is what else came up on the way, so these ten are not unseen any more.
+
+Of the 20,848 schemas, 1,391 no longer read old data the same way. Most of these changes were probably intended. They were not checked one by one.
+
+This took eleven minutes on 4 CPUs with 6 GB of memory. [`bench/unseen.txt`](bench/unseen.txt) has the commits, and `node bench/lab.ts clones bench/unseen.txt` repeats it.
+
+## Development
+
+```sh
+npm ci
+npm run check          # types and tests
+node src/cli.ts --help # no build needed
+```
+
+`src/check.ts` is the place to start: it goes from two versions of a project to a report. The code was written with [Claude Code](https://claude.com/claude-code).
+
+## License
+
+[MIT](LICENSE)
