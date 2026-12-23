@@ -1,0 +1,311 @@
+import type { Issue, Model, Schema } from './model.ts';
+import { ANY, EACH, show, showPath } from './show.ts';
+import { explained, standInLabel } from './stand-in.ts';
+import { restart } from './steady.ts';
+import { accepts, along, at, CHOICE, choicesOf, isPlain, isWaiting, ranked, STRANGER, unwrap } from './walk.ts';
+
+/**
+ * rejected: the old version accepts a payload that the new one rejects. Data written before the change is at risk.
+ * accepted: the other way round. Code that still runs the old version is at risk.
+ * changed: both accept the payload, but the result is not the same.
+ */
+export type Kind = 'rejected' | 'accepted' | 'changed';
+
+/** One way in which the versions differ for a payload. */
+export interface Note {
+  kind: Kind;
+  path: PropertyKey[];
+  /** What the payload has in that place. */
+  there: unknown;
+  /** What the rejecting version says, or how the result changed. */
+  reason: string;
+  /** The value, if it is not one of the choices. The type of the value, if that is wrong. */
+  value: string | undefined;
+}
+
+export interface Look {
+  /** Whether the old version accepts the payload. */
+  accepted: boolean;
+  /** What differs, under a signature that is the same for every payload with the same trouble. */
+  notes: Map<string, Note>;
+}
+
+type Outcome = { ok: true; value: unknown } | { ok: false; issues: Issue[] };
+
+export interface Conditions {
+  /** Shows what depends on random numbers. */
+  seed?: number;
+  /** The payload is not made up. So it is evidence, even with keys in it that no version knows. */
+  recorded?: boolean;
+}
+
+/** Runs one payload through both versions and says what differs. */
+export async function look(older: Model, newer: Model, payload: unknown, { seed = 1, recorded = false }: Conditions = {}): Promise<Look> {
+  return judge(older, newer, payload, await run(older.schema, payload, seed), await run(newer.schema, payload, seed), recorded);
+}
+
+/** The same for schemas that answer at once. For the others the result is undefined. */
+export function glance(older: Model, newer: Model, payload: unknown): Look | undefined {
+  const before = runNow(older.schema, payload, 1);
+  const after = before && runNow(newer.schema, payload, 1);
+  return after && judge(older, newer, payload, before, after, false);
+}
+
+function judge(older: Model, newer: Model, payload: unknown, before: Outcome, after: Outcome, recorded: boolean): Look {
+  const notes = new Map<string, Note>();
+  if (before.ok && after.ok) {
+    const found = [...differences(before.value, after.value)];
+    if (!found.length || !(recorded || declares(older, payload))) return { accepted: true, notes };
+    for (const difference of found) {
+      const steps = along(older, difference.path, payload);
+      const path = general(difference.path, steps);
+      const strange = path.includes(STRANGER);
+      // A key that is new in the result is an addition, not a change.
+      if (!('before' in difference) && !strange && !steps.every(({ outer, inner }) => inner && outer?.kind !== 'anything')) continue;
+      if (isDoubtful(older, steps) || isDoubtful(newer, along(newer, difference.path, payload))) continue;
+      const how = !('after' in difference) ? 'dropped' : !('before' in difference) ? 'added' : 'changed';
+      const there = at(payload, difference.path);
+      const reason = how === 'added' ? (there === undefined ? 'was missing' : 'was dropped') + ', is now ' + show(difference.after, true)
+        : how === 'changed' ? show(difference.before, true) + ' is now ' + show(difference.after, true)
+        : there === undefined ? 'was ' + show(difference.before, true) + ', is now missing' : 'is now dropped';
+      const where = strange ? path.slice(0, path.indexOf(STRANGER)) : path;
+      notes.set(['changed', how, strange, ...where.map(String)].join('|'), {
+        kind: 'changed',
+        path: where,
+        there: strange ? STRANGER : there,
+        reason: strange ? (how === 'dropped' ? 'undeclared keys are now dropped' : 'undeclared keys are now kept') : reason,
+        value: undefined,
+      });
+    }
+  } else if (before.ok !== after.ok) {
+    const kind = before.ok ? 'rejected' : 'accepted';
+    const [writer, reader] = before.ok ? [older, newer] : [newer, older];
+    if (!recorded && !declares(writer, payload)) return { accepted: before.ok, notes };
+    const { issues } = (before.ok ? after : before) as { issues: Issue[] };
+    for (const issue of issues.flatMap((one) => explain({ ...one, message: String(one.message) }, reader, payload))) {
+      const place = follow(payload, issue.path);
+      if (isDoubtful(writer, along(writer, place, payload))) continue;
+      const path = general(place, along(reader, place, payload));
+      const there = issue.there ?? at(payload, place);
+      const limit = issue.minimum ?? issue.maximum ?? issue.format ?? issue.validation ?? issue.expected ?? '';
+      const code = issue.code === 'custom' ? template(issue.message, payload) : String(issue.code);
+      // Several rules can say the same, such as two patterns, or two refinements without a message.
+      const rule = issue.rule ?? issue.pattern ?? (issue.validation === 'regex' ? issue.message : '');
+      notes.set([kind, code, rule, typeof limit === 'object' ? show(limit) : limit, ...path.map(String)].join('|'), {
+        kind,
+        path,
+        there,
+        reason: explained(issue.message),
+        value: CHOICE.test(code) ? show(there, true) : code === 'invalid_type' ? typeOf(there) : undefined,
+      });
+    }
+  }
+  return { accepted: before.ok, notes };
+}
+
+function typeOf(value: unknown): string {
+  return value === null ? 'null' : Array.isArray(value) ? 'array' : value instanceof Date ? 'date' : typeof value;
+}
+
+/** A message without what it quotes from the payload, so that the same rule has the same signature each time. */
+function template(message: string, payload: unknown): string {
+  const quotes = new Set([...show(payload).matchAll(/"(?:[^"\\]|\\.)*"/g)].map(([quote]) => JSON.parse(quote) as string));
+  let text = message;
+  for (const quote of [...quotes].sort((a, b) => b.length - a.length)) {
+    // Single letters follow below. A key such as id must not be cut out of the word invalid.
+    if (quote.length > 100) text = text.replaceAll(quote, '…');
+    else if (!/^\w?$/.test(quote)) text = text.replace(new RegExp((/^\w/.test(quote) ? '\\b' : '') + quote.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&') + (/\w$/.test(quote) ? '\\b' : ''), 'g'), '…');
+  }
+  return text.replace(/\b\w\b|\d+/g, '…').replace(/[\s…]+/g, ' ').replace(/(["'`])\1/g, '$1 $1');
+}
+
+/** Schemas that have asked to be waited for. */
+const waits = new WeakSet<Schema>();
+
+function runNow(schema: Schema, payload: unknown, seed: number): Outcome | undefined {
+  if (waits.has(schema)) return undefined;
+  restart(seed);
+  try {
+    return outcome(schema.safeParse(copy(payload)));
+  } catch (error) {
+    if (!isWaiting(error)) return threw(error);
+    waits.add(schema);
+    return undefined;
+  }
+}
+
+async function run(schema: Schema, payload: unknown, seed: number): Promise<Outcome> {
+  const now = runNow(schema, payload, seed);
+  if (now) return now;
+  restart(seed);
+  try {
+    return outcome(await schema.safeParseAsync(copy(payload)));
+  } catch (error) {
+    return threw(error);
+  }
+}
+
+/** What the message begins with if a schema does not even answer. */
+export const THREW = 'threw ';
+
+function threw(error: unknown): Outcome {
+  return { ok: false, issues: [{ code: 'threw', path: [], message: THREW + String(error).split('\n')[0] }] };
+}
+
+function outcome(result: ReturnType<Schema['safeParse']>): Outcome {
+  return result.success ? { ok: true, value: result.data } : { ok: false, issues: result.error.issues };
+}
+
+/** Zod 3 writes 0.value for the first value in a Map, where Zod 4 writes its key. */
+function follow(payload: unknown, path: PropertyKey[]): PropertyKey[] {
+  const found: PropertyKey[] = [];
+  let here = payload;
+  for (let index = 0; index < path.length; index++) {
+    let key = path[index]!;
+    if (here instanceof Map && !here.has(key) && typeof key === 'number' && /^(?:key|value)$/.test(String(path[index + 1]))) {
+      key = [...here.keys()][key] as PropertyKey;
+      index++;
+    }
+    found.push(key);
+    here = at(here, [key]);
+  }
+  return found;
+}
+
+/**
+ * Takes an issue apart. A failed union only says that no option matched, where the option that was meant says why. The
+ * path of the issue begins at the value, and so do those of the result.
+ */
+function explain(issue: Issue, model: Model | undefined, value: unknown): Issue[] {
+  const { path } = issue;
+  if (issue.code === 'unrecognized_keys') return (issue.keys as string[]).map((key) => (key === STRANGER ? { ...issue, message: 'undeclared keys are rejected', there: STRANGER } : { ...issue, path: [...path, key], message: 'Unrecognized key' }));
+  if (issue.code !== 'invalid_union') return [issue];
+  if (issue.discriminator && Array.isArray(issue.options)) return [choose(path, issue.options)];
+  // Zod 3 gives nested issues their full path, Zod 4 a path from the union on.
+  const nested = (issue.unionErrors as { issues: Issue[] }[] | undefined)?.map(({ issues }) => issues.map((one) => ({ ...one, path: one.path.slice(path.length) })));
+  const all = (issue.errors as Issue[][] | undefined) ?? nested ?? [];
+  if (!all.length || all.some((issues) => !issues.length)) return [issue];
+  const here = at(value, path);
+  const outer = model && (path.length ? along(model, path, value).at(-1)!.inner : model);
+  const union = outer && unwrap(outer);
+  const options = union?.kind === 'union' && union.options.length === all.length ? union.options.map((option) => option()) : [];
+  const reasons = all.map((issues, index) => issues.flatMap((one) => explain(one, options[index], here)));
+
+  // Every option wants another value in the same place, say another type of event. None of them was meant.
+  const choices = reasons.map((issues) => issues.filter((one) => CHOICE.test(String(one.code)) && one.path.length <= 1));
+  const isAt = (key: PropertyKey | undefined) => (one: Issue) => one.path[0] === key;
+  const shared = choices[0]!.find((one) => choices.every((some) => some.some(isAt(one.path[0]))));
+  if (shared) return [choose([...path, ...shared.path], choices.flatMap((some) => some.filter(isAt(shared.path[0])).flatMap(choicesOf)))];
+
+  // An option that does not even want this type of value says nothing about it.
+  const [closest] = ranked(reasons, options, here).filter((index) => reasons[index]!.some((one) => one.path.length));
+  return closest === undefined ? [issue] : reasons[closest]!.map((one) => ({ ...one, path: [...path, ...one.path] }));
+}
+
+function choose(path: PropertyKey[], choices: unknown[]): Issue {
+  const values = [...new Set(choices)];
+  return { code: 'invalid_value', path, values, message: (values.length === 1 ? 'Invalid input: expected ' : 'Invalid option: expected one of ') + values.map((value) => show(value)).join('|') };
+}
+
+/** Whether a difference comes and goes with the random numbers, in which case it says nothing about the schema. */
+export async function isRandom(version: Model, payload: unknown, note: Note): Promise<boolean> {
+  if (note.kind !== 'changed') return false;
+  const [one, two] = [await run(version.schema, payload, 1), await run(version.schema, payload, 2)];
+  if (!one.ok || !two.ok) return one.ok !== two.ok;
+  // If the value is gone now, it makes no difference that it was another one each time.
+  const isGone = note.reason.startsWith('was ') || note.reason === 'is now dropped';
+  return [...differences(one.value, two.value)].some(({ path, ...sides }) => !(isGone && 'before' in sides && 'after' in sides) && showPath(general(path, along(version, path, payload))) === showPath(note.path));
+}
+
+/** Whether a payload could have been written with this version in mind: every key in it is one that the version knows. */
+export function declares(model: Model, value: unknown): boolean {
+  const inner = unwrap(model);
+  switch (inner.kind) {
+    case 'object':
+      return !isPlain(value) || Object.entries(value).every(([key, item]) => {
+        const own = inner.keys.get(key);
+        return own ? declares(own(), item) : key === STRANGER || typeof inner.others === 'function';
+      });
+    case 'both':
+      return !isPlain(value) || Object.entries(value).every(([key, item]) => inner.sides.some((side) => declares(side(), { [key]: item })));
+    case 'union': {
+      const options = inner.options.map((option) => option());
+      const fitting = options.filter((option) => accepts(option, value));
+      return (fitting.length ? fitting : options).some((option) => declares(option, value));
+    }
+    case 'array':
+      return !Array.isArray(value) || value.every((item) => declares(inner.item(), item));
+    case 'tuple':
+      return !Array.isArray(value) || value.every((item, index) => declares(inner.items[index]?.() ?? inner, item));
+    case 'record':
+      return !isPlain(value) || Object.values(value).every((item) => declares(inner.value(), item));
+    default:
+      return true;
+  }
+}
+
+/** Whether a schema only accepts what is in this place because something it needs was not loaded. See doubt.ts. */
+function isDoubtful(model: Model, steps: Steps): boolean {
+  const models = [model, ...steps.map(({ inner }) => inner)];
+  // Everything further in passes as it is, too.
+  if (models.slice(0, -1).some((one) => one && isAny(one, isMissing))) return true;
+  const last = models.at(-1);
+  return !!last && isAny(last, (one) => one.doubts.some((doubt) => doubt.raised));
+}
+
+type Steps = ReturnType<typeof along>;
+
+function isMissing(model: Model): boolean {
+  return model.kind === 'unknown' && model.doubts.some((doubt) => doubt.raised);
+}
+
+/** Whether something is true of a schema, or of one that decides about the same value. */
+function isAny(model: Model, condition: (model: Model) => boolean, depth = 0): boolean {
+  if (condition(model)) return true;
+  if (depth > 20) return false;
+  const next = model.kind === 'wrap' ? [model.inner] : model.kind === 'pipe' ? [model.from, model.to] : model.kind === 'both' ? model.sides : model.kind === 'union' ? model.options : [];
+  return next.some((inner) => isAny(inner(), condition, depth + 1));
+}
+
+/** Replaces positions in lists and keys of records, so that the same trouble has the same path everywhere. */
+function general(path: PropertyKey[], steps: Steps): PropertyKey[] {
+  return path.map((key, index) => {
+    const { outer } = steps[index]!;
+    if (outer?.kind === 'record' || outer?.kind === 'map') return ANY;
+    return typeof key === 'number' && outer?.kind !== 'tuple' ? EACH : key;
+  });
+}
+
+interface Difference {
+  path: PropertyKey[];
+  before?: unknown;
+  after?: unknown;
+}
+
+/** Where two results differ. A key that holds undefined counts as missing. */
+export function* differences(before: unknown, after: unknown, path: PropertyKey[] = []): Generator<Difference> {
+  if (before === after || (Number.isNaN(before) && Number.isNaN(after))) return;
+  // What a package would have made of the value is not known without the package.
+  if (standInLabel(before) !== undefined || standInLabel(after) !== undefined) return;
+  if (before === undefined) yield { path, after };
+  else if (after === undefined) yield { path, before };
+  else if (Array.isArray(before) && Array.isArray(after) && before.length === after.length) {
+    for (const [index, item] of before.entries()) yield* differences(item, after[index], [...path, index]);
+  } else if (isPlain(before) && isPlain(after)) {
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) yield* differences(before[key], after[key], [...path, key]);
+  } else if (typeof before === 'function' && typeof after === 'function') return;
+  else if (show(before) !== show(after)) yield { path, before, after };
+}
+
+/** structuredClone would make dates that belong to another Date. */
+function copy(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null) return value;
+  if (Array.isArray(value)) return value.map(copy);
+  if (value instanceof Date) return new Date(+value);
+  if (value instanceof Map) return new Map([...value].map(([key, item]) => [copy(key), copy(item)]));
+  if (value instanceof Set) return new Set([...value].map(copy));
+  if (!isPlain(value)) return value;
+  const result = {};
+  for (const [key, item] of Object.entries(value)) Object.defineProperty(result, key, { value: copy(item), enumerable: true, configurable: true, writable: true });
+  return result;
+}

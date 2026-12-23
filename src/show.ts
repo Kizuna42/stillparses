@@ -1,0 +1,121 @@
+/** Text longer than this is shortened where it is only mentioned. */
+const LONG = 60;
+
+/** Values that do not tell how they were made, with the code that made them. */
+const written = new WeakMap<object, string>();
+
+/** Runs a piece of code, and remembers it as the way to write the result. */
+export function made<T extends object>(code: string, make: () => T): T {
+  const value = make();
+  written.set(value, code);
+  return value;
+}
+
+/** Writes a value the way it would be typed in JavaScript, which for plain data is JSON. */
+export function show(value: unknown, shorten = false): string {
+  if (!shorten && isJson(value)) return JSON.stringify(value);
+  const text = (inner: unknown): string => {
+    if (typeof inner === 'string') return shorten && inner.length > LONG ? brief(inner) : JSON.stringify(inner);
+    if (typeof inner === 'bigint') return inner + 'n';
+    if ((typeof inner === 'object' || typeof inner === 'function') && inner && written.has(inner)) return written.get(inner)!;
+    if (inner === null || typeof inner !== 'object') return Object.is(inner, -0) ? '-0' : typeof inner === 'function' ? '[function]' : String(inner);
+    if (Array.isArray(inner)) {
+      if (shorten && inner.length > 20) return '[' + inner.slice(0, 2).map(text).join(',') + ',… ' + inner.length.toLocaleString('en') + ' items]';
+      return '[' + inner.map(text).join(',') + ']';
+    }
+    if (inner instanceof Date) return Number.isNaN(+inner) ? 'new Date(NaN)' : 'new Date(' + JSON.stringify(inner.toISOString()) + ')';
+    if (inner instanceof Map) return 'new Map(' + text([...inner]) + ')';
+    if (inner instanceof Set) return 'new Set(' + text([...inner]) + ')';
+    if (inner instanceof RegExp) return String(inner);
+    const name = inner.constructor?.name;
+    const entries = Object.entries(inner).map(([key, item]) => JSON.stringify(key) + ':' + text(item));
+    // A URL keeps everything to itself, and so does an error. They only give a text.
+    const own = entries.length || !name || name === 'Object' ? undefined : textOf(inner);
+    return own === undefined ? (name && name !== 'Object' ? name + ' ' : '') + '{' + entries.join(',') + '}' : 'new ' + name + '(' + JSON.stringify(own) + ')';
+  };
+  return text(value);
+}
+
+/** What an object says of itself, if that is more than its class. */
+function textOf(value: object): string | undefined {
+  try {
+    const text = value instanceof Error ? value.message : String(value);
+    return /^\[object /.test(text) ? undefined : text;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Makes characters visible that a reader would not notice, or that a terminal would act on. In JavaScript the text stays the same. */
+export function visible(text: string): string {
+  return text.replace(UNSEEN, (char) => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+const UNSEEN = /[\0-\x1f\x7f-\xa0\xad\u{61c}\u{180e}\u{2000}-\u{200f}\u{2028}-\u{202f}\u{205f}-\u{206f}\u{3000}\u{feff}\u{fff0}-\u{ffff}]/gu;
+
+/** Whether JSON.stringify() keeps all of a value. It is much faster than the function above. */
+function isJson(value: unknown): boolean {
+  if (typeof value === 'string' || typeof value === 'boolean' || value === null) return true;
+  if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0);
+  if (typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.every(isJson);
+  const prototype = Object.getPrototypeOf(value);
+  if ((prototype !== Object.prototype && prototype !== null) || 'toJSON' in value) return false;
+  for (const key in value) if (!isJson((value as Record<string, unknown>)[key])) return false;
+  return true;
+}
+
+/** Writes a payload as JavaScript that can be pasted, with repeat() and fill() where the plain value would fill the screen. */
+export function showShort(value: unknown): string {
+  if (typeof value === 'string') return showText(value);
+  if (Array.isArray(value)) {
+    const items = value.map(showShort);
+    return items.length > 5 && items.every((item) => item === items[0]) ? 'Array(' + items.length + ').fill(' + items[0] + ')' : '[' + items.join(',') + ']';
+  }
+  if (value && Object.getPrototypeOf(value) === Object.prototype) return '{' + Object.entries(value).map(([key, item]) => JSON.stringify(key) + ':' + showShort(item)).join(',') + '}';
+  return show(value);
+}
+
+/** A text as the sum of its parts, some of which are one character over and over. A regular expression gives up on ten million of them. */
+function showText(text: string): string {
+  const parts: string[] = [];
+  let plain = '';
+  for (let at = 0; at < text.length; ) {
+    const char = String.fromCodePoint(text.codePointAt(at)!);
+    let end = at + char.length;
+    while (text.startsWith(char, end)) end += char.length;
+    const times = (end - at) / char.length;
+    if (times < 40) plain += text.slice(at, end);
+    else {
+      if (plain) parts.push(JSON.stringify(plain));
+      plain = '';
+      parts.push(JSON.stringify(char) + '.repeat(' + times + ')');
+    }
+    at = end;
+  }
+  if (plain || !parts.length) parts.push(JSON.stringify(plain));
+  return parts.join(' + ');
+}
+
+function brief(value: string): string {
+  return JSON.stringify(value.slice(0, 12) + '…') + ' (' + value.length.toLocaleString('en') + ' characters)';
+}
+
+/** Writes a path the way it would be typed: items[0].name */
+export function showPath(path: PropertyKey[]): string {
+  let text = '';
+  for (const key of path) {
+    if (typeof key === 'number') text += '[' + key + ']';
+    else if (key === EACH) text += '[]';
+    else if (key === ANY) text += (text && '.') + '*';
+    else if (typeof key === 'string' && /^[A-Za-z_$][\w$]*$/.test(key)) text += (text && '.') + key;
+    else text += '[' + (typeof key === 'string' ? JSON.stringify(key) : String(key)) + ']';
+  }
+  return text;
+}
+
+/** Stands for any position in a list. */
+export const EACH = Symbol('each');
+
+/** Stands for any key of a record. */
+export const ANY = Symbol('any');

@@ -1,0 +1,129 @@
+import { isRandom, look, THREW, type Kind } from './look.ts';
+import { Reader, type Schema } from './model.ts';
+import { isNew, isSimpler, Payloads, SAME_CODE, type Hints, type Limits } from './payloads.ts';
+import { equal } from './same.ts';
+import { show, showPath, showShort, visible } from './show.ts';
+import { smaller } from './shrink.ts';
+import { touched } from './stand-in.ts';
+
+export interface Finding {
+  kind: Kind;
+  /** Where in the payload, for example items[].price. Empty for the payload itself. */
+  path: string;
+  /** What the rejecting version says, or how the result changed. */
+  reason: string;
+  /** The values that are not one of the choices, or the types that are wrong. The first is the one in the payload. */
+  values: string[];
+  /** What the payload has in that place. */
+  there: string;
+  /** The smallest payload that shows it. */
+  payload: string;
+  /** The same, but with long values written as an expression. */
+  short: string;
+}
+
+export interface Comparison {
+  /** The definitions are the same and hold no code, so there was nothing to try. */
+  same: boolean;
+  /** Payloads tried on the schema or on a part of it. A part that several schemas share counts for the first one. */
+  payloads: number;
+  /** How many payloads for the whole schema the old version accepted. */
+  accepted: number;
+  /** The same for those that were given. */
+  recorded: number;
+  findings: Finding[];
+  /** Packages that this schema uses but that were not loaded. */
+  missing: string[];
+  /** There were more payloads than the limits on number and time allow. */
+  stopped: boolean;
+  /** Limits in the schema that are too large to try. */
+  beyond: number[];
+}
+
+export interface Options extends Hints, Limits {
+  /** Payloads to try in addition to the ones made up here. */
+  recorded?: unknown[];
+  /** The version of Zod that each side uses. Zod 3 does not know its own. */
+  zod?: [older: string, newer: string];
+}
+
+interface Found {
+  payload: unknown;
+  text: string;
+  values: Set<string>;
+  recorded: boolean;
+}
+
+export async function compare(older: Schema, newer: Schema, { recorded = [], zod = ['', ''], time = 8_000, ...options }: Options = {}): Promise<Comparison> {
+  const readers = zod.map((version) => new Reader(version)) as [Reader, Reader];
+  const versions = [readers[0].read(older), readers[1].read(newer)] as const;
+  if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, beyond: [] };
+  touched.clear();
+
+  const found = new Map<string, Found>();
+  const seen = new Set<string>();
+  let accepted = 0;
+  const attempt = async (payload: unknown, recorded = false) => {
+    const text = show(payload);
+    if (!isNew(seen, text)) return;
+    const result = await look(...versions, payload, { recorded });
+    if (result.accepted) accepted++;
+    for (const [signature, note] of result.notes) {
+      const known = found.get(signature) ?? { payload, text, values: new Set(), recorded };
+      if (note.value !== undefined) known.values.add(note.value);
+      found.set(signature, isSimpler(text, known.text) ? { ...known, payload, text, recorded } : known);
+    }
+  };
+  for (const payload of recorded) await attempt(payload, true);
+  const [extra, given] = [seen.size, accepted];
+  const payloads = new Payloads({ ...options, time: equal(...versions, 'same code') ? Math.min(time, SAME_CODE) : time });
+  for (const payload of payloads.all(...versions)) await attempt(payload);
+
+  let findings: Finding[] = [];
+  const until = performance.now() + 3_000;
+  for (const [signature, { payload: first, values, recorded }] of found) {
+    const shows = async (payload: unknown, seed?: number) => (await look(...versions, payload, { seed, recorded })).notes.get(signature);
+    const payload = await shrink(first, shows, until);
+    const note = await shows(payload);
+    if (!note || !(await shows(payload, 2)) || (await isRandom(versions[0], payload, note))) continue;
+    findings.push({
+      kind: note.kind,
+      path: visible(showPath(note.path)),
+      reason: visible(note.reason.replace(/\s+/g, ' ')),
+      values: [...new Set([note.value, ...values])].filter((value) => value !== undefined).map(visible),
+      there: show(note.there),
+      payload: visible(show(payload)),
+      short: visible(showShort(payload)),
+    });
+  }
+  const missing = [...new Set([...readers[0].standIns, ...readers[1].standIns, ...touched])];
+  // Whatever is missing may well be the reason for an error.
+  if (missing.length) findings = findings.filter(({ reason }) => !reason.startsWith(THREW));
+  return {
+    same: false,
+    payloads: extra + Math.max(payloads.tried, seen.size - extra),
+    accepted: Math.max(payloads.accepted, accepted),
+    recorded: given,
+    findings,
+    missing,
+    stopped: payloads.stopped,
+    beyond: [...payloads.beyond],
+  };
+}
+
+/** Makes a payload smaller for as long as it still shows the same. */
+async function shrink(payload: unknown, shows: (payload: unknown) => Promise<unknown>, until: number): Promise<unknown> {
+  let best = payload;
+  let left = 500;
+  for (let progress = true; progress && left > 0; ) {
+    progress = false;
+    for (const candidate of smaller(best)) {
+      if (left-- <= 0 || performance.now() > until) return best;
+      if (!(await shows(candidate))) continue;
+      best = candidate;
+      progress = true;
+      break;
+    }
+  }
+  return best;
+}

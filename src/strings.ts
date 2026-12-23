@@ -1,0 +1,100 @@
+import { matching, nearly } from './regex.ts';
+import { TODAY } from './steady.ts';
+
+export interface StringRules {
+  /** Names of formats, as Zod 3 or Zod 4 calls them. */
+  formats: string[];
+  patterns: RegExp[];
+  /** Every length that a check mentions. */
+  limits: number[];
+  /** Text that has to appear somewhere in the string. */
+  parts: string[];
+  coerce: boolean;
+}
+
+/** Valid examples first, then ones that validators disagree about. */
+const FORMATS: Record<string, string[]> = {
+  email: ['a@example.com', 'a.b+c@example.co.jp', 'A@EXAMPLE.COM', "o'brien@example.com", 'a@b.c', 'a@localhost', 'a..b@example.com', '.a@example.com', '\u{fc}@example.com', '"a b"@example.com', 'a@example.com '],
+  url: ['https://example.com', 'https://example.com/a?b=c#d', 'https://example.com/A?B=C', 'http://localhost:3000', 'HTTPS://EXAMPLE.COM', 'https://example.com/ a', ' https://example.com ', 'http:example.com', 'ftp://example.com', 'mailto:a@example.com', 'javascript:alert(1)', 'example.com', '/a'],
+  uuid: ['3f2504e0-4f89-41d3-9a0c-0305e82c3301', '01890a5d-ac96-774b-bcce-b302099a8057', 'c232ab00-9414-11ec-b3c8-9f6bdeced846', '3F2504E0-4F89-41D3-9A0C-0305E82C3301', '00000000-0000-0000-0000-000000000000', 'ffffffff-ffff-ffff-ffff-ffffffffffff', '11111111-1111-1111-1111-111111111111', '3f2504e0-4f89-41d3-1a0c-0305e82c3301', '3f2504e04f8941d39a0c0305e82c3301'],
+  datetime: ['2024-01-02T03:04:05Z', '2024-01-02T03:04:05.678Z', '2024-01-02T03:04:05.678901Z', '2024-01-02T03:04Z', '2024-01-02T03:04:05', '2024-01-02T03:04:05+09:00', '2024-01-02T03:04:05+0900', '2024-01-02T03:04:05+09', '2024-01-02 03:04:05Z', '2024-02-30T03:04:05Z', '2024-01-02T24:00:00Z', '2024-01-02'],
+  date: ['2024-01-02', '2024-02-29', '2023-02-29', '2024-1-2', '0000-01-01', '2024-01-02T03:04:05Z', '01/02/2024'],
+  time: ['03:04:05', '03:04:05.678', '03:04:05.678901', '03:04', '24:00:00', '3:04:05', '03:04:05Z'],
+  duration: ['P1D', 'PT1H30M', 'P1W', 'PT0.5S', 'P1.5D', '-P1D', 'P', '1 day'],
+  ipv4: ['192.0.2.1', '0.0.0.0', '256.0.0.1', '192.0.2.01', '192.0.2', '192.0.2.1/24'],
+  ipv6: ['2001:db8::1', '::1', '::', '2001:0db8:0000:0000:0000:0000:0000:0001', '::ffff:192.0.2.1', 'fe80::1%eth0', '2001:db8::/32'],
+  cidrv4: ['192.0.2.0/24', '192.0.2.0/33', '192.0.2.0'],
+  cidrv6: ['2001:db8::/32', '::/0', '2001:db8::/129', '2001:db8::'],
+  mac: ['00:1a:2b:3c:4d:5e', '00-1a-2b-3c-4d-5e', '00:1A:2B:3C:4D:5E', '001a2b3c4d5e'],
+  base64: ['YWJj', 'YQ==', 'YQ', '+/+/', '-_-_', 'YW Jj', ''],
+  base64url: ['YWJj', 'YQ', 'YQ==', '-_-_', '+/+/', ''],
+  jwt: ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl', 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl', 'a.b.c'],
+  cuid: ['cjld2cjxh0000qzrmn831i7rn', 'cjld2cj', 'CJLD2CJXH0000QZRMN831I7RN', 'ajld2cjxh0000qzrmn831i7rn'],
+  cuid2: ['tz4a98xxat96iws9zmbrgj3a', 'a', 'TZ4A98XXAT96IWS9ZMBRGJ3A', '0'],
+  ulid: ['01ARZ3NDEKTSV4RRFFQ69G5FAV', '01arz3ndektsv4rrffq69g5fav', '81ARZ3NDEKTSV4RRFFQ69G5FAV'],
+  nanoid: ['V1StGXR8_Z5jdHi6B-myT', 'V1StGXR8_Z5jdHi6B-my', 'V1StGXR8_Z5jdHi6B-myTT'],
+  xid: ['9m4e2mr0ui3e8a215n4g', '9M4E2MR0UI3E8A215N4G'],
+  ksuid: ['0ujsswThIGTUYm2K8FjOOfXtY1K'],
+  e164: ['+819012345678', '+14155552671', '14155552671', '+1 415 555 2671', '+123456'],
+  emoji: ['\u{1f600}', '\u{2764}\u{fe0f}', '\u{1f468}\u{200d}\u{1f469}', '1', '\u{1f600}\u{1f600}'],
+  credit_card: ['4242424242424242', '4242 4242 4242 4242', '4242424242424241'],
+  iban: ['GB82WEST12345698765432', 'GB82 WEST 1234 5698 7654 32', 'GB83WEST12345698765432'],
+  lowercase: ['a', 'A', 'aB'],
+  uppercase: ['A', 'a', 'aB'],
+  json_string: ['{"a":1}', '[]', 'null', '{a:1}'],
+};
+
+const ALIASES: Record<string, string[]> = { guid: ['uuid'], uuidv1: ['uuid'], uuidv4: ['uuid'], uuidv6: ['uuid'], uuidv7: ['uuid'], ip: ['ipv4', 'ipv6'], cidr: ['cidrv4', 'cidrv6'] };
+
+/** Text of every kind a plain string field may hold, so that a new rule on it does not go unnoticed. */
+const PLAIN = ['a', '', ' ', 'A', ' a ', 'a b', 'ab', '0', '1', '1.5', 'true', 'null', 'a-b', 'a_b', 'a\nb', '\u{e9}', 'e\u{301}', '日本語', '\u{1f600}', '<b>', '2024-01-02', '2024-01-02T03:04:05Z', 'a@example.com', 'https://example.com', '3f2504e0-4f89-41d3-9a0c-0305e82c3301'];
+
+const tomorrow = new Date(TODAY + 86_400_000).toISOString();
+
+/** Texts that rules often ask for. */
+export const REALISTIC = [
+  tomorrow.slice(0, 10), tomorrow, '2100-01-01', '2000-01-01', '1899-12-31',
+  'Passw0rd!', 'a@example.com', 'https://example.com', 'example.com', 'image.png', '{}', '[]', '2025-01-02', '2025-01-02T03:04:05Z', '12:30', 'UTC', 'en', 'US', 'USD',
+  '#aabbcc', '1.2.3', '127.0.0.1', '+14155550123', '0 0 * * *', '/a', 'a/b', '4242424242424242', '00000000-0000-4000-8000-000000000000',
+];
+
+/** Strings longer than this are not built. */
+export const LONGEST = 20_000_000;
+
+export function formatValues(format: string): string[] {
+  return (ALIASES[format] ?? [format]).flatMap((name) => FORMATS[name] ?? []);
+}
+
+export function stringValues(rules: StringRules): unknown[] {
+  const values: unknown[] = [];
+  const patterns = rules.patterns.map((pattern) => new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, '')));
+  const usual = rules.formats.flatMap(formatValues);
+  values.push(...usual);
+  // What a well-known format looks like is known better than from its expression.
+  for (const pattern of patterns) if (!usual.some((text) => pattern.test(text))) values.push(...matching(pattern), ...nearly(pattern));
+  // To try a limit on the length, the text has to stay valid in all other respects.
+  const valid = usual.length || patterns.length ? [...values as string[], ...REALISTIC].filter((text) => text && patterns.every((pattern) => pattern.test(text))).slice(0, 3) : [];
+  values.push(...valid);
+  const parts = rules.parts.join('');
+  if (parts) values.push(parts, `${parts}a`, `a${parts}`, `a${parts}a`, parts.toUpperCase());
+  for (const limit of rules.limits) {
+    for (const length of [limit, limit + 1, limit - 1]) {
+      if (length < 0 || length > LONGEST) continue;
+      values.push('a'.repeat(length));
+      if (parts && length > parts.length) values.push(parts + 'a'.repeat(length - parts.length), 'a'.repeat(length - parts.length) + parts);
+      if (length > 0 && length <= 1_000_000) for (const text of valid) values.push(...resized(text, length));
+    }
+  }
+  values.push(...PLAIN);
+  // What becomes text by itself may have been a number, and it still has to look like the text that is asked for.
+  if (rules.coerce) values.push(1, ...values.filter((text) => text && String(Number(text)) === text).map(Number), true, null, undefined, [], {});
+  return values;
+}
+
+/** The same text with another length. What it ends or begins with is repeated, as that is most likely to be allowed. */
+function resized(text: string, length: number): string[] {
+  const more = length - text.length;
+  if (more <= 0) return [text.slice(0, length), text.slice(-length)];
+  const longer = text + text.at(-1)!.repeat(more);
+  return text.includes('://') ? [longer] : [longer, text[0]!.repeat(more) + text];
+}
