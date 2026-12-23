@@ -4,6 +4,7 @@ import { mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { exported, type Tree } from './bundle.ts';
 import { TEST } from './check.ts';
+import { tracked } from './processes.ts';
 
 /** Installs a package into a new directory, without running anything that comes with it. Everything is in node_modules there. */
 export async function install(directory: string, spec: string): Promise<string> {
@@ -39,8 +40,7 @@ function npm(directory: string, ...args: string[]): Promise<string> {
     const options = { cwd: directory, maxBuffer: 2 ** 26, encoding: 'utf8' } as const;
     const done = (error: Error | null, stdout: string, stderr: string) => (error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout));
     // On Windows it is a script for the shell. Of the arguments, only a version is not from here, and that has no special characters.
-    if (process.platform === 'win32') exec(['npm', ...args].join(' '), options, done);
-    else execFile('npm', args, options, done);
+    tracked(process.platform === 'win32' ? exec(['npm', ...args].join(' '), options, done) : execFile('npm', args, options, done));
   });
 }
 

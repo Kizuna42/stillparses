@@ -1,8 +1,9 @@
-import { fork, type ChildProcess } from 'node:child_process';
+import { fork, type ForkOptions } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Failure, Foreign, Job, Message, Result } from './child.ts';
 import { keyOf, type Name } from './pair.ts';
+import { stopAll, tracked } from './processes.ts';
 
 export interface Outcome {
   /** Modules that did not load. */
@@ -40,14 +41,6 @@ export interface Resources {
   readable: string[];
 }
 
-/** Processes at work. None of them outlives this one. */
-const children = new Set<ChildProcess>();
-process.once('exit', stop);
-
-function stop(): void {
-  for (const child of children) child.kill('SIGKILL');
-}
-
 /** Compares the schemas of two compiled versions in some child processes. */
 export async function run(job: Omit<Job, 'share' | 'avoid' | 'skip'>, resources: Resources, report: (done: number, total: number) => void = () => {}): Promise<Outcome> {
   const outcome: Outcome = { failed: [], lost: [], gone: [], added: [], foreign: [], local: [], results: [], stuck: [] };
@@ -65,7 +58,7 @@ export async function run(job: Omit<Job, 'share' | 'avoid' | 'skip'>, resources:
     if (left().length) await part({ ...job, wanted: left().map(keyOf), share: [0, 1], avoid, skip: [] }, resources, outcome, seen, report);
   } finally {
     // If one of them fails, the others have nothing to do any more.
-    stop();
+    stopAll();
   }
   for (const schema of left()) outcome.stuck.push({ schema, reason: 'its module did not finish loading' });
   return outcome;
@@ -74,14 +67,15 @@ export async function run(job: Omit<Job, 'share' | 'avoid' | 'skip'>, resources:
 async function part(job: Job, { memory, readable }: Resources, outcome: Outcome, seen: Map<string, Name>, report: (done: number, total: number) => void): Promise<void> {
   let failures = 0;
   for (let finished = false; !finished; ) {
-    const child = fork(join(dirname(fileURLToPath(import.meta.url)), 'child' + (import.meta.url.endsWith('.ts') ? '.ts' : '.js')), {
+    const program = join(dirname(fileURLToPath(import.meta.url)), 'child' + (import.meta.url.endsWith('.ts') ? '.ts' : '.js'));
+    const options: ForkOptions = {
       // Whatever the modules do on import, they do not get the credentials of this shell. And a time means the same everywhere.
       env: { TZ: 'UTC' },
       execArgv: ['--permission', ...readable.map((path) => '--allow-fs-read=' + path), '--no-warnings', '--max-old-space-size=' + memory],
       serialization: 'advanced',
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
-    });
-    children.add(child);
+    };
+    const child = tracked(fork(program, options));
     let output = '';
     child.stderr!.on('data', (data: Buffer) => (output = (output + data).slice(0, 5000)));
 
@@ -122,7 +116,6 @@ async function part(job: Job, { memory, readable }: Resources, outcome: Outcome,
       });
       child.on('error', reject);
       child.on('exit', (code, signal) => {
-        children.delete(child);
         clearTimeout(timer);
         const how = signal ?? 'code ' + code;
         // Another process goes on without the module, or with the next schema.

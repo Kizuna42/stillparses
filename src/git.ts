@@ -3,6 +3,7 @@ import { copyFile, mkdir, stat, utimes } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Tree } from './bundle.ts';
 import { constantsOfLines } from './constants.ts';
+import { tracked } from './processes.ts';
 
 export interface Changes {
   /** Changed files by their new name. */
@@ -128,11 +129,13 @@ export class Repository {
 
 function git(directory: string, args: string[], options: { env?: Record<string, string>; input?: string } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = execFile(
-      'git',
-      ['-c', 'core.quotePath=false', '-c', 'core.fsmonitor=false', '-c', 'core.longPaths=true', ...args],
-      { cwd: directory, env: { ...process.env, ...options.env }, maxBuffer: 2 ** 30, encoding: 'utf8' },
-      (error, stdout, stderr) => (error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout)),
+    const child = tracked(
+      execFile(
+        'git',
+        ['-c', 'core.quotePath=false', '-c', 'core.fsmonitor=false', '-c', 'core.longPaths=true', ...args],
+        { cwd: directory, env: { ...process.env, ...options.env }, maxBuffer: 2 ** 30, encoding: 'utf8' },
+        (error, stdout, stderr) => (error ? reject(new Error(stderr.trim() || error.message)) : resolve(stdout)),
+      ),
     );
     // If git gives up before it has read everything, the callback above says why.
     if (options.input !== undefined) child.stdin!.on('error', () => {}).end(options.input);
