@@ -1,0 +1,326 @@
+import { parse } from 'acorn';
+import { transform, type Loader } from 'esbuild';
+import { hash } from 'node:crypto';
+import { SourceMap } from 'node:module';
+import { basename, extname } from 'node:path';
+
+type Node = { type: string; start: number; end: number } & Record<string, any>;
+
+/** Methods that turn a schema into another schema. A chain of them can be evaluated without side effects. */
+const DERIVE = new Set((
+  'and array base64 base64url brand catch catchall check cidr cuid cuid2 date datetime deepPartial default describe duration e164 email emoji ' +
+  'endsWith exactOptional exclude extend extract finite gt gte guid includes int ip ipv4 ipv6 jwt keyof length loose lowercase lt lte max merge ' +
+  'meta min multipleOf nanoid negative nonempty nonnegative nonoptional nonpositive normalize nullable nullish omit openapi optional or ' +
+  'overwrite partial passthrough pick pipe positive prefault readonly refine regex register required rest safe safeExtend size slugify ' +
+  'startsWith step strict strip superRefine time toLowerCase toUpperCase transform trim ulid unwrap uppercase url uuid uuidv4 uuidv6 uuidv7 with'
+).split(' '));
+
+/** The ones that are telling enough to try on a name that may or may not be a schema. */
+const TELLING = new Set('extend safeExtend merge pick omit partial deepPartial required strict strip passthrough catchall superRefine nullish optional nullable'.split(' '));
+
+/** The ones that run a schema. */
+const USE = /^(?:safe)?(?:parse|decode|encode)(?:Async)?$/;
+
+/** Zod itself, and packages whose functions make Zod schemas out of tables. */
+const ZOD = /^(?:zod|@zod\/mini|drizzle-zod|drizzle-orm\/zod)(?:\/|$)/;
+
+const FUNCTION = /^(?:FunctionDeclaration|FunctionExpression|ArrowFunctionExpression)$/;
+const BLOCK = /^(?:BlockStatement|ForStatement|ForInStatement|ForOfStatement|SwitchStatement|CatchClause|StaticBlock)$/;
+
+/**
+ * What a module hands over for one schema, or for a variable that may hold one. "hash" is of its source, "likely" says that
+ * it looks like a schema, and "code" gives the functions in it and what these use.
+ */
+export type Entry = [name: string, line: number, hash: string, likely: boolean, get: () => unknown, code?: () => unknown[]];
+
+interface Found {
+  name: string;
+  likely: boolean;
+  node: Node;
+  /** What to evaluate. */
+  text: string;
+}
+
+/**
+ * Lets a module hand over every schema in it: the named ones, and those written in the middle of a route, a procedure or
+ * a function. The latter are copied, which works as long as they use nothing from the function around them. Of the others
+ * it only tells the lines.
+ *
+ * It does so right at the start, since a module may never get to its end. The schemas are read later.
+ */
+export async function instrument(source: string, file: string, name: string): Promise<string> {
+  const { code, map } = await transform(source, { loader: loaderFor(file), jsx: 'automatic', target: 'es2024', logLevel: 'silent', sourcemap: 'external', sourcefile: file, tsconfigRaw: { compilerOptions: { experimentalDecorators: true } } });
+  const program = parse(code, { ecmaVersion: 'latest', sourceType: 'module', allowReturnOutsideFunction: true, allowHashBang: true }) as unknown as Node;
+  const { schemas, local } = find(program, code);
+  if (!schemas.length && !local.length) return source;
+
+  const lines = new SourceMap(JSON.parse(map));
+  const roots = zodNames(program);
+  const names = new Set([...declared(program)].filter((one) => !roots.has(one)));
+  // Helpers of the compiler come from nowhere.
+  const lineOf = (node: Node): number | undefined => {
+    const before = code.slice(0, node.start).split('\n');
+    const origin = lines.findEntry(before.length - 1, before.at(-1)!.length);
+    return 'originalLine' in origin ? origin.originalLine + 1 : undefined;
+  };
+  const entries = schemas.flatMap(({ name, likely, node, text }) => {
+    const line = lineOf(node);
+    if (line === undefined) return [];
+    const functions = hidden(node, code, names);
+    return '[' + [JSON.stringify(name), line, JSON.stringify(hash('sha1', code.slice(node.start, node.end)).slice(0, 12)), likely, '() => (' + text + ')', ...(functions ? ['() => [' + functions + ']'] : [])].join(', ') + ']';
+  });
+  const itself = entries.some((entry) => entry.includes(ITSELF)) ? 'import * as ' + ITSELF + ' from ' + JSON.stringify('./' + basename(file)) + ';' : '';
+  // All in the first line, so that the others keep their numbers.
+  const start = source.startsWith('#!') ? source.indexOf('\n') + 1 : 0;
+  return source.slice(0, start) + itself + 'globalThis.__stillparses?.(' + JSON.stringify(name) + ', [' + entries.join(', ') + '], ' + JSON.stringify(local.map(lineOf).filter((line) => line !== undefined)) + ');' + source.slice(start);
+}
+
+/** The name under which a module imports itself, to get at what it exports without a name. */
+const ITSELF = '__stillparses_itself';
+
+/** What refine() and its relatives are given, and the values of the module that these use: they tell what is worth trying. */
+function hidden(schema: Node, code: string, names: ReadonlySet<string>): string {
+  const found = new Set<string>();
+  const visit = (node: Node) => {
+    if (node.type === 'CallExpression' && CODE.test(node.callee.property?.name ?? node.callee.name)) {
+      for (const argument of node.arguments) {
+        if (FUNCTION.test(argument.type)) found.add(code.slice(argument.start, argument.end));
+        for (const name of namesIn(argument).used) if (names.has(name)) found.add(name);
+      }
+    }
+    for (const child of children(node)) visit(child);
+  };
+  visit(schema);
+  return [...found].join(', ');
+}
+
+const CODE = /^(?:refine|superRefine|refinement|check|transform|preprocess|custom|overwrite)$/;
+
+export function loaderFor(file: string): Loader {
+  const extension = extname(file);
+  if (extension === '.tsx') return 'tsx';
+  return /^\.[cm]?ts$/.test(extension) ? 'ts' : 'jsx';
+}
+
+function find(program: Node, code: string): { schemas: Found[]; local: Node[] } {
+  const roots = zodNames(program);
+  const schemas: Found[] = [];
+  const local: Node[] = [];
+
+  // Anything that has a value can hold a schema, or an object of schemas.
+  const add = (name: string, node: Node, text = name) => {
+    if (FUNCTION.test(node.type) || /^(?:Literal|Identifier|ClassDeclaration|ClassExpression)$/.test(node.type)) return;
+    schemas.push({ name, likely: /schema/i.test(name) || (chainOf(node, roots) === node && isLikely(node, roots)), node, text });
+  };
+  for (const statement of program.body as Node[]) {
+    // An export like this without a name is copied below if it is a schema as it stands.
+    if (statement.type === 'ExportDefaultDeclaration' && !chainOf(statement.declaration, roots)) add('default', statement.declaration, ITSELF + '.default');
+    const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+    if (declaration?.type !== 'VariableDeclaration') continue;
+    for (const { id, init } of declaration.declarations) {
+      // What another module has is found over there.
+      if (init && !(id.type !== 'Identifier' && init.callee?.name === 'require')) for (const name of bound(id)) add(name, init);
+    }
+  }
+
+  const visit = (node: Node, around: Node[]) => {
+    const outer = around.at(-1);
+    const schema = chain(node, outer, roots);
+    if (schema) {
+      // A module-level variable has been added by its name already, unless it is for what the schema returns.
+      const isVariable = outer?.type === 'VariableDeclarator' && outer.id.type === 'Identifier' && !USE.test(node.callee.property?.name);
+      if (isVariable && !around.some(({ type }) => BLOCK.test(type) || FUNCTION.test(type))) return;
+      if (isClosed(schema, around)) schemas.push({ name: nameOf(around, node) || 'schema', likely: isLikely(schema, roots), node: schema, text: code.slice(schema.start, schema.end) });
+      else local.push(schema);
+      return;
+    }
+    for (const child of children(node)) visit(child, [...around, node]);
+  };
+  for (const statement of program.body as Node[]) visit(statement, []);
+  return { schemas, local };
+}
+
+/** Lodash has pick() and merge() too, and the plugins of an editor can be extended. */
+function isLikely(schema: Node, roots: Set<string>): boolean {
+  const method = schema.callee.property?.name;
+  const [first] = schema.arguments as Node[];
+  if (/^(?:safeExtend|superRefine|deepPartial|passthrough|catchall|nullish)$/.test(method)) return true;
+  if (/^(?:partial|required|strict|strip)$/.test(method) && !first) return true;
+  if (/^(?:pick|omit|partial|required)$/.test(method) && first?.type === 'ObjectExpression' && first.properties.every(({ value }: Node) => value?.value === true)) return true;
+  return namesIn(schema).used.some((name) => roots.has(name) || /schema/i.test(name) || /^[zZ][A-Z]/.test(name));
+}
+
+/** Local names of everything imported from Zod, and of anything called z. */
+function zodNames(program: Node): Set<string> {
+  const names = new Set<string>();
+  for (const node of program.body as Node[]) {
+    if (node.type === 'ImportDeclaration') {
+      const direct = ZOD.test(node.source.value);
+      // Some modules pass z on, along with other things.
+      for (const { local, imported } of node.specifiers) if (direct || /^z(?:od)?$/i.test(imported?.name)) names.add(local.name);
+    } else if (node.type === 'VariableDeclaration') {
+      for (const { id, init } of node.declarations) {
+        if (init?.type === 'CallExpression' && init.callee.name === 'require' && ZOD.test(init.arguments[0]?.value ?? '')) for (const name of bound(id)) names.add(name);
+      }
+    }
+  }
+  return names;
+}
+
+/** The schema that a chain of calls builds, without a final .parse() or anything else that is not a schema. */
+function chain(node: Node, parent: Node | undefined, roots: Set<string>): Node | undefined {
+  if (node.type !== 'CallExpression') return undefined;
+  if (parent && ((parent.type === 'MemberExpression' && parent.object === node) || (parent.type === 'CallExpression' && parent.callee === node))) {
+    // Part of a longer chain, which was looked at first.
+    if (chainOf(parent, roots)) return undefined;
+  }
+  return chainOf(node, roots);
+}
+
+function chainOf(node: Node, roots: Set<string>): Node | undefined {
+  const calls: { node: Node; method: string }[] = [];
+  let here = node;
+  for (;;) {
+    if (here.type === 'CallExpression') {
+      const callee: Node = here.callee;
+      if (callee.type === 'Identifier') {
+        // import { object } from 'zod/mini'; object({ ... })
+        if (!roots.has(callee.name)) return undefined;
+        calls.push({ node: here, method: callee.name });
+        break;
+      }
+      if (callee.type !== 'MemberExpression' || callee.computed) return undefined;
+      calls.push({ node: here, method: callee.property.name });
+      here = callee.object;
+    } else if (here.type === 'MemberExpression' && !here.computed) here = here.object;
+    else break;
+  }
+  if (!calls.length) return undefined;
+  if (here.type === 'Identifier' || here.type === 'CallExpression') {
+    const first = calls.length - 1;
+    const fromZod = here.type === 'CallExpression' || roots.has(here.name);
+    if (!fromZod && !TELLING.has(calls[first]!.method)) return undefined;
+    // Keep the part of the chain up to the first method that does not give a schema.
+    let last = fromZod ? first : first + 1;
+    while (last > 0 && DERIVE.has(calls[last - 1]!.method)) last--;
+    const schema = calls[last]?.node;
+    return schema && !/^(?:config|setErrorMap|toJSONSchema|registry|treeifyError|prettifyError|flattenError|formatError|locales)$/.test(calls[first]!.method) ? schema : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Names what surrounds a schema: postRouter.create.input for the input of a procedure called create, and
+ * routes.post("/users") for the body of a route.
+ */
+function nameOf(around: Node[], node: Node): string {
+  const parts: string[] = [];
+  // Whether a variable or a property has told what this is about. If not, the path of a route or the name of a tool does.
+  let named = false;
+  for (const [index, outer] of around.entries()) {
+    const inner = around[index + 1] ?? node;
+    let part: string | undefined;
+    if (FUNCTION.test(outer.type) || outer.type === 'ArrayExpression') named = false;
+    else if (/^(?:VariableDeclarator|Property)$/.test(outer.type)) named = true;
+    if (outer.type === 'VariableDeclarator') part = outer.id.name;
+    else if (/^(?:Property|PropertyDefinition|MethodDefinition)$/.test(outer.type) && !outer.computed) part = String(outer.key.name ?? outer.key.value);
+    else if (/^(?:Function|Class)(?:Declaration|Expression)$/.test(outer.type)) part = outer.id?.name;
+    else if (outer.type === 'AssignmentExpression') part = outer.left.property?.name ?? outer.left.name;
+    else if (outer.type === 'ObjectExpression' && around[index - 1]?.type === 'ArrayExpression') part = labelOf(outer);
+    else if (outer.type === 'CallExpression' && outer.callee !== inner) {
+      const label = textOf(outer.arguments[0]) ?? (named ? undefined : labelOf(outer.arguments[0]));
+      if (/^_?jsx(?:s|DEV)?\d*$/.test(outer.callee.name)) continue;
+      if (label !== undefined && label.length <= 100) part = (outer.callee.property?.name ?? outer.callee.name) + '(' + JSON.stringify(label) + ')';
+      else if (inner === node) part = outer.callee.property?.name ?? outer.callee.name;
+    }
+    else if (outer.type === 'ExportDefaultDeclaration') part = 'default';
+    if (part && part !== parts.at(-1)) parts.push(part);
+  }
+  return parts.join('.');
+}
+
+/** What tells an object from others like it: { method: 'GET', url: '/users', ... } or { name: 'search', ... } */
+function labelOf(node: Node | undefined): string | undefined {
+  if (node?.type !== 'ObjectExpression') return undefined;
+  const [method, ...others] = ['method', 'url', 'path', 'name', 'id'].map((key) => textOf(node.properties.find((one: Node) => one.key?.name === key)?.value));
+  const label = others.find((one) => one);
+  return label && method ? method + ' ' + label : label;
+}
+
+function textOf(node: Node | undefined): string | undefined {
+  if (node?.type === 'TemplateLiteral' && !node.expressions.length) return node.quasis[0].value.cooked;
+  return node?.type === 'Literal' && typeof node.value === 'string' ? node.value : undefined;
+}
+
+/** Whether an expression means the same at the start of the module as it does where it stands, once the module has run. */
+function isClosed(schema: Node, around: Node[]): boolean {
+  const { used, fixed } = namesIn(schema);
+  if (fixed) return false;
+  const nearby = new Set(around.filter((node) => FUNCTION.test(node.type) || BLOCK.test(node.type)).flatMap((node) => [...declared(node)]));
+  return !used.some((name) => nearby.has(name));
+}
+
+/** The names that an expression takes from around it, and whether it can only work where it stands. */
+function namesIn(expression: Node): { used: string[]; fixed: boolean } {
+  const inner = new Set<string>();
+  const used = new Set<string>();
+  let fixed = false;
+  const visit = (node: Node, parent: Node | undefined) => {
+    if (/^(?:ThisExpression|Super|AwaitExpression|YieldExpression|MetaProperty)$/.test(node.type)) fixed = true;
+    if (FUNCTION.test(node.type)) for (const name of declared(node)) inner.add(name);
+    if (node.type === 'Identifier' && !isLabel(node, parent)) used.add(node.name);
+    for (const child of children(node)) visit(child, node);
+  };
+  visit(expression, undefined);
+  return { used: [...used].filter((name) => !inner.has(name)), fixed: fixed || used.has('arguments') };
+}
+
+function isLabel(node: Node, parent: Node | undefined): boolean {
+  if (parent?.type === 'MemberExpression') return parent.property === node && !parent.computed;
+  return /^(?:Property|PropertyDefinition|MethodDefinition)$/.test(parent?.type ?? '') && parent!.key === node && !parent!.computed && !parent!.shorthand;
+}
+
+const known = new WeakMap<Node, Set<string>>();
+
+/** Names that a module, a function or a block introduces. */
+function declared(scope: Node): Set<string> {
+  let names = known.get(scope);
+  if (names) return names;
+  known.set(scope, (names = new Set()));
+  for (const param of scope.params ?? []) for (const name of bound(param)) names.add(name);
+  if (scope.param) for (const name of bound(scope.param)) names.add(name);
+  const visit = (node: Node) => {
+    if (node.type === 'VariableDeclarator') for (const name of bound(node.id)) names.add(name);
+    if (node.type === 'ImportDeclaration') for (const { local } of node.specifiers) names.add(local.name);
+    if (/^(?:Function|Class)Declaration$/.test(node.type) && node.id) names.add(node.id.name);
+    if (node !== scope && FUNCTION.test(node.type)) return;
+    for (const child of children(node)) visit(child);
+  };
+  visit(scope);
+  return names;
+}
+
+/** Names in a pattern such as { a, b: [c] }. */
+function bound(pattern: Node | null): string[] {
+  switch (pattern?.type) {
+    case 'Identifier':
+      return [pattern.name];
+    case 'ObjectPattern':
+      return pattern.properties.flatMap((property: Node) => bound(property.type === 'RestElement' ? property.argument : property.value));
+    case 'ArrayPattern':
+      return pattern.elements.flatMap(bound);
+    case 'AssignmentPattern':
+      return bound(pattern.left);
+    case 'RestElement':
+      return bound(pattern.argument);
+    default:
+      return [];
+  }
+}
+
+function* children(node: Node): Generator<Node> {
+  for (const value of Object.values(node)) {
+    if (Array.isArray(value)) for (const item of value) if (item && typeof item.type === 'string') yield item;
+    if (value && typeof value.type === 'string') yield value;
+  }
+}
