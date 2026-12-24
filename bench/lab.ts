@@ -86,6 +86,7 @@ function details(report: Report) {
     gone: report.gone.length,
     stuck: report.stuck.map(({ schema, reason }) => schema.name + ': ' + reason),
     stopped: names(checked.filter(({ comparison }) => comparison.stopped)),
+    hollow: names(checked.filter(({ comparison }) => comparison.hollow)),
     barren: names(checked.filter(({ comparison }) => !comparison.same && !comparison.accepted)),
     missing: [...new Set(checked.flatMap(({ comparison }) => comparison.missing))],
     partly: names(checked.filter(({ comparison }) => comparison.missing.length)),
