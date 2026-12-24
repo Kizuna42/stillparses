@@ -54,10 +54,10 @@ On GitHub Actions:
   with:
     node-version: 24
 - run: npm ci
-- run: npx --yes --allow-git=root github:Kizuna42/stillparses#v0.1.0 --base "origin/$GITHUB_BASE_REF"
+- run: npx --yes --allow-git=root github:Kizuna42/stillparses --base "origin/$GITHUB_BASE_REF"
 ```
 
-It also runs without `npm ci`, but then on its own copy of Zod instead of yours, and without the rules that need another package.
+This takes the latest version each time. To stay on one, add `#` and a commit to `github:Kizuna42/stillparses`. It also runs without `npm ci`, but then on its own copy of Zod instead of yours, and without the rules that need another package.
 
 A change that is intended fails as well. `--ignore 'upsertApiKeySchema:scopes[]'` accepts it. Once it is merged, both versions have it, and the option can go. `--ignore src/legacy.ts` leaves out a whole file, for example one that does not load.
 
@@ -131,7 +131,7 @@ If the upgrade is already in your working tree, name both versions, as in `--zod
 3. Child processes load the modules and collect the schemas, exported or not. `validator('json', z.object({ … }))` in the middle of a route counts as well.
 4. Schemas are paired by file and name. Files that were renamed are followed.
 5. The definitions of both versions tell which payloads are worth a try: the smallest and the fullest that the old version accepts, and then one change after another. A field is missing or null, every choice is taken, limits are tried from both sides. For a `refine`, the constants in its code are used, so one that compares with 30 gets 29, 30 and 31.
-6. Both versions parse each payload, with a clock that stands at the start of today and random numbers that repeat. When they disagree, the payload is reduced until nothing more can be left out.
+6. Both versions parse each payload, with a clock that stands at the start of today and random numbers that repeat. When they disagree, fields and items are left out of the payload and values made simpler, for as long as the versions still disagree. This stops after three seconds for a schema, so in a very large one a payload may keep more than it needs.
 
 ## What it cannot see
 
@@ -141,9 +141,9 @@ This is a search and not a proof. "No difference found" means that none of the p
 - Schemas are paired by name. One that is renamed counts as removed, and so does one in a route whose path changes, since its name is `post("/users").validator("json")`.
 - A module matters if it uses Zod or derives something from a schema that it imports, as in `User.extend({ … })`. One that only passes a schema to a function, as in `paginated(User)`, is not looked at.
 - For some rules it finds no value that passes, for example if there is a checksum. The schema is listed then, and `--payloads file.jsonl` can add real payloads, one per line. The output may show values from them.
-- If a package is not installed, the rules that use it are left out, and so are schemas that come from it, such as those of `drizzle-zod`.
+- If a package is not installed, or if it needs a native addon, the rules that use it are left out, and so are schemas that come from it, such as those of `drizzle-zod`.
 - Generated code that git ignores, such as a Prisma client, is taken from the working tree for both versions. A change in it goes unnoticed.
-- Schemas in `.vue`, `.svelte` and `.astro` files are not read, and neither are those of other libraries than Zod 3 and 4.
+- Schemas in `.vue`, `.svelte` and `.astro` files are not read, and neither are those of other libraries than Zod 3 and 4. That includes a Zod under another name, such as `next/dist/compiled/zod`.
 - A submodule is a repository of its own. If it changed, it is listed but not looked at.
 
 Every run ends with a list of what was not checked.
