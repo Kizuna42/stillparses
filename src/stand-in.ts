@@ -1,3 +1,5 @@
+import { isBuiltin } from 'node:module';
+
 const LABEL = Symbol.for('stillparses.stand-in');
 
 /** Labels of the stand-ins that have been used since the set was last cleared. */
@@ -45,6 +47,8 @@ export function standIn(label: string): unknown {
     if (key === LABEL) return label;
     // These mark things that a stand-in is not. Whoever awaits it goes on at once, until it looks like an endless loop.
     if (key === 'then' && ++awaited > PATIENCE.awaited) return () => {};
+    // Packages import those of Node.js as well. What compiled them would copy a module without this mark, name by name.
+    if (key === '__esModule' && isBuiltin(label)) return true;
     if (key === 'then' || key === '__esModule' || key === '_def') return undefined;
     if (key === '_zod') return ANY;
     touch(label);
@@ -75,9 +79,53 @@ export function standIn(label: string): unknown {
   return self;
 }
 
+/** The options under which one version of Zod or the other takes a message. */
+const MESSAGES = ['message', 'error', 'errorMap', 'required_error', 'invalid_type_error', 'description'];
+
+/**
+ * Prepares what Zod is given as a message, or as an object with messages. No message decides what a schema accepts, so
+ * the text of a stand-in will do for one. Zod itself would take a stand-in for an object with every option at once.
+ */
+export function messages(given: unknown): unknown {
+  if (typeof given === 'function') {
+    const label = standInLabel(given);
+    return label === undefined ? quietly(given) : { message: TEXT + label };
+  }
+  if (typeof given !== 'object' || given === null) return given;
+  const options = given as Record<string, unknown>;
+  const some = MESSAGES.filter((key) => typeof options[key] === 'function');
+  if (!some.length) return given;
+  return { ...options, ...Object.fromEntries(some.map((key) => [key, option(key, options[key] as Function)])) };
+}
+
+function option(key: string, value: Function): unknown {
+  const label = standInLabel(value);
+  if (label === undefined) return quietly(value);
+  return key === 'errorMap' ? () => ({ message: TEXT + label }) : TEXT + label;
+}
+
+const quietly = (make: Function) => (...input: unknown[]) => aside(() => messages(make(...input)));
+
+/** Does something without taking note of the stand-ins that it uses. */
+export function aside<T>(run: () => T): T {
+  const [before, labels] = [count, [...touched]];
+  try {
+    return run();
+  } finally {
+    count = before;
+    touched.clear();
+    for (const label of labels) touched.add(label);
+  }
+}
+
 /** Says what the stand-ins in a message are. */
 export function explained(message: string): string {
   return message.replace(new RegExp(IN_TEXT, 'g'), '(something from $1)');
+}
+
+/** The packages that such a message has in it. */
+export function mentioned(message: string): string[] {
+  return Array.from(message.matchAll(/\(something from (.+?)\)/g), ([, label]) => label!);
 }
 
 /** The package a stand-in replaces, also if it ended up in a text or in a regular expression. Undefined for every other value. */

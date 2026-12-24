@@ -8,7 +8,7 @@ import { equal, fingerprint } from './same.ts';
 import { EACH, made, show } from './show.ts';
 import { touched } from './stand-in.ts';
 import { REALISTIC } from './strings.ts';
-import { accepts, along, at, complaints, facing, ignores, inside, isPlain, like, prune, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, complaints, facing, ignores, inside, isPlain, like, prune, set, STRANGER, unwrap } from './walk.ts';
 
 /** Tried in every position, whatever the schema asks for. In an object, undefined means that the key is left out. */
 const WRONG: unknown[] = [undefined, null, true, 0, '', 'a', '1', [], {}];
@@ -49,6 +49,8 @@ interface Part {
   waits: boolean;
   /** There was more to try. */
   stopped: boolean;
+  /** See Payloads. */
+  hollow: boolean;
   /** Packages it used that were not loaded. */
   touched: string[];
   /** Limits that were too large to try. */
@@ -84,6 +86,8 @@ interface Place {
   searching: boolean;
   /** Whether the schema at hand is from the new version, and its counterpart from the old one. */
   flipped: boolean;
+  /** Whether this is about what a function made of the payload, and not about the payload. */
+  made: boolean;
 }
 
 interface Field {
@@ -123,6 +127,8 @@ export class Payloads {
   accepted = 0;
   /** There was more to try than the limits on number and time allow. */
   stopped = false;
+  /** No value was found for a part of the schema, although it is not the same in both versions. Nobody knows what else differs there. */
+  hollow = false;
   /** Limits in the schemas that were too large to try. */
   readonly beyond = new Set<number>();
   readonly #constants: unknown[];
@@ -150,6 +156,7 @@ export class Payloads {
     for (const size of ['full', 'small'] as const) yield* [this.ordinary(older, newer, size, start(false)), this.ordinary(newer, older, size, start(true))];
     const part = this.#part(older, newer, []);
     this.accepted = part.accepted;
+    this.hollow = part.hollow;
     for (const { value } of part.telling.values()) yield value;
     if (!part.waits) return;
     let left = this.#most;
@@ -179,16 +186,20 @@ export class Payloads {
       const now = performance.now();
       const until = outer ? Math.min((now + outer.until) / 2, equal(older, newer, 'same code') ? now + SAME_CODE : Infinity) : this.#until;
       const most = outer ? (this.tried + outer.most) / 2 : this.#most;
-      part = { telling: new Map(), accepted: 0, waits: false, stopped: false, touched: [], beyond: new Set(), level, leaning: [], until, most };
+      part = { telling: new Map(), accepted: 0, waits: false, stopped: false, hollow: false, touched: [], beyond: new Set(), level, leaning: [], until, most };
       parts.set(key, part);
       this.#busy.push(part);
+      const { hollow } = this;
+      this.hollow = false;
       try {
         this.#try(part, older, newer, mentioned);
+        part.hollow = this.hollow;
       } catch (error) {
         parts.delete(key);
         throw error;
       } finally {
         this.#busy.pop();
+        this.hollow = hollow;
       }
       if (part.level < level) this.#busy[part.level]!.leaning.push(key, ...part.leaning);
       else {
@@ -222,6 +233,7 @@ export class Payloads {
           return;
         }
         if (result.accepted) part.accepted++;
+        if (result.late) part.stopped = true;
         for (const [signature, note] of result.notes) {
           const sign = signature + note.value;
           if (isSimpler(text, part.telling.get(sign)?.text)) part.telling.set(sign, { value: payload, text });
@@ -235,6 +247,7 @@ export class Payloads {
   /** Values for a part of a schema that are worth trying in the whole. */
   *#explore(inner: Model, other: Model | undefined, place: Place): Generator<unknown> {
     const part = other && !place.searching ? this.#part(...inOrder(inner, other, place), place.mentioned) : undefined;
+    if (part?.hollow && !place.made) this.hollow = true;
     if (part && !this.#busy.includes(part)) for (const { value } of part.telling.values()) yield value;
     if (place.watched || !part || part.waits) yield* this.#vary(inner, other, place);
   }
@@ -410,6 +423,7 @@ export class Payloads {
     if (repeats(model, outer)) return;
     const place = this.#within(model, other, outer);
     const full = this.ordinary(model, other, 'full', outer);
+    if (other && !place.searching && !place.made && !accepts(model, full) && isNews(model, other)) this.hollow = true;
     yield full;
     if (!outer.watched && this.#settled(model, other)) return;
 
@@ -500,8 +514,10 @@ export class Payloads {
       case 'pipe': {
         // What a function further in makes of a value has to pass here, so the limits are worth trying there, too.
         const passed = place.watched || isMade(model.from()) ? [...mentionedIn(model.to())] : [];
-        yield* this.#vary(model.from(), other, passed.length ? { ...place, constants: [...new Set([...place.constants, ...passed])] } : place);
-        for (const value of this.#vary(model.to(), other, place)) {
+        // See unwrap(): this is what z.preprocess() makes.
+        const isPrepared = model.from().kind === 'anything';
+        yield* this.#vary(model.from(), other, { ...place, made: place.made || isPrepared, constants: [...new Set([...place.constants, ...passed])] });
+        for (const value of this.#vary(model.to(), other, { ...place, made: place.made || !isPrepared })) {
           yield value;
           yield* asTexts(value);
         }
@@ -615,7 +631,18 @@ export class Payloads {
 }
 
 function start(flipped: boolean, mentioned: unknown[] = []): Place {
-  return { around: [], constants: [], mentioned, refined: false, watched: false, searching: false, flipped };
+  return { around: [], constants: [], mentioned, refined: false, watched: false, searching: false, flipped, made: false };
+}
+
+/** Types of Zod for what no data has. */
+const NO_DATA = /^(?:Zod)?(?:Function|Promise|Symbol)$/i;
+
+/** Whether something in a schema may differ from the other version, apart from what is around it, and data could have a value for it. */
+function isNews(model: Model, other: Model): boolean {
+  const [one, two] = [unwrap(model), unwrap(other)];
+  if (one.kind === 'nothing' || (one.kind === 'unknown' && NO_DATA.test(one.what))) return false;
+  const all = two.kind === 'union' ? two.options : two.kind === 'both' ? two.sides : [];
+  return ![two, ...all.map((each) => unwrap(each()))].some((each) => equal(one, each, 'same code'));
 }
 
 /** The old version first. */
@@ -758,9 +785,4 @@ function replace(base: Record<string, unknown>, key: string, value: unknown): Re
   if (value === undefined) delete copy[key];
   else set(copy, key, value);
   return copy;
-}
-
-/** Assigns even a key such as __proto__ as an ordinary property. */
-function set(target: Record<string, unknown>, key: string, value: unknown): void {
-  Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true });
 }

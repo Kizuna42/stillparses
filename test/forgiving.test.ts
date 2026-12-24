@@ -5,7 +5,7 @@ import { forgiving } from '../src/forgiving.ts';
 import { start } from '../src/modules.ts';
 
 /** Compiles modules like bundle.ts does, loads the first one, and returns what it exports and which statements failed. */
-async function load(files: Record<string, string>, isOwn: (path: string) => boolean = () => true): Promise<{ exports: Record<string, unknown>; failures: string[] }> {
+async function load(files: Record<string, string>, labelOf: (path: string) => string | undefined = (path) => path): Promise<{ exports: Record<string, unknown>; failures: string[] }> {
   const { outputFiles } = await build({
     bundle: true, minifyWhitespace: true, write: false, format: 'esm', platform: 'neutral', logLevel: 'silent',
     stdin: { contents: 'export const modules = { first: () => import("first") };' },
@@ -20,7 +20,7 @@ async function load(files: Record<string, string>, isOwn: (path: string) => bool
   const failures: string[] = [];
   Object.assign(globalThis, { __lost: (file: string, error: Error) => (failures.push(file + ': ' + error.message), 'stand-in') });
   // esbuild puts the namespace in front.
-  const code = forgiving(outputFiles[0]!.text.replaceAll('"test:', '"'), isOwn);
+  const code = forgiving(outputFiles[0]!.text.replaceAll('"test:', '"'), labelOf);
   const { modules } = (await import('data:text/javascript,' + encodeURIComponent(code + '\n//' + Math.random()))) as { modules: { first: () => unknown } };
   return { exports: { ...((await start(modules.first)) as Record<string, unknown>) }, failures };
 }
@@ -69,7 +69,7 @@ test('variables with the names of methods that every object has', async () => {
 
 test('packages are left as they are', async () => {
   const files = { 'a.ts': "import { b } from 'b.ts';\nexport const a = 1;\nexport const c = b;\n", 'b.ts': "export const b = 1;\nthrow new Error('b');\n" };
-  const { exports, failures } = await load(files, (path) => path === 'a.ts');
-  assert.deepEqual(failures, ['a.ts: b']);
+  const { exports, failures } = await load(files, (path) => (path === 'a.ts' ? 'of ' + path : undefined));
+  assert.deepEqual(failures, ['of a.ts: b']);
   assert.deepEqual(exports, { a: 1, c: 1 });
 });

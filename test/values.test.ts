@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { constants } from '../src/constants.ts';
 import { matching, nearly } from '../src/regex.ts';
-import { ANY, EACH, show, showPath, showShort, visible } from '../src/show.ts';
+import { ANY, EACH, remade, show, showPath, showShort, visible } from '../src/show.ts';
 import { smaller } from '../src/shrink.ts';
 import { standIn, standInLabel, touched } from '../src/stand-in.ts';
 
@@ -48,8 +48,15 @@ test('values are written as they would be typed', () => {
   assert.equal(showPath(['items', EACH, 'price', ANY, 'a-b', 3]), 'items[].price.*["a-b"][3]');
 });
 
+test('a value can be made again from what is written', () => {
+  for (const value of [{ a: [1, 'b', null], c: undefined }, [-0, NaN, 10n, new Date(0), new Set([1]), new Map([['a', 1]])], new URL('https://example.com/a'), JSON.parse('{"__proto__":1}')]) assert.deepEqual(remade(show(value)), [value]);
+  assert.deepEqual(remade(show(() => {})), []);
+});
+
+const numbered = (length: number, item: unknown) => Object.fromEntries(Array.from({ length }, (_, index) => ['a' + index, item]));
+
 test('the short form of a payload gives the payload', () => {
-  for (const value of [{ s: 'a'.repeat(81) }, ['sk_' + 'a'.repeat(90) + '!'], { list: Array(11).fill({ a: 'x' }) }, { a: '"' + "'".repeat(50) }, 'plain', { __proto__: null, a: 1 }, [undefined, 1n]]) {
+  for (const value of [{ s: 'a'.repeat(81) }, ['sk_' + 'a'.repeat(90) + '!'], { list: Array(11).fill({ a: 'x' }) }, { a: '"' + "'".repeat(50) }, 'plain', { __proto__: null, a: 1 }, [undefined, 1n], { ['k'.repeat(90)]: 1 }, numbered(30, {})]) {
     const short = showShort(value);
     assert.equal(show(new Function('return (' + short + ')')()), show(value), short);
     assert.ok(short.length < 80, short);
@@ -63,7 +70,7 @@ test('characters that nobody sees, or that a terminal acts on, are spelled out',
 });
 
 test('making a value smaller comes to an end', () => {
-  for (const start of ['https://example.com', 'é'.repeat(100), -123456.5, [[['x', 5]], 'y'], { a: { b: [1, 2, 3], c: 'word' }, d: -1 }, new Map([['key', [7]]]), new Set(['b', 'c'])]) {
+  for (const start of ['https://example.com', 'é'.repeat(100), -123456.5, [[['x', 5]], 'y'], { a: { b: [1, 2, 3], c: 'word' }, d: -1 }, new Map([['key', [7]]]), new Set(['b', 'c']), numbered(70, ['word', 2]), { ...numbered(60, 'word'), last: 5 }, Array(60).fill({ a: 'word' })]) {
     let value: unknown = start;
     let steps = 0;
     // Whatever is offered is taken, by turns the first and the last.

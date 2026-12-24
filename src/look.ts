@@ -1,8 +1,11 @@
+import { ask, TooSlow } from './ask.ts';
+import { begin, isRaised } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
+import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
 import { explained, standInLabel } from './stand-in.ts';
 import { restart } from './steady.ts';
-import { accepts, along, at, CHOICE, choicesOf, isPlain, isWaiting, ranked, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, CHOICE, choicesOf, isPlain, isWaiting, own, ranked, set, STRANGER, unwrap } from './walk.ts';
 
 /**
  * rejected: the old version accepts a payload that the new one rejects. Data written before the change is at risk.
@@ -19,18 +22,24 @@ export interface Note {
   there: unknown;
   /** What the rejecting version says, or how the result changed. */
   reason: string;
-  /** The value, if it is not one of the choices. The type of the value, if that is wrong. */
+  /** The value, if it was one of the choices and is not any more. The type of the value, if that is wrong. */
   value: string | undefined;
+  /** What a function says, which can quote the payload, and the signature without that. */
+  said?: { message: string; by: string } | undefined;
 }
 
 export interface Look {
   /** Whether the old version accepts the payload. */
   accepted: boolean;
+  /** Neither version accepts it. */
+  rejected?: true;
   /** What differs, under a signature that is the same for every payload with the same trouble. */
   notes: Map<string, Note>;
+  /** One version took too long, so nothing is known. */
+  late?: true;
 }
 
-type Outcome = { ok: true; value: unknown } | { ok: false; issues: Issue[] };
+type Outcome = { ok: true; value: unknown } | { ok: false; issues: Issue[]; late?: true };
 
 export interface Conditions {
   /** Shows what depends on random numbers. */
@@ -41,11 +50,13 @@ export interface Conditions {
 
 /** Runs one payload through both versions and says what differs. */
 export async function look(older: Model, newer: Model, payload: unknown, { seed = 1, recorded = false }: Conditions = {}): Promise<Look> {
+  begin();
   return judge(older, newer, payload, await run(older.schema, payload, seed), await run(newer.schema, payload, seed), recorded);
 }
 
 /** The same for schemas that answer at once. For the others the result is undefined. */
 export function glance(older: Model, newer: Model, payload: unknown): Look | undefined {
+  begin();
   const before = runNow(older.schema, payload, 1);
   const after = before && runNow(newer.schema, payload, 1);
   return after && judge(older, newer, payload, before, after, false);
@@ -53,25 +64,29 @@ export function glance(older: Model, newer: Model, payload: unknown): Look | und
 
 function judge(older: Model, newer: Model, payload: unknown, before: Outcome, after: Outcome, recorded: boolean): Look {
   const notes = new Map<string, Note>();
+  if ([before, after].some((one) => !one.ok && one.late)) return { accepted: false, notes, late: true };
+  if (!before.ok && !after.ok) return { accepted: false, notes, rejected: true };
   if (before.ok && after.ok) {
     const found = [...differences(before.value, after.value)];
     if (!found.length || !(recorded || declares(older, payload))) return { accepted: true, notes };
     for (const difference of found) {
       const steps = along(older, difference.path, payload);
       const path = general(difference.path, steps);
+      const named = general(difference.path, steps, payload);
       const strange = path.includes(STRANGER);
       // A key that is new in the result is an addition, not a change.
       if (!('before' in difference) && !strange && !steps.every(({ outer, inner }) => inner && outer?.kind !== 'anything')) continue;
-      if (isDoubtful(older, steps) || isDoubtful(newer, along(newer, difference.path, payload))) continue;
+      const sides: [Model, Steps][] = [[older, steps], [newer, along(newer, difference.path, payload)]];
+      if (sides.some((side) => isDoubtful(...side) || isAlong(...side, isGuess) || isAlong(...side, isCaught))) continue;
       const how = !('after' in difference) ? 'dropped' : !('before' in difference) ? 'added' : 'changed';
       const there = at(payload, difference.path);
       const reason = how === 'added' ? (there === undefined ? 'was missing' : 'was dropped') + ', is now ' + show(difference.after, true)
         : how === 'changed' ? show(difference.before, true) + ' is now ' + show(difference.after, true)
         : there === undefined ? 'was ' + show(difference.before, true) + ', is now missing' : 'is now dropped';
-      const where = strange ? path.slice(0, path.indexOf(STRANGER)) : path;
-      notes.set(['changed', how, strange, ...where.map(String)].join('|'), {
+      const end = strange ? path.indexOf(STRANGER) : path.length;
+      notes.set(['changed', how, strange, ...path.slice(0, end).map(String)].join('|'), {
         kind: 'changed',
-        path: where,
+        path: named.slice(0, end),
         there: strange ? STRANGER : there,
         reason: strange ? (how === 'dropped' ? 'undeclared keys are now dropped' : 'undeclared keys are now kept') : reason,
         value: undefined,
@@ -84,27 +99,45 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
     const { issues } = (before.ok ? after : before) as { issues: Issue[] };
     for (const issue of issues.flatMap((one) => explain({ ...one, message: String(one.message) }, reader, payload))) {
       const place = follow(payload, issue.path);
-      if (isDoubtful(writer, along(writer, place, payload))) continue;
-      const path = general(place, along(reader, place, payload));
+      const [written, steps] = [along(writer, place, payload), along(reader, place, payload)];
+      // The writer only accepted this if a guess was right, or the reader rejects what may have been a wrong one.
+      if (isDoubtful(writer, written) || isAlong(writer, written, isJudged) || isAlong(reader, steps, isGuess)) continue;
+      const path = general(place, steps);
       const there = issue.there ?? at(payload, place);
       const limit = issue.minimum ?? issue.maximum ?? issue.format ?? issue.validation ?? issue.expected ?? '';
-      const code = issue.code === 'custom' ? template(issue.message, payload) : String(issue.code);
+      const code = String(issue.code);
       // Several rules can say the same, such as two patterns, or two refinements without a message.
       const rule = issue.rule ?? issue.pattern ?? (issue.validation === 'regex' ? issue.message : '');
-      notes.set([kind, code, rule, typeof limit === 'object' ? show(limit) : limit, ...path.map(String)].join('|'), {
+      const by = [kind, code, rule, typeof limit === 'object' ? show(limit) : limit, ...path.map(String)].join('|');
+      const isSaid = code === 'custom';
+      // A payload can hold JSON as a text, in which there are no places.
+      const isPlace = !place.length || typeof (at(payload, place.slice(0, -1)) ?? '') === 'object';
+      notes.set(isSaid ? by + '|' + template(issue.message, payload) : by, {
         kind,
         path,
         there,
         reason: explained(issue.message),
-        value: CHOICE.test(code) ? show(there, true) : code === 'invalid_type' ? typeOf(there) : undefined,
+        value: CHOICE.test(code) ? (isListed(written.length ? written.at(-1)!.inner : writer) ? show(there, true) : undefined) : code === 'invalid_type' && isPlace ? typeOf(there) : undefined,
+        said: isSaid ? { message: issue.message, by } : undefined,
       });
     }
   }
   return { accepted: before.ok, notes };
 }
 
+/** Whether a schema gives all the values that it accepts. */
+function isListed(model: Model | undefined): boolean {
+  const inner = model && unwrap(model);
+  return inner?.kind === 'leaf' ? !!inner.complete : inner?.kind === 'union' && inner.options.every((option) => isListed(option()));
+}
+
 function typeOf(value: unknown): string {
   return value === null ? 'null' : Array.isArray(value) ? 'array' : value instanceof Date ? 'date' : typeof value;
+}
+
+/** Whether two notes are about the same rule, as their messages only differ in words that the payloads have. */
+export function isSame(one: Note, two: Note, payloads: unknown[]): boolean {
+  return !!one.said && one.said.by === two.said?.by && template(one.said.message, payloads) === template(two.said.message, payloads);
 }
 
 /** A message without what it quotes from the payload, so that the same rule has the same signature each time. */
@@ -126,8 +159,9 @@ function runNow(schema: Schema, payload: unknown, seed: number): Outcome | undef
   if (waits.has(schema)) return undefined;
   restart(seed);
   try {
-    return outcome(schema.safeParse(copy(payload)));
+    return outcome(ask(schema, copy(payload)));
   } catch (error) {
+    if (error instanceof TooSlow) return { ok: false, issues: [], late: true };
     if (!isWaiting(error)) return threw(error);
     waits.add(schema);
     return undefined;
@@ -214,7 +248,7 @@ export async function isRandom(version: Model, payload: unknown, note: Note): Pr
   if (!one.ok || !two.ok) return one.ok !== two.ok;
   // If the value is gone now, it makes no difference that it was another one each time.
   const isGone = note.reason.startsWith('was ') || note.reason === 'is now dropped';
-  return [...differences(one.value, two.value)].some(({ path, ...sides }) => !(isGone && 'before' in sides && 'after' in sides) && showPath(general(path, along(version, path, payload))) === showPath(note.path));
+  return [...differences(one.value, two.value)].some(({ path, ...sides }) => !(isGone && 'before' in sides && 'after' in sides) && showPath(general(path, along(version, path, payload), payload)) === showPath(note.path));
 }
 
 /** Whether a payload could have been written with this version in mind: every key in it is one that the version knows. */
@@ -250,13 +284,39 @@ function isDoubtful(model: Model, steps: Steps): boolean {
   // Everything further in passes as it is, too.
   if (models.slice(0, -1).some((one) => one && isAny(one, isMissing))) return true;
   const last = models.at(-1);
-  return !!last && isAny(last, (one) => one.doubts.some((doubt) => doubt.raised));
+  return !!last && isAny(last, (one) => one.doubts.some(isRaised));
 }
 
 type Steps = ReturnType<typeof along>;
 
 function isMissing(model: Model): boolean {
-  return model.kind === 'unknown' && model.doubts.some((doubt) => doubt.raised);
+  return model.kind === 'unknown' && model.doubts.some(isRaised);
+}
+
+/** Whether something is true of what a schema has for a place, or for one that this is in. */
+function isAlong(model: Model, steps: Steps, condition: (model: Model) => boolean): boolean {
+  return [model, ...steps.map(({ inner }) => inner)].some((one) => one && isAny(one, condition));
+}
+
+/** Whether a function made this value with the help of something that was not loaded. */
+function isGuess({ guesses }: Model): boolean {
+  return guesses.some(isRaised);
+}
+
+/** Whether there are rules for what it made. */
+function isJudged(model: Model): boolean {
+  return model.kind === 'pipe' && isAny(model.from(), isGuess);
+}
+
+/** Whether another value may be there, or may not, because a rule was left out. */
+function isCaught(model: Model): boolean {
+  return model.kind === 'wrap' && !!model.catches && isWithin(model.inner(), (one) => one.doubts.some(isRaised) || isGuess(one));
+}
+
+function isWithin(model: Model, condition: (model: Model) => boolean, seen = new Set<Model>()): boolean {
+  if (seen.has(model) || seen.size > 1_000) return false;
+  seen.add(model);
+  return condition(model) || children(model).some(([, inner]) => isWithin(inner(), condition, seen));
 }
 
 /** Whether something is true of a schema, or of one that decides about the same value. */
@@ -267,11 +327,14 @@ function isAny(model: Model, condition: (model: Model) => boolean, depth = 0): b
   return next.some((inner) => isAny(inner(), condition, depth + 1));
 }
 
-/** Replaces positions in lists and keys of records, so that the same trouble has the same path everywhere. */
-function general(path: PropertyKey[], steps: Steps): PropertyKey[] {
+/**
+ * Replaces positions in lists and keys of records, so that the same trouble has the same path everywhere. With a payload,
+ * a key that is not in there keeps its name: it was not made up, but comes from a default or a function.
+ */
+function general(path: PropertyKey[], steps: Steps, payload?: unknown): PropertyKey[] {
   return path.map((key, index) => {
     const { outer } = steps[index]!;
-    if (outer?.kind === 'record' || outer?.kind === 'map') return ANY;
+    if (outer?.kind === 'record' || outer?.kind === 'map') return payload === undefined || at(payload, path.slice(0, index + 1)) !== undefined ? ANY : key;
     return typeof key === 'number' && outer?.kind !== 'tuple' ? EACH : key;
   });
 }
@@ -292,9 +355,9 @@ export function* differences(before: unknown, after: unknown, path: PropertyKey[
   else if (Array.isArray(before) && Array.isArray(after) && before.length === after.length) {
     for (const [index, item] of before.entries()) yield* differences(item, after[index], [...path, index]);
   } else if (isPlain(before) && isPlain(after)) {
-    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) yield* differences(before[key], after[key], [...path, key]);
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) yield* differences(own(before, key), own(after, key), [...path, key]);
   } else if (typeof before === 'function' && typeof after === 'function') return;
-  else if (show(before) !== show(after)) yield { path, before, after };
+  else if (show(before, false, false) !== show(after, false, false)) yield { path, before, after };
 }
 
 /** structuredClone would make dates that belong to another Date. */
@@ -306,6 +369,6 @@ function copy(value: unknown): unknown {
   if (value instanceof Set) return new Set([...value].map(copy));
   if (!isPlain(value)) return value;
   const result = {};
-  for (const [key, item] of Object.entries(value)) Object.defineProperty(result, key, { value: copy(item), enumerable: true, configurable: true, writable: true });
+  for (const key of Object.keys(value)) set(result, key, copy(value[key]));
   return result;
 }

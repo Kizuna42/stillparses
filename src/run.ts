@@ -19,6 +19,8 @@ export interface Outcome {
   local: string[];
   results: Result[];
   stuck: Stuck[];
+  /** Modules of packages that failed. If there are any, nothing has been compared yet. */
+  unfit: Failure[];
 }
 
 /** A schema that could not be compared. */
@@ -43,7 +45,7 @@ export interface Resources {
 
 /** Compares the schemas of two compiled versions in some child processes. */
 export async function run(job: Omit<Job, 'share' | 'avoid' | 'skip'>, resources: Resources, report: (done: number, total: number) => void = () => {}): Promise<Outcome> {
-  const outcome: Outcome = { failed: [], lost: [], gone: [], added: [], foreign: [], local: [], results: [], stuck: [] };
+  const outcome: Outcome = { failed: [], lost: [], gone: [], added: [], foreign: [], local: [], results: [], stuck: [], unfit: [] };
   const seen = new Map<string, Name>();
   const left = () => {
     const done = new Set([...outcome.results, ...outcome.stuck].map(({ schema }) => keyOf(schema)));
@@ -53,9 +55,10 @@ export async function run(job: Omit<Job, 'share' | 'avoid' | 'skip'>, resources:
   const { processes } = resources;
   try {
     await Promise.all(Array.from({ length: processes }, (_, index) => part({ ...job, share: [index, processes], avoid, skip: [] }, resources, outcome, seen, report)));
+    if (outcome.unfit.length) return outcome;
     // Every process finds out by itself which schemas there are. If a slow module was ready in time for only some of them,
     // they did not divide the work evenly, and one may have relied on another that did not know the schema.
-    if (left().length) await part({ ...job, wanted: left().map(keyOf), share: [0, 1], avoid, skip: [] }, resources, outcome, seen, report);
+    if (left().length) await part({ ...job, wanted: Object.fromEntries(left().map((schema) => [keyOf(schema), job.wanted?.[keyOf(schema)] ?? []])), share: [0, 1], avoid, skip: [] }, resources, outcome, seen, report);
   } finally {
     // If one of them fails, the others have nothing to do any more.
     stopAll();
@@ -94,7 +97,8 @@ async function part(job: Job, { memory, readable }: Resources, outcome: Outcome,
           module = message.file;
           watch(PATIENCE.module);
         } else if (message.type === 'loaded') {
-          const { type: _, schemas, ...rest } = message;
+          const { type: _, schemas, unfit, ...rest } = message;
+          outcome.unfit.push(...unfit);
           // The one that got furthest knows best.
           if (schemas.length >= seen.size) Object.assign(outcome, rest);
           for (const schema of schemas) seen.set(keyOf(schema), schema);

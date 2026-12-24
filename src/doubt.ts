@@ -2,17 +2,46 @@ import { standInLabel, uses } from './stand-in.ts';
 
 /**
  * A rule that needs something that was not loaded can only guess. So its verdict does not count, and the rest of the
- * schema is compared without it. What it lets through is not known to be accepted, which is what a doubt is for.
+ * schema is compared without it. What it lets through is not known to be accepted, which is what a doubt is for. A
+ * function that makes a value cannot be left out, but then what it makes is a guess as well.
  */
 export interface Doubt {
-  raised: boolean;
-  /** The function that decides, if the rule is one. */
+  /** The last look at a payload in which there was reason for it. */
+  last: number;
+  /** The function that decides, if the rule is one, or that makes the value. */
   rule: Function | undefined;
+}
+
+/** For a rule that is not known to begin with. */
+export const ALWAYS = Infinity;
+
+let look = 0;
+
+/** Says that another payload is looked at. */
+export function begin(): void {
+  look++;
+}
+
+export function isRaised({ last }: Doubt): boolean {
+  return last >= look;
 }
 
 type Definition = Record<string, any>;
 
 const doubts = new WeakMap<object, Doubt>();
+
+/** Functions that took the place of others. */
+const originals = new WeakMap<Function, Function>();
+
+/** The function that was there before this one, if there was another. */
+export function originalOf(fn: Function): Function {
+  return originals.get(fn) ?? fn;
+}
+
+function replace(owner: Definition, name: string, by: (...input: any[]) => unknown): void {
+  originals.set(by, owner[name]);
+  owner[name] = by;
+}
 
 /** Takes the _zod property of a check of Zod 4. If its definition has a stand-in in it, then it is not known. */
 export function watchCheck(check: Definition, isKnown: boolean, isCode: boolean): Doubt {
@@ -42,16 +71,16 @@ function watch(owner: Definition, name: string, isKnown: boolean, isCode: boolea
   const known = doubts.get(owner);
   if (known) return known;
   const rule: Function = owner[name];
-  const doubt: Doubt = { raised: !isKnown, rule };
+  const doubt: Doubt = { last: isKnown ? -1 : ALWAYS, rule };
   doubts.set(owner, doubt);
-  if (!isKnown) owner[name] = () => {};
+  if (!isKnown) replace(owner, name, () => {});
   else if (isCode) {
-    owner[name] = (...input: unknown[]) => {
+    replace(owner, name, (...input) => {
       const before = uses();
       const [run, settle] = trial(rule, ...input);
       const finish = (error?: unknown) => {
         const counts = uses() === before;
-        if (!counts) doubt.raised = true;
+        if (!counts) doubt.last = look;
         else if (error) throw error;
         settle(counts);
       };
@@ -62,8 +91,30 @@ function watch(owner: Definition, name: string, isKnown: boolean, isCode: boolea
         return finish(error);
       }
       finish();
-    };
+    });
   }
+  return doubt;
+}
+
+/** Takes what has a function that makes a value: the definition of a transform or of a codec, or an effect of Zod 3. */
+export function watchTransform(owner: Definition): Doubt {
+  const known = doubts.get(owner);
+  if (known) return known;
+  const make: Function = owner.transform;
+  const doubt: Doubt = { last: -1, rule: make };
+  doubts.set(owner, doubt);
+  replace(owner, 'transform', (...input) => {
+    const before = uses();
+    const finish = () => {
+      if (uses() !== before) doubt.last = look;
+    };
+    try {
+      const result: unknown = make(...input);
+      return result instanceof Promise ? result.finally(finish) : result;
+    } finally {
+      finish();
+    }
+  });
   return doubt;
 }
 

@@ -20,22 +20,35 @@ interface Running {
   reset: () => void;
 }
 
+/** For an error, the module of a package that failed with it. */
+const origins = new WeakMap<object, string>();
+
+export function originOf(error: unknown): string | undefined {
+  return typeof error === 'object' && error ? origins.get(error) : undefined;
+}
+
 /** Runs a module the first time that it is asked for. */
 function lazily(definition: Record<string, () => unknown>): () => unknown {
+  const [path, run] = Object.entries(definition)[0]!;
   const endless = new Set<number>();
   let begun = false;
   let result: unknown;
   let failure: [error: unknown] | undefined;
+  const fail = (error: unknown) => {
+    // It goes on to whoever imports the module. The last one to say so is the one that the project imports.
+    if (path.includes('node_modules/') && typeof error === 'object' && error) origins.set(error, path);
+    throw error;
+  };
   return () => {
-    if (failure) throw failure[0];
+    if (failure) return fail(failure[0]);
     if (begun) return result;
     begun = true;
     running.push({ step: 0, endless, reset: () => (begun = false) });
     try {
-      return (result = Object.values(definition)[0]!());
+      return (result = run());
     } catch (error) {
       failure = [error];
-      throw error;
+      return fail(error);
     } finally {
       running.pop();
     }
@@ -44,9 +57,10 @@ function lazily(definition: Record<string, () => unknown>): () => unknown {
 
 /** The same for CommonJS. */
 function lazilyCommon(definition: Record<string, (exports: unknown, module: { exports: unknown }) => void>): () => unknown {
+  const [path, run] = Object.entries(definition)[0]!;
   const module = { exports: {} as unknown };
-  const run = lazily({ '': () => Object.values(definition)[0]!((module.exports = {}), module) });
-  return () => (run(), module.exports);
+  const load = lazily({ [path]: () => run((module.exports = {}), module) });
+  return () => (load(), module.exports);
 }
 
 /** Every statement of a module that may fail begins with this. */

@@ -54,7 +54,7 @@ const tomorrow = new Date(TODAY + 86_400_000).toISOString();
 /** Texts that rules often ask for. */
 export const REALISTIC = [
   tomorrow.slice(0, 10), tomorrow, '2100-01-01', '2000-01-01', '1899-12-31',
-  'Passw0rd!', 'a@example.com', 'https://example.com', 'example.com', 'image.png', '{}', '[]', '2025-01-02', '2025-01-02T03:04:05Z', '12:30', 'UTC', 'en', 'US', 'USD',
+  'Passw0rd!', 'a@example.com', 'https://example.com', 'wss://example.com', 'example.com', 'image.png', '{}', '[]', '2025-01-02', '2025-01-02T03:04:05Z', '12:30', '1h', 'UTC', 'en', 'US', 'USD',
   '#aabbcc', '1.2.3', '127.0.0.1', '+14155550123', '0 0 * * *', '/a', 'a/b', '4242424242424242', '00000000-0000-4000-8000-000000000000',
 ];
 

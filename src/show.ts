@@ -1,3 +1,5 @@
+import { runInThisContext } from 'node:vm';
+
 /** Text longer than this is shortened where it is only mentioned. */
 const LONG = 60;
 
@@ -11,8 +13,11 @@ export function made<T extends object>(code: string, make: () => T): T {
   return value;
 }
 
-/** Writes a value the way it would be typed in JavaScript, which for plain data is JSON. */
-export function show(value: unknown, shorten = false): string {
+/**
+ * Writes a value the way it would be typed in JavaScript, which for plain data is JSON. esbuild adds a number to the name of
+ * a class if another file has one of that name, and not the same number to both versions.
+ */
+export function show(value: unknown, shorten = false, isNumbered = true): string {
   if (!shorten && isJson(value)) return JSON.stringify(value);
   const text = (inner: unknown): string => {
     if (typeof inner === 'string') return shorten && inner.length > LONG ? brief(inner) : JSON.stringify(inner);
@@ -27,13 +32,27 @@ export function show(value: unknown, shorten = false): string {
     if (inner instanceof Map) return 'new Map(' + text([...inner]) + ')';
     if (inner instanceof Set) return 'new Set(' + text([...inner]) + ')';
     if (inner instanceof RegExp) return String(inner);
-    const name = inner.constructor?.name;
+    const given = inner.constructor?.name;
+    const name = isNumbered || typeof given !== 'string' ? given : given.replace(/\d+$/, '');
     const entries = Object.entries(inner).map(([key, item]) => JSON.stringify(key) + ':' + text(item));
     // A URL keeps everything to itself, and so does an error. They only give a text.
     const own = entries.length || !name || name === 'Object' ? undefined : textOf(inner);
     return own === undefined ? (name && name !== 'Object' ? name + ' ' : '') + '{' + entries.join(',') + '}' : 'new ' + name + '(' + JSON.stringify(own) + ')';
   };
   return text(value);
+}
+
+/** Makes a value again that has been written, in a list that is empty if that is not possible. */
+export function remade(code: string): unknown[] {
+  try {
+    return [JSON.parse(code)];
+  } catch {}
+  try {
+    const value: unknown = runInThisContext('(' + code + ')');
+    return [typeof value === 'object' && value ? made(code, () => value) : value];
+  } catch {
+    return [];
+  }
 }
 
 /** What an object says of itself, if that is more than its class. */
@@ -65,15 +84,25 @@ function isJson(value: unknown): boolean {
   return true;
 }
 
-/** Writes a payload as JavaScript that can be pasted, with repeat() and fill() where the plain value would fill the screen. */
+/** Writes a payload as JavaScript that can be pasted, with a function such as repeat() where the plain value would fill the screen. */
 export function showShort(value: unknown): string {
   if (typeof value === 'string') return showText(value);
   if (Array.isArray(value)) {
     const items = value.map(showShort);
-    return items.length > 5 && items.every((item) => item === items[0]) ? 'Array(' + items.length + ').fill(' + items[0] + ')' : '[' + items.join(',') + ']';
+    return items.length > 5 && isUniform(items) ? 'Array(' + items.length + ').fill(' + items[0] + ')' : '[' + items.join(',') + ']';
   }
-  if (value && Object.getPrototypeOf(value) === Object.prototype) return '{' + Object.entries(value).map(([key, item]) => JSON.stringify(key) + ':' + showShort(item)).join(',') + '}';
+  if (value && Object.getPrototypeOf(value) === Object.prototype) {
+    const [keys, items] = [Object.keys(value), Object.values(value).map(showShort)];
+    // See shrink.ts, which gives them these names.
+    if (keys.length > 20 && isUniform(items) && keys.every((key, index) => key === 'a' + index)) return 'Object.fromEntries(Array.from({length:' + keys.length + '},(_,i)=>["a"+i,' + items[0] + ']))';
+    const names = keys.map((key) => (key.length < 40 ? JSON.stringify(key) : showText(key))).map((name) => (name.includes('.repeat(') ? '[' + name + ']' : name));
+    return '{' + names.map((name, index) => name + ':' + items[index]).join(',') + '}';
+  }
   return show(value);
+}
+
+function isUniform(items: string[]): boolean {
+  return items.every((item) => item === items[0]);
 }
 
 /** A text as the sum of its parts, some of which are one character over and over. A regular expression gives up on ten million of them. */
