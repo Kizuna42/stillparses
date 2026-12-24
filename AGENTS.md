@@ -26,8 +26,8 @@ These are settled:
 
 1. Write a test that is red without it.
 2. Run `npm run check` once at the end. It takes about two minutes.
-3. Open a pull request with one topic. It can be merged when CI is green on all four machines.
+3. Open a pull request with one topic. Its title becomes the commit on `main`, so it says in one sentence what is different for a user. It is ready when CI is green on all four machines.
 
-People install what is on `main`, so a merge is a release. Tags, GitHub releases and npm are up to the owner.
+People install what is on `main`, so a merge is a release. Merges, tags, GitHub releases and npm are up to the owner.
 
-Write plain English. A commit says in one sentence what is different for a user, and one that was made with Claude ends with `Co-Authored-By: Claude <noreply@anthropic.com>`. A finding is a change and not a bug. Other tools are described by what they do.
+Write plain English. A commit that was made with Claude ends with `Co-Authored-By: Claude <noreply@anthropic.com>`. A finding is a change and not a bug. Other tools are described by what they do.
