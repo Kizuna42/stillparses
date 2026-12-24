@@ -1,3 +1,4 @@
+import { ask } from './ask.ts';
 import type { Issue, Model } from './model.ts';
 import { EACH } from './show.ts';
 
@@ -12,7 +13,7 @@ export function accepts(model: Model, value: unknown): boolean {
 /** What a schema has to say against a value. One that cannot answer without waiting is given the benefit of the doubt. */
 export function complaints(model: Model, value: unknown): Issue[] {
   try {
-    const result = model.schema.safeParse(value);
+    const result = ask(model.schema, value);
     return result.success ? [] : result.error.issues;
   } catch (error) {
     return isWaiting(error) ? [] : [{ code: 'custom', path: [], message: String(error) }];
@@ -246,12 +247,23 @@ function map(value: Record<string, unknown>, change: (item: unknown, key: string
 /** What is in a payload at a path. */
 export function at(value: unknown, path: PropertyKey[]): unknown {
   let here = value;
-  for (const key of path) here = here instanceof Map ? here.get(key) : (here as Record<PropertyKey, unknown> | null | undefined)?.[key as string];
+  for (const key of path) here = here instanceof Map ? here.get(key) : own(here, key);
   return here;
+}
+
+/** What an object has under a key. Every one has a constructor, but not of its own. */
+export function own(value: unknown, key: PropertyKey): unknown {
+  return typeof value === 'object' && value !== null && Object.hasOwn(value, key) ? (value as Record<PropertyKey, unknown>)[key] : undefined;
 }
 
 export function isPlain(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
+}
+
+/** Assigns even __proto__ as an ordinary property. */
+export function set(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === '__proto__') Object.defineProperty(target, key, { value, enumerable: true, configurable: true, writable: true });
+  else target[key] = value;
 }

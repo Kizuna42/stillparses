@@ -141,11 +141,163 @@ test('two files, two directories, and two versions of a package', () => {
   assert.deepEqual(brief(json(packages, 'one', 'two')), ['rejected User dist/chunk.js:2 name {"name":"a"}']);
 });
 
+test('a package next to those that it uses, with a file that does not compile', () => {
+  const files = (most: number): Files => ({
+    'node_modules/acme/package.json': '{"name":"acme","type":"module","exports":{".":"./index.js","./more":"./more.js"}}',
+    'node_modules/acme/index.js': "import { z } from 'zod';\nimport { isSlug } from 'slug';\nimport { isFine } from 'gone';\n" + ['isSlug', 'isFine'].map((name) => `export const ${name.slice(2)} = z.string().max(${most}).refine((text) => ${name}(text));\n`).join(''),
+    'node_modules/acme/more.js': 'export const more = (;\n',
+    'node_modules/slug/index.js': 'exports.isSlug = (text) => /^a+$/.test(text);\n',
+  });
+  const root = put({ ...prefixed('one', files(9)), ...prefixed('two', files(5)) });
+  for (const name of ['one', 'two']) installZod(join(root, name));
+  const result = json(root, 'one/node_modules/acme', 'two/node_modules/acme');
+  assert.deepEqual(brief(result), ['rejected Slug index.js:4  "aaaaaa"']);
+  assert.deepEqual(result.notChecked, ['more.js did not load: Unexpected ";" in line 1', 'Rules that use gone, which is not installed: Fine']);
+});
+
 test('a module that only builds on the schemas of another one', () => {
   const user = "import { z } from 'zod';\nexport const User = z.object({ name: z.string(), age: z.number() });\n";
   const adult = (age: number, most: number) => "import { User } from './user';\nexport const Adult = User.refine((user) => user.age >= " + age + ");\nexport const Team = User.array().max(" + most + ');\n';
   const root = repository({ 'user.ts': user, 'adult.ts': adult(18, 12) }, { 'adult.ts': adult(21, 10) });
   assert.deepEqual(brief(json(root, '--base', 'main')), ['rejected Adult adult.ts:2  {"name":"a","age":18}', 'rejected Team adult.ts:3  Array(11).fill({"name":"a","age":1})']);
+});
+
+test('packages are found for a folder that is not there any more', () => {
+  const slug = (most: number) => "import { z } from 'zod';\nimport { isSlug } from '@acme/slug';\nexport const slug = z.string().max(" + most + ').refine((text) => isSlug(text));\n';
+  const root = repository({ 'old/slug.ts': slug(9) }, { 'new/slug.ts': slug(5) });
+  rmSync(join(root, 'old'), { recursive: true });
+  put({ 'node_modules/@acme/slug/package.json': '{"name":"@acme/slug","type":"module","main":"index.js"}', 'node_modules/@acme/slug/index.js': 'export const isSlug = (text) => /^a+$/.test(text);\n' }, root);
+  const result = json(root, '--base', 'main');
+  assert.deepEqual(brief(result), ['rejected slug new/slug.ts:3  "aaaaaa"']);
+  assert.deepEqual([result.findings[0]!.missing, result.notChecked], [[], []]);
+});
+
+test('a package that lacks a part does not keep the others from being loaded', () => {
+  const names = ['slug', 'fast', 'odd', 'torn', 'deep', 'late'];
+  const source = (most: number) => "import { z } from 'zod';\n" + names.map((name) => `import { check as ${name}Check } from '${name}';\nexport const ${name} = z.string().max(${most}).refine((text) => ${name}Check(text));\n`).join('');
+  const root = repository({ 'a.ts': source(9) }, { 'a.ts': source(5) });
+  put({
+    'node_modules/slug/index.js': 'exports.check = (text) => /^a+$/.test(text);\n',
+    // Only a script that runs during the installation makes this one.
+    'node_modules/fast/index.js': "const native = require('./build/Release/fast.node');\nexports.check = (text) => native.check(text);\n",
+    'node_modules/odd/package.json': '{"type":"module"}',
+    'node_modules/odd/index.js': "import { gone } from './part.js';\nexport const check = (text) => gone(text);\n",
+    'node_modules/odd/part.js': 'export const here = 1;\n',
+    'node_modules/torn/index.js': "exports.check = require('./part').check;\n",
+    'node_modules/torn/part.js': 'exports.check = (text) => {;\n',
+    'node_modules/deep/index.js': "exports.check = require('inner').check;\n",
+    'node_modules/late/index.js': "exports.check = (text) => require('inner').check(text);\n",
+    'node_modules/inner/index.js': "exports.check = require('./inner.node').check;\n",
+    'node_modules/inner/inner.node': '',
+  }, root);
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing]), [['slug', '"aaaaaa"', []]]);
+  assert.deepEqual(notChecked.toSorted(), [
+    'deep, where something failed (it needs inner): deep',
+    'fast, where something failed (fast/index.js: Could not resolve "./build/Release/fast.node"): fast',
+    'inner, where something failed (inner/index.js: No loader is configured for ".node" files: inner/inner.node): late',
+    'odd, where something failed (odd/index.js: No matching export in "odd/part.js" for import "gone"): odd',
+    'torn, where something failed (torn/part.js: Unexpected end of file): torn',
+  ].map((one) => 'Rules that use ' + one));
+});
+
+test('a package that fails when it is loaded does not keep the others from being loaded', () => {
+  const names = ['slug', 'probe', 'words', 'letters', 'outer', 'agent'];
+  const source = (most: number) => "import { z } from 'zod';\n" + names.map((name) => `import { check as ${name}Check } from '${name}';\nexport const ${name} = z.string().max(${most}).refine((text) => ${name}Check(text));\n`).join('');
+  const root = repository({ 'a.ts': source(9) }, { 'a.ts': source(5) });
+  const reads = "require('node:fs').readFileSync('/letters.txt', 'utf8')";
+  put({
+    'node_modules/slug/index.js': 'exports.check = (text) => /^a+$/.test(text);\n',
+    // Prisma does this. Not finding the file is fine.
+    'node_modules/probe/index.js': "exports.check = require('node:fs').existsSync('/probe.json') ? undefined : (text) => /^a+$/.test(text);\n",
+    'node_modules/words/package.json': '{"type":"module"}',
+    'node_modules/words/index.js': "import { readFileSync } from 'node:fs';\nconst words = readFileSync('/words.txt', 'utf8').split(' ');\nexport const check = (text) => words.includes(text);\n",
+    'node_modules/letters/index.js': 'const letters = ' + reads + ';\nexports.check = (text) => letters.includes(text);\n',
+    // This is what TypeScript makes of an import of everything.
+    'node_modules/agent/index.js': "const all = (module) => (module && module.__esModule ? module : { ...module, default: module });\nconst http = all(require('http'));\nexports.Agent = class extends http.Agent {};\nexports.worker = require.resolve('./worker.js');\nexports.check = (text) => /^a+$/.test(text);\n",
+    // This one knows what to do without the other.
+    'node_modules/outer/index.js': "let letters;\ntry { letters = require('letters'); } catch {}\nexports.check = (text) => letters === undefined && /^a+$/.test(text);\n",
+  }, root);
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing]).sort(), ['agent', 'outer', 'probe', 'slug'].map((name) => [name, '"aaaaaa"', []]));
+  assert.deepEqual(notChecked.toSorted(), ['letters', 'words'].map((name) => 'Rules that use ' + name + ', where something failed (it needs to read /' + name + '.txt): ' + name));
+});
+
+test('a part of a package that is of no use does not keep the rest from being loaded', () => {
+  const names = ['orm', 'orm/driver', 'torn/whole', 'torn', 'torn/gone', 'maker', 'plugins'];
+  const nameOf = (path: string) => path.replace('/', '_');
+  const source = (most: number) => "import { z } from 'zod';\n" + names.map((path) => `import { check as ${nameOf(path)}Check } from '${path}';\nexport const ${nameOf(path)} = z.string().max(${most}).refine((text) => ${nameOf(path)}Check(text));\n`).join('');
+  const root = repository({ 'a.ts': source(9) }, { 'a.ts': source(5) });
+  put({
+    'node_modules/orm/index.js': 'exports.check = (text) => /^a+$/.test(text);\n',
+    'node_modules/orm/driver.js': "exports.check = require('database').check;\n",
+    'node_modules/torn/index.js': "exports.check = require('./part').check;\n",
+    'node_modules/torn/part.js': 'exports.check = (text) => {;\n',
+    'node_modules/torn/gone.js': "exports.check = require('./nowhere').check;\n",
+    'node_modules/torn/whole.js': "exports.check = require('./half').check;\n",
+    'node_modules/torn/half.js': 'exports.check = (text) => /^a+$/.test(text);\n',
+    'node_modules/maker/index.js': "exports.check = require('orm').check;\n",
+    // Next.js does this. The path stands for everything in the folder, and somebody else asks for the plugins.
+    'node_modules/plugins/index.js': 'exports.load = (name) => require(`./all/${name}`);\nexports.check = (text) => /^a+$/.test(text);\n',
+    'node_modules/plugins/all/LICENSE': 'Copyright 2026 Somebody\n',
+    'node_modules/plugins/all/one.js': 'exports.one = 1;\n',
+  }, root);
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing]).sort(), ['maker', 'orm', 'plugins', 'torn_whole'].map((name) => [name, '"aaaaaa"', []]));
+  assert.deepEqual(notChecked.toSorted(), ['Rules that use orm, where something failed (it needs database): orm_driver', 'Rules that use torn, where something failed (torn/gone.js: Could not resolve "./nowhere"): torn, torn_gone']);
+});
+
+test('a statement that failed without a package gets another try with it', () => {
+  const source = (zod: string, most: number) => `import { z } from '${zod}';
+import { Kind } from 'kinds';
+export const item = z.discriminatedUnion('kind', [z.object({ kind: z.literal(Kind.Text), text: z.string().max(${most}) }), z.object({ kind: z.literal(Kind.Line) })]);
+export const list = z.object({ items: z.array(item) });
+`;
+  const files = (most: number) => ({ 'three.ts': source('zod/v3', most), 'four.ts': source('zod', most) });
+  const root = repository(files(9), files(5));
+  put({ 'node_modules/kinds/index.js': "exports.Kind = { Text: 'text', Line: 'line' };\n" }, root);
+  const result = json(root, '--base', 'main');
+  assert.deepEqual(brief(result), ['four.ts', 'three.ts'].flatMap((file) => ['rejected item ' + file + ':3 text {"kind":"text","text":"aaaaaa"}', 'rejected list ' + file + ':4 items[].text {"items":[{"kind":"text","text":"aaaaaa"}]}']).sort());
+  assert.deepEqual(result.notChecked, []);
+});
+
+test('what is known without a package counts if nothing fits its rules', () => {
+  const source = (most: number) => `import { z } from 'zod';
+import { Money, isSlug } from 'money';
+export const item = z.object({ name: z.string().max(${most}), price: z.instanceof(Money) });
+export const cart = z.object({ items: z.array(item), slug: z.string().max(${most}).refine((text) => isSlug(text)) });
+`;
+  const root = repository({ 'a.ts': source(9) }, { 'a.ts': source(5) });
+  put({ 'node_modules/money/index.js': "exports.Money = class Money {};\nexports.isSlug = (text) => /^[a-z]+$/.test(text);\n" }, root);
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual(findings.map(({ schema, path, code, missing }) => [schema, path, code, missing]), [
+    ['item', 'name', '{"name":"aaaaaa","price":"a"}', ['money']],
+    ['cart', 'slug', '{"items":[],"slug":"aaaaaa"}', []],
+    ['cart', 'items[].name', '{"items":[{"name":"aaaaaa","price":"a"}],"slug":"a"}', ['money']],
+  ]);
+  assert.deepEqual(notChecked, ['Schemas with a part that accepts nothing that was tried: item, cart']);
+});
+
+test('what a package makes is only a schema if it turns out to be one', () => {
+  const source = (most: number) => `import { z } from 'zod';
+import { schemaOf, parserOf } from 'maker';
+export const nameSchema = z.string().max(${most});
+export const rowSchema = schemaOf(${most});
+export const parserSchema = parserOf(${most});
+`;
+  const root = repository({ 'a.ts': source(9) }, { 'a.ts': source(5) + 'export const newSchema = schemaOf(1);\n' });
+  assert.deepEqual(json(root, '--base', 'main').notChecked, ['Schemas from maker, which is not installed: rowSchema, parserSchema, newSchema']);
+  put({ 'node_modules/maker/index.js': "const { z } = require('zod');\nexports.schemaOf = (most) => z.string().max(most);\nexports.parserOf = (most) => ({ parse: (text) => text.slice(0, most) });\n" }, root);
+  const result = json(root, '--base', 'main');
+  assert.deepEqual(brief(result), ['rejected nameSchema a.ts:3  "aaaaaa"', 'rejected rowSchema a.ts:4  "aaaaaa"']);
+  assert.deepEqual(result.notChecked, []);
+});
+
+test('files of any kind that a path with a gap stands for', () => {
+  const source = (most: number) => "import { z } from 'zod';\nexport const text = (language: string) => import(`./texts/${language}.po`);\nexport const page = (name: string) => import('./pages/' + name);\nexport const User = z.string().max(" + most + ');\n';
+  const root = repository({ 'a.ts': source(9), 'texts/de.po': 'msgid "a"\n', 'pages/one.mdx': '# One\n' }, { 'a.ts': source(5) });
+  const result = json(root, '--base', 'main');
+  assert.deepEqual([brief(result), result.notChecked], [['rejected User a.ts:4  "aaaaaa"'], []]);
 });
 
 test('several schemas in one place', () => {
@@ -173,11 +325,44 @@ export const changed = z.object({ a: z.string()${max}, b: z.string()${max}, n: z
   const { out } = run(root, 'old.ts', 'new.ts');
   const entries = out.split('\n\n').slice(1, -1).map((entry) => entry.replace(/: Too big.*/, '').split('\n').map((line) => line.trim()));
   assert.deepEqual(entries, [
-    // The source of these two is the same, so this comes from the other version of Zod.
-    ['other  new.ts:3', '{"total":9007199254740992}', 'total', 'the same in one'],
+    // This comes from the other version of Zod, whatever else has changed.
+    ['other  new.ts:3', '{"total":9007199254740992}', 'total', 'the same in one, changed'],
     ['changed  new.ts:4', '{"a":"aaaaaaaaaa","b":"a","n":1}', 'a', 'the same for b'],
-    ['changed  new.ts:4', '{"a":"a","b":"a","n":9007199254740992}', 'n'],
   ]);
+});
+
+test('nor does it take more than one entry to say that all schemas are strict now, or that one keeps what it used to drop', () => {
+  const source = (object: string, more: string) => `import { z } from 'zod';
+export const user = z.${object}({ id: z.string(), home: z.${object}({ city: z.string() }).optional() });
+export const order = z.${object}({ lines: z.array(z.${object}({ n: z.number() })) });
+export const settings = z.object({ theme: z.enum(['light'${more}]).optional().catch(undefined), size: z.enum(['small'${more}]).optional().catch(undefined) });
+`;
+  const root = installZod(put({ 'old.ts': source('object', ''), 'new.ts': source('strictObject', ", 'new'") }));
+  const entries = run(root, 'old.ts', 'new.ts').out.split('\n\n').slice(1, -1).map((entry) => entry.split('\n').map((line) => line.trim()));
+  assert.deepEqual(entries, [
+    ['user  new.ts:2', '{"id":"a","undeclaredKey":1}', 'undeclared keys are rejected', 'the same for home', 'the same in order'],
+    ['Accepted before and now, with a different result'],
+    ['settings  new.ts:4', '{"size":"new"}', 'size: was dropped, is now "new"', 'the same for theme'],
+  ]);
+});
+
+test('a payload is given once for everything that is wrong with it', () => {
+  const source = (fields: string) => "import { z } from 'zod';\nexport const user = z.object({ " + fields + " });\nexport const team = z.object({ lead: user });\n";
+  const root = installZod(put({ 'old.ts': source('id: z.string()'), 'new.ts': source('id: z.string(), name: z.string(), age: z.number()') }));
+  const entries = run(root, 'old.ts', 'new.ts').out.split('\n\n').slice(1, -1).map((entry) => entry.split('\n').map((line) => line.trim()));
+  assert.deepEqual(entries, [
+    ['user  new.ts:2', '{"id":"a"}', 'name: Invalid input: expected string, received undefined', 'the same in team', 'age: Invalid input: expected number, received undefined', 'the same in team'],
+  ]);
+});
+
+test('a payload that would fill the screen is cut in the text', () => {
+  const source = (kind: string) => "import { z } from 'zod';\nconst names = [...Array(400)].map((_, index) => 'field' + index);\nexport const wide = z.object({ ...Object.fromEntries(names.map((name) => [name, z.string()])), last: z." + kind + ' });\n';
+  const root = installZod(put({ 'old.ts': source('string()'), 'new.ts': source('string().max(5)') }));
+  const { out } = run(root, 'old.ts', 'new.ts');
+  const line = out.split('\n').find((one) => one.includes('field0'))!;
+  assert.match(line, /^ {4}\{"field0":"a",.*… \([\d,]+ characters, all of them in the output of --json\)$/);
+  assert.ok(line.length < 3_100);
+  assert.equal(Object.keys(json(root, 'old.ts', 'new.ts').findings[0]!.payload as object).length, 401);
 });
 
 test('nothing to report', () => {
@@ -393,6 +578,40 @@ export const plain = z.object({ other: base, text: z.string().max(${most}) });
   assert.deepEqual(installed.notChecked, []);
 });
 
+test('messages from a package that is not loaded', () => {
+  const source = (most: number, version: 3 | 4) => `import { z } from '${version === 3 ? 'zod/v3' : 'zod'}';
+import { t } from 'i18n';
+import { entity } from 'entities';
+export const text = z.string().max(${most}, t('long'));
+export const inside = z.object({ name: z.string({ message: t('name') }).max(${most}, { message: t('long') }) }, t('user'));
+export const late = z.number({ ${version === 3 ? 'errorMap' : 'error'}: () => ({ message: t('number') }) }).max(${most});
+export const rule = z.string().refine((text) => text.length <= ${most}, ${version === 3 ? "(text) => ({ message: t('long', text) })" : "{ error: () => t('long') }"});
+export const list = z.object({ all: z.record(z.string(), entity('user')), n: z.number().max(${most}) });
+`;
+  const root = repository({ '3.ts': source(9, 3), '4.ts': source(9, 4) }, { '3.ts': source(5, 3), '4.ts': source(5, 4) });
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual(findings.map(({ schema, file, missing }) => [file, schema, ...missing].join(' ')).sort(), [
+    '3.ts inside', '3.ts late', '3.ts list entities', '3.ts rule', '3.ts text',
+    '4.ts inside', '4.ts late', '4.ts list entities', '4.ts rule', '4.ts text',
+  ]);
+  assert.deepEqual(notChecked, ['Rules that use entities, which is not installed: list, list']);
+  assert.match(run(root, '--base', 'main', '--only', 'rule').out, /\(something from i18n\)/);
+});
+
+test('imports that only a bundler understands', () => {
+  const source = (most: number) => `import { z } from 'zod';
+import Search from './search?worker&inline';
+import legend from './legend.txt?raw';
+const pages = import.meta.glob('./pages/*.ts', { eager: true });
+export const search = new Search();
+export const page = z.object({ name: z.enum(Object.keys(pages)), sign: z.string().refine((sign) => legend.includes(sign)), text: z.string().max(${most}) });
+`;
+  const root = repository({ 'a.ts': source(9), 'search.ts': 'self.onmessage = () => {};\n' }, { 'a.ts': source(5) });
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual(findings.map(({ schema, path, missing }) => [schema, path, ...missing.sort()].join(' ')), ['page text ./legend.txt?raw ./pages/*.ts']);
+  assert.deepEqual(notChecked.sort(), ['Rules that use ./legend.txt?raw, which was not loaded: page', 'Rules that use ./pages/*.ts, which was not loaded: page']);
+});
+
 test('a workspace in which nothing is installed', () => {
   const files = (most: number): Files => ({
     'package.json': '{"name":"root","workspaces":["apps/*","packages/*"],"pnpm":{"overrides":{"zod":"4.6.0"}}}',
@@ -409,11 +628,20 @@ test('a workspace in which nothing is installed', () => {
     'apps/site/tsconfig.paths.json': '{ "compilerOptions": { "paths": { "*": ["./types/*"], "@/*": ["./generated/*", "./src/*",], } } }',
     'apps/site/src/limit.ts': 'export const limit = ' + most + ';\n',
     'apps/site/src/b.ts': "import { z } from 'zod';\nimport { limit } from '@/limit';\nexport const b = z.number().max(limit);\n",
+    // Folders that are called like those of a build, next to others that would be found without that name.
+    'packages/ui/package.json': '{"name":"@acme/ui","exports":{".":"./dist/index.js","./types":{"types":"./dist/types/index.d.ts","default":"./dist/types/index.js"}}}',
+    'packages/ui/tsconfig.json': '{ "compilerOptions": { "paths": { "@acme/ui/*": ["./src/*"] } } }',
+    'packages/ui/src/index.ts': 'export {};\n',
+    'packages/ui/src/limits.ts': 'export {};\n',
+    'packages/ui/src/lib/limits.ts': 'export const long = ' + most + ';\n',
+    'packages/ui/src/types/index.ts': 'export const wide = ' + most + ';\n',
+    'packages/ui/src/c.ts': "import { z } from 'zod';\nimport { long } from '@acme/ui/lib/limits';\nexport const c = z.number().max(long);\n",
+    'apps/site/src/d.ts': "import { z } from 'zod';\nimport { long } from '@acme/ui/lib/limits';\nimport { wide } from '@acme/ui/types';\nexport const d = z.tuple([z.number().max(long), z.number().max(wide)]);\n",
   });
   const root = repository(files(9), files(5));
   rmSync(join(root, 'node_modules'), { recursive: true });
   const found = json(root, '--base', 'main');
-  assert.deepEqual(brief(found), ['rejected a apps/web/a.ts:3 n {"name":"a","n":6}', 'rejected b apps/site/src/b.ts:3  6']);
+  assert.deepEqual(brief(found), ['rejected a apps/web/a.ts:3 n {"name":"a","n":6}', 'rejected b apps/site/src/b.ts:3  6', 'rejected c packages/ui/src/c.ts:3  6', 'rejected d apps/site/src/d.ts:4 [0] [6,1]', 'rejected d apps/site/src/d.ts:4 [1] [1,6]']);
   assert.deepEqual(found.notChecked.map((gap) => gap.replace(/ [\d.]+$/, '')), ['Zod is not installed here, so this ran on the copy that comes with stillparses, version']);
 });
 
@@ -537,7 +765,9 @@ test('a project that moves to another version of Zod', () => {
 test('tests, examples, and files that are not read', () => {
   const schema = (most: number) => "import { z } from 'zod';\nexport const a = z.string().max(" + most + ');\n';
   const paths = ['src/tests/schema.ts', 'src/a.test.ts', 'src/job.e2e-spec.ts', 'examples/a.ts', 'src/user.latest.ts', 'src/ab-test/a.ts', 'src/contest.ts'];
-  const files = (most: number): Files => ({ ...Object.fromEntries(paths.map((path) => [path, schema(most)])), 'src/Form.vue': '<script setup lang="ts">\n' + schema(most) + '</script>\n' });
+  const files = (most: number): Files => ({ ...Object.fromEntries(paths.map((path) => [path, schema(most)])), 'src/Form.vue': '<script setup lang="ts">\n' + schema(most) + '</script>\n',
+    // The package manager itself, as Yarn puts it into the repository.
+    '.yarn/releases/yarn-4.9.2.cjs': "const { z } = require('zod');\nexports.options = z.string().max(" + most + ');\n' });
   const root = repository(files(9), files(5));
   const found = json(root, '--base', 'main');
   assert.deepEqual(found.findings.map(({ file }) => file).sort(), ['src/ab-test/a.ts', 'src/contest.ts', 'src/user.latest.ts']);

@@ -1,7 +1,7 @@
-import { isRandom, look, THREW, type Kind } from './look.ts';
+import { isRandom, isSame, look, THREW, type Kind, type Note } from './look.ts';
 import { Reader, type Schema } from './model.ts';
 import { isNew, isSimpler, Payloads, SAME_CODE, type Hints, type Limits } from './payloads.ts';
-import { equal } from './same.ts';
+import { equal, fingerprint } from './same.ts';
 import { show, showPath, showShort, visible } from './show.ts';
 import { smaller } from './shrink.ts';
 import { touched } from './stand-in.ts';
@@ -20,6 +20,8 @@ export interface Finding {
   payload: string;
   /** The same, but with long values written as an expression. */
   short: string;
+  /** Packages that were loaded, but whose rules this one does without. See joined() in check.ts. */
+  missing?: string[];
 }
 
 export interface Comparison {
@@ -34,8 +36,12 @@ export interface Comparison {
   findings: Finding[];
   /** Packages that this schema uses but that were not loaded. */
   missing: string[];
-  /** There were more payloads than the limits on number and time allow. */
+  /** There were more payloads than the limits on number and time allow, or one took too long. */
   stopped: boolean;
+  /** No value was found for a part of the schema that is not the same in both versions. */
+  hollow: boolean;
+  /** Which of the payloads to begin with both versions reject. */
+  rejected: string[];
   /** Limits in the schema that are too large to try. */
   beyond: number[];
 }
@@ -43,47 +49,62 @@ export interface Comparison {
 export interface Options extends Hints, Limits {
   /** Payloads to try in addition to the ones made up here. */
   recorded?: unknown[];
+  /** Payloads to begin with, as they made a difference before. */
+  first?: unknown[];
   /** The version of Zod that each side uses. Zod 3 does not know its own. */
   zod?: [older: string, newer: string];
 }
 
 interface Found {
+  note: Note;
   payload: unknown;
   text: string;
   values: Set<string>;
   recorded: boolean;
 }
 
-export async function compare(older: Schema, newer: Schema, { recorded = [], zod = ['', ''], time = 8_000, ...options }: Options = {}): Promise<Comparison> {
+export async function compare(older: Schema, newer: Schema, { recorded = [], first = [], zod = ['', ''], time = 8_000, ...options }: Options = {}): Promise<Comparison> {
   const readers = zod.map((version) => new Reader(version)) as [Reader, Reader];
   const versions = [readers[0].read(older), readers[1].read(newer)] as const;
-  if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, beyond: [] };
+  if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [] };
+  // Reading a definition sets a watch on its rules, so all of it comes before the first payload.
+  versions.forEach((model) => fingerprint(model));
   touched.clear();
 
   const found = new Map<string, Found>();
   const seen = new Set<string>();
   let accepted = 0;
+  let late = false;
   const attempt = async (payload: unknown, recorded = false) => {
     const text = show(payload);
-    if (!isNew(seen, text)) return;
+    if (!isNew(seen, text)) return undefined;
     const result = await look(...versions, payload, { recorded });
     if (result.accepted) accepted++;
+    if (result.late) late = true;
     for (const [signature, note] of result.notes) {
-      const known = found.get(signature) ?? { payload, text, values: new Set(), recorded };
+      const known = found.get(signature) ?? { note, payload, text, values: new Set(), recorded };
       if (note.value !== undefined) known.values.add(note.value);
-      found.set(signature, isSimpler(text, known.text) ? { ...known, payload, text, recorded } : known);
+      found.set(signature, isSimpler(text, known.text) ? { ...known, note, payload, text, recorded } : known);
     }
+    return result;
   };
   for (const payload of recorded) await attempt(payload, true);
   const [extra, given] = [seen.size, accepted];
+  const rejected: string[] = [];
+  for (const payload of first) if ((await attempt(payload))?.rejected) rejected.push(visible(show(payload)));
   const payloads = new Payloads({ ...options, time: equal(...versions, 'same code') ? Math.min(time, SAME_CODE) : time });
   for (const payload of payloads.all(...versions)) await attempt(payload);
 
+  // A payload can have a word in common with a message by chance, which makes that look like another one.
+  for (const [signature, one] of found) {
+    if ([...found.values()].some((other) => isSimpler(other.text, one.text) && isSame(one.note, other.note, [one.payload, other.payload]))) found.delete(signature);
+  }
+
   let findings: Finding[] = [];
   const until = performance.now() + 3_000;
-  for (const [signature, { payload: first, values, recorded }] of found) {
+  for (const [signature, { payload: large, values, recorded }] of found) {
     const shows = async (payload: unknown, seed?: number) => (await look(...versions, payload, { seed, recorded })).notes.get(signature);
-    const payload = await shrink(first, shows, until);
+    const payload = await shrink(large, shows, until);
     const note = await shows(payload);
     if (!note || !(await shows(payload, 2)) || (await isRandom(versions[0], payload, note))) continue;
     findings.push({
@@ -106,7 +127,9 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], zod
     recorded: given,
     findings,
     missing,
-    stopped: payloads.stopped,
+    stopped: payloads.stopped || late,
+    hollow: payloads.hollow,
+    rejected,
     beyond: [...payloads.beyond],
   };
 }

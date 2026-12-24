@@ -1,9 +1,9 @@
-import { accept, isChoice, isStandIn, watchCheck, watchEffect, type Doubt } from './doubt.ts';
+import { accept, ALWAYS, isChoice, isStandIn, watchCheck, watchEffect, watchTransform, type Doubt } from './doubt.ts';
 import { fileValues } from './files.ts';
 import { LONGEST, stringValues, type StringRules } from './strings.ts';
 import { numberValues, type NumberRules } from './numbers.ts';
 import { describe } from './same.ts';
-import { standInLabel } from './stand-in.ts';
+import { standIn, standInLabel } from './stand-in.ts';
 import { isPlain } from './walk.ts';
 
 /** The part of a Zod schema that Zod 3, Zod 4 and Zod Mini have in common. */
@@ -34,7 +34,10 @@ export type Model = {
   /** The definition without the schemas in it, and whether some of it is code. */
   rules: string;
   code: boolean;
+  /** Rules that may have been left out. */
   doubts: Doubt[];
+  /** Functions that may have made another value than they should. */
+  guesses: Doubt[];
 } & (
   | { kind: 'leaf'; values: unknown[]; /** These are all the values there are. */ complete?: boolean; /** Limits that no value comes near. */ beyond?: number[] }
   | { kind: 'object'; keys: Map<string, () => Model>; others: 'dropped' | 'kept' | 'rejected' | (() => Model) }
@@ -43,7 +46,7 @@ export type Model = {
   | { kind: 'record' | 'map'; key: () => Model; value: () => Model; sizes: number[] }
   | { kind: 'union'; options: (() => Model)[] }
   | { kind: 'both'; sides: [() => Model, () => Model] }
-  | { kind: 'wrap'; inner: () => Model; extra: unknown[] }
+  | { kind: 'wrap'; inner: () => Model; extra: unknown[]; /** Another value takes the place of one that is not accepted. */ catches?: boolean }
   | { kind: 'pipe'; from: () => Model; to: () => Model }
   | { kind: 'anything' }
   | { kind: 'nothing' }
@@ -53,7 +56,7 @@ export type Model = {
 type Def = Record<string, any>;
 
 /** What all kinds have in common. */
-type Base = Pick<Model, 'schema' | 'functions' | 'rules' | 'code' | 'doubts'>;
+type Base = Pick<Model, 'schema' | 'functions' | 'rules' | 'code' | 'doubts' | 'guesses'>;
 
 /** Where Zod 3 keeps the limits of lists and sets. */
 const SIZES = ['minLength', 'maxLength', 'exactLength', 'minSize', 'maxSize'];
@@ -67,7 +70,7 @@ const DATA_CHECKS = /^(?:less_than|greater_than|multiple_of|number_format|bigint
 /** Where a schema should be, but is not. */
 const MISSING: Model = {
   schema: { safeParse: () => { throw new TypeError('There is no schema'); }, safeParseAsync: () => Promise.reject(new TypeError('There is no schema')) },
-  functions: [], rules: '', code: true, doubts: [], kind: 'unknown', what: 'nothing',
+  functions: [], rules: '', code: true, doubts: [], guesses: [], kind: 'unknown', what: 'nothing',
 };
 
 /** Reads schemas into models and remembers which stand-ins it met on the way. */
@@ -87,7 +90,7 @@ export class Reader {
     const label = standInLabel(schema);
     if (label) {
       this.standIns.add(label);
-      return { schema, functions: [], rules: label, code: true, doubts: [{ raised: true, rule: undefined }], kind: 'unknown', what: label };
+      return { schema, functions: [], rules: label, code: true, doubts: [{ last: ALWAYS, rule: undefined }], guesses: [], kind: 'unknown', what: label };
     }
     // Zod 4 took z.record(z.number()) for a while, and only failed once it was used.
     if (!schema) return MISSING;
@@ -123,12 +126,27 @@ export class Reader {
     return known;
   }
 
+  /** Notes a function that makes the value. */
+  #made(owner: Def, { functions, guesses }: Base): void {
+    const guess = watchTransform(owner);
+    functions.push(this.#plain(guess.rule!));
+    guesses.push(guess);
+  }
+
+  /** The fields of an object. One with the name of a stand-in is as good as one itself, whatever has been made of it. */
+  #fields(shape: Record<string, Schema>): Map<string, () => Model> {
+    return new Map(Object.entries(shape).map(([key, inner]) => {
+      const label = standInLabel(key);
+      return [key, () => this.read(label === undefined ? inner : (standIn(label) as Schema))];
+    }));
+  }
+
   /** A list of choices. If one of them is a stand-in, nobody knows what the others are, and any text has to do. */
   #choices(schema: Schema, base: Base, all: unknown[]): Model {
     const values = this.#real(all);
     if (values.length === all.length) return { ...base, kind: 'leaf', values, complete: true };
     accept(schema, isChoice);
-    base.doubts.push({ raised: true, rule: undefined });
+    base.doubts.push({ last: ALWAYS, rule: undefined });
     return { ...base, kind: 'leaf', values: [...values, 'a'] };
   }
 
@@ -152,7 +170,7 @@ export class Reader {
     const checks = known.map((check) => check.def);
     const own = pattern ? { pattern } : def;
     const { rules, code } = describe([own, { traits, version }, ...all.map((check) => check.def)]);
-    const base: Base = { schema, functions, rules, code: code || functions.length > 0, doubts };
+    const base: Base = { schema, functions, rules, code: code || functions.length > 0, doubts, guesses: [] };
     const child = (inner: Schema) => () => this.read(inner);
     const sizes = checks.flatMap((check) => limits(check.minimum ?? check.maximum ?? check.length ?? check.size));
 
@@ -180,10 +198,10 @@ export class Reader {
       case 'boolean':
         return { ...base, kind: 'leaf', values: def.coerce ? [true, false, 'false', '', 0, 1] : [true, false] };
       case 'null':
-        return { ...base, kind: 'leaf', values: [null] };
+        return { ...base, kind: 'leaf', values: [null], complete: true };
       case 'undefined':
       case 'void':
-        return { ...base, kind: 'leaf', values: [undefined] };
+        return { ...base, kind: 'leaf', values: [undefined], complete: true };
       case 'nan':
         return { ...base, kind: 'leaf', values: [NaN] };
       case 'literal':
@@ -193,8 +211,7 @@ export class Reader {
       case 'template_literal':
         return { ...base, kind: 'leaf', values: stringValues({ formats: [], patterns: [pattern], limits: [], parts: [], coerce: false }) };
       case 'object': {
-        const keys = new Map(Object.keys(def.shape).map((key) => [key, () => this.read(def.shape[key])]));
-        return { ...base, kind: 'object', keys, others: this.#others(def.catchall) };
+        return { ...base, kind: 'object', keys: this.#fields(def.shape), others: this.#others(def.catchall) };
       }
       case 'array':
         return { ...base, kind: 'array', item: child(def.element), sizes };
@@ -221,21 +238,22 @@ export class Reader {
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined, ...this.#real([def.defaultValue])] };
       case 'nonoptional':
       case 'readonly':
-      case 'catch':
       case 'success':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [] };
+      case 'catch':
+        return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [], catches: true };
       case 'pipe': {
         // For .transform() and z.preprocess(), one end is only a function. It gets to see or to make all of the value.
         const ends: Def[] = [def.in, def.out].filter((end) => !isStandIn(end)).map((end) => end._zod.def);
-        functions.push(...ends.filter((end) => end.type === 'transform').map((end) => end.transform));
-        if (def.transform) functions.push(this.#plain(def.transform));
+        functions.push(...ends.filter((end) => end.type === 'transform').map((end) => watchTransform(end).rule!));
+        if (def.transform) this.#made(def, base);
         accept(def.out, isStandIn);
         const words = def.transform && ends.map((end) => end.type).join() === 'string,boolean' ? wordsOf(schema) : [];
         if (words.length) return { ...base, kind: 'leaf', values: [...words, ...words.map((word) => word.toUpperCase()), 'a', ''] };
         return { ...base, kind: 'pipe', from: child(def.in), to: child(def.out) };
       }
       case 'transform':
-        functions.push(this.#plain(def.transform));
+        this.#made(def, base);
         return { ...base, kind: 'anything' };
       case 'lazy':
         return { ...base, kind: 'wrap', inner: this.#later(def.getter), extra: [] };
@@ -276,10 +294,10 @@ export class Reader {
       originals.set(def, { all, sizes });
       def.checks = checks;
       for (const key of unknown) def[key] = null;
-      doubts.push({ raised: true, rule: undefined });
+      doubts.push({ last: ALWAYS, rule: undefined });
     }
     const own = def.typeName === 'ZodDefault' ? { defaultValue: attempt(def.defaultValue) } : { ...def, type: 0, ...Object.fromEntries(SIZES.map((key) => [key, 0])) };
-    const base: Base = { schema, functions, doubts, ...describe([{ name: def.typeName, version: this.#version, sizesOf: sizes.map((size) => size?.value) }, own, ...all]) };
+    const base: Base = { schema, functions, doubts, guesses: [], ...describe([{ name: def.typeName, version: this.#version, sizesOf: sizes.map((size) => size?.value) }, own, ...all]) };
     const child = (inner: Schema) => () => this.read(inner);
     const values = checks.filter((check) => check.value !== undefined).map((check) => check.value);
 
@@ -304,10 +322,10 @@ export class Reader {
       case 'ZodBoolean':
         return { ...base, kind: 'leaf', values: def.coerce ? [true, false, 'false', '', 0, 1] : [true, false] };
       case 'ZodNull':
-        return { ...base, kind: 'leaf', values: [null] };
+        return { ...base, kind: 'leaf', values: [null], complete: true };
       case 'ZodUndefined':
       case 'ZodVoid':
-        return { ...base, kind: 'leaf', values: [undefined] };
+        return { ...base, kind: 'leaf', values: [undefined], complete: true };
       case 'ZodNaN':
         return { ...base, kind: 'leaf', values: [NaN] };
       case 'ZodLiteral':
@@ -316,12 +334,10 @@ export class Reader {
       case 'ZodNativeEnum':
         return this.#choices(schema, base, enumValues(def.values));
       case 'ZodObject': {
-        const shape = def.shape();
-        const keys = new Map(Object.keys(shape).map((key) => [key, () => this.read(shape[key])]));
         const catchall = def.catchall?._def.typeName;
         const others = catchall && catchall !== 'ZodNever' ? (catchall === 'ZodUnknown' || catchall === 'ZodAny' ? 'kept' : child(def.catchall))
           : def.unknownKeys === 'strict' ? 'rejected' : def.unknownKeys === 'passthrough' ? 'kept' : 'dropped';
-        return { ...base, kind: 'object', keys, others };
+        return { ...base, kind: 'object', keys: this.#fields(def.shape()), others };
       }
       case 'ZodArray':
         return { ...base, kind: 'array', item: child(def.type), sizes: [def.minLength, def.maxLength, def.exactLength].flatMap((size) => limits(size?.value)) };
@@ -349,9 +365,10 @@ export class Reader {
       case 'ZodDefault':
         accept(def.innerType, isStandIn);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined, ...this.#real([attempt(def.defaultValue)])] };
-      case 'ZodCatch':
       case 'ZodReadonly':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [] };
+      case 'ZodCatch':
+        return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [], catches: true };
       case 'ZodBranded':
         return { ...base, kind: 'wrap', inner: child(def.type), extra: [] };
       case 'ZodLazy':
@@ -361,7 +378,7 @@ export class Reader {
           const doubt = watchEffect(def.effect, this.#isKnown(def.effect));
           doubts.push(doubt);
           functions.push(doubt.rule!);
-        } else functions.push(this.#plain(def.effect.transform));
+        } else this.#made(def.effect, base);
         accept(def.schema, isStandIn);
         return def.effect.type === 'preprocess'
           ? { ...base, kind: 'pipe', from: () => ({ ...base, kind: 'anything' }), to: child(def.schema) }

@@ -8,6 +8,7 @@ install();
 
 import dgram from 'node:dgram';
 import dns from 'node:dns';
+import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
@@ -16,10 +17,10 @@ import { compare } from './compare.ts';
 import { constants } from './constants.ts';
 import type { Entry } from './instrument.ts';
 import { isSchema, zodOf, type Issue, type Schema } from './model.ts';
-import { start } from './modules.ts';
+import { originOf, start } from './modules.ts';
 import { isAsked, keyOf, pair, type Name, type Named } from './pair.ts';
-import { show, showPath } from './show.ts';
-import { explained, standIn, standInLabel } from './stand-in.ts';
+import { remade, show, showPath } from './show.ts';
+import { aside, explained, messages, standIn, standInLabel } from './stand-in.ts';
 import { isPlain } from './walk.ts';
 
 export interface Compiled {
@@ -39,12 +40,14 @@ export interface Job {
   constants: Record<string, unknown[]>;
   /** The files whose schemas matter. Others may be loaded because these import them. */
   files?: string[];
-  /** Only these schemas, as keyOf() writes them. */
-  wanted?: string[];
+  /** Only these schemas, as keyOf() writes them, and the payloads to begin with. */
+  wanted?: Record<string, string[]>;
   /** Only schemas with one of these in their name or path. */
   only: string[];
   /** Files that an earlier process did not survive, and what happened. */
   avoid: Record<string, string>;
+  /** Modules of packages that failed before, although the packages were to be left out since then. */
+  hopeless: string[];
   /** Schemas that are done, or that took too long in an earlier attempt. */
   skip: string[];
   /** Which part of the work is for this process, for example the first of four. */
@@ -57,7 +60,7 @@ export interface Job {
 
 export type Message =
   | { type: 'loading'; file: string }
-  | { type: 'loaded'; schemas: Name[]; failed: Failure[]; lost: Failure[]; gone: Name[]; added: Name[]; foreign: Foreign[]; local: string[] }
+  | { type: 'loaded'; schemas: Name[]; failed: Failure[]; lost: Failure[]; gone: Name[]; added: Name[]; foreign: Foreign[]; local: string[]; unfit: Failure[] }
   | { type: 'start'; schema: Name }
   | ({ type: 'result' } & Result)
   | { type: 'stuck'; schema: Name; reason: string }
@@ -67,6 +70,8 @@ declare global {
   // What a compiled module looks for. See instrument.ts and bundle.ts.
   var __stillparses: ((file: string, entries: Entry[], local: number[]) => void) | undefined;
   var __standIn: typeof standIn;
+  var __absent: (name: string) => unknown;
+  var __messages: typeof messages;
   var __inherit: (target: object, module: unknown) => void;
   var __zod: Record<string, Record<string, any>>;
   var __zod_globalRegistry: unknown;
@@ -84,8 +89,10 @@ export interface Failure {
 export interface Result {
   schema: Name;
   comparison: Comparison;
-  /** The source of the schema is the same, but it runs on another version of Zod. */
+  /** It runs on another version of Zod now. */
   upgraded: boolean;
+  /** Its source is the same. */
+  untouched: boolean;
 }
 
 /** Something that looks like a schema, but comes from a package that was not loaded, or from code that failed. */
@@ -121,10 +128,12 @@ async function work(job: Job): Promise<void> {
   const [failedBefore, failed, lost] = [new Map<string, string>(), new Map<string, string>(), new Map<string, string>()];
   const older = await load(job.older, job.avoid, failedBefore, lost);
   const newer = await load(job.newer, job.avoid, failed, lost);
+  globalThis.__absent = standIn;
+  const unfit = [...[...older.unfit].map(([file, reason]) => ({ file, reason, older: true })), ...[...newer.unfit].map(([file, reason]) => ({ file, reason }))].filter(({ file }) => !job.hopeless.includes(file));
   const { pairs, gone, added } = pair(older.schemas, newer.schemas, job.renamed);
 
   const files = job.files && new Set(job.files);
-  const wanted = job.wanted && new Set(job.wanted);
+  const wanted = job.wanted && new Map(Object.entries(job.wanted));
   const asked = (file: string, name?: string) => (!files || files.has(file)) && isAsked(job.only, file, name);
   const nameOf = ({ file, name, line, id }: Name): Name => ({ file, name, line, id });
   const some = pairs.filter(([, one]) => asked(one.file, one.name) && (!wanted || wanted.has(keyOf(one))));
@@ -149,7 +158,10 @@ async function work(job: Job): Promise<void> {
     added: fresh.filter(({ file, name }) => asked(file, name)).map(nameOf),
     foreign: foreign.filter(({ schema: { file, name } }) => asked(file, name) && !failed.has(file)),
     local: [...newer.local].flatMap(([file, lines]) => (asked(file) ? lines.map((line) => file + ':' + line) : [])),
+    unfit,
   });
+  // All of this is done again without them.
+  if (unfit.length) return;
 
   const recorded = job.recorded?.map((line) => JSON.parse(line) as unknown);
   const sources = new Map([...older.schemas, ...newer.schemas].map((one) => [one.schema, one]));
@@ -165,9 +177,9 @@ async function work(job: Job): Promise<void> {
     if (job.skip.includes(keyOf(schema))) continue;
     await tell({ type: 'start', schema });
     try {
-      const comparison = await compare(older.schema, newer.schema, { recorded, constants: job.constants[schema.file], mentions, most: job.most, time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)), zod: job.zod });
-      const upgraded = older.hash === newer.hash && zodOf(older.schema, job.zod[0]) !== zodOf(newer.schema, job.zod[1]);
-      await tell({ type: 'result', schema, comparison, upgraded });
+      const comparison = await compare(older.schema, newer.schema, { recorded, first: wanted?.get(keyOf(schema))?.flatMap(remade), constants: job.constants[schema.file], mentions, most: job.most, time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)), zod: job.zod });
+      const upgraded = zodOf(older.schema, job.zod[0]) !== zodOf(newer.schema, job.zod[1]);
+      await tell({ type: 'result', schema, comparison, upgraded, untouched: older.hash === newer.hash });
     } catch (error) {
       await tell({ type: 'stuck', schema, reason: reasonOf(error) });
     }
@@ -196,8 +208,24 @@ function isolate(): void {
   for (const one of [net.Socket.prototype, net.Server.prototype, dgram.Socket.prototype, dns, dns.promises, dns.Resolver.prototype, dns.promises.Resolver.prototype]) {
     for (const name of Object.getOwnPropertyNames(one)) if (/^(?:connect|listen|bind|send|sendto|lookup|lookupService|reverse|resolve\w*)$/.test(name)) Object.defineProperty(one, name, { value: refuse });
   }
+  // This is the way to find out whether there is a file. It is not expected to fail, not even without the permission to know.
+  const { existsSync } = fs;
+  fs.existsSync = (path) => {
+    try {
+      return existsSync(path);
+    } catch {
+      return false;
+    }
+  };
   syncBuiltinESMExports();
-  globalThis.__standIn = standIn;
+  // This is import.meta.glob() as well, which can be given a list.
+  globalThis.__standIn = (label) => standIn(String(label));
+  // What one package needs from another that is not there. It may well know what to do without, but not what to do with a
+  // stand-in, from which it could take something that nobody recognizes later. Once a rule asks, that is no danger any more.
+  globalThis.__absent = (name) => {
+    throw Object.assign(new Error("Cannot find module '" + name + "'"), { code: 'MODULE_NOT_FOUND', resource: name });
+  };
+  globalThis.__messages = messages;
   globalThis.__inherit = (target, module) => {
     if (standInLabel(module) !== undefined) Object.setPrototypeOf(target, module as object);
   };
@@ -212,14 +240,17 @@ function isolate(): void {
   }
 }
 
-async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, string>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]> }> {
+async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, string>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; unfit: Map<string, string> }> {
   // A module gets here before it has given a value to anything, so its schemas have to wait.
   const found = new Map<string, { place: number; entries: Entry[]; lines: number[] }>();
   const places = new Map(files.map((file, index) => [file, index]));
   let place = 0;
   globalThis.__stillparses = (file, entries, lines) => void found.set(file, { place: places.get(file) ?? place, entries, lines });
+  const unfit = new Map<string, string>();
   // See forgiving.ts.
   globalThis.__lost = (file, error) => {
+    const origin = originOf(error);
+    if (origin) unfit.set(origin, reasonOf(error));
     if (!lost.has(file)) lost.set(file, reasonOf(error));
     return standIn(file);
   };
@@ -284,7 +315,7 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
   }
   // Two on one line can have the same name, and even the same source. What they were before can still differ.
   for (const some of Map.groupBy(schemas, (one) => keyOf({ ...one, id: one.hash })).values()) some.forEach((one, index) => (one.id = one.hash + (index ? '-' + index : '')));
-  return { schemas, foreign, local };
+  return { schemas, foreign, local, unfit };
 }
 
 /** Takes a schema, or those in an object of schemas. If it is a stand-in instead, this returns for what. */
@@ -313,7 +344,7 @@ function collect(entry: Omit<Named, 'schema'>, get: () => unknown, schemas: Name
 /** Values worth trying because the code in a schema mentions them, or uses something that does. */
 function constantsOf({ code }: Named): unknown[] {
   try {
-    return constants('(' + (code?.() ?? []).map(literal).join(', ') + ')');
+    return aside(() => constants('(' + (code?.() ?? []).map(literal).join(', ') + ')'));
   } catch {
     return [];
   }
@@ -328,7 +359,8 @@ function literal(value: unknown): string {
 
 function reasonOf(error: unknown): string {
   const { code, resource, permission, issues } = (error ?? {}) as { code?: string; resource?: string; permission?: string; issues?: Issue[] };
-  if (code === 'ERR_ACCESS_DENIED') return 'it needs ' + (resource || permission);
+  const access = { FileSystemRead: 'to read ', FileSystemWrite: 'to write ' }[permission ?? ''] ?? '';
+  if (code === 'ERR_ACCESS_DENIED' || (code === 'MODULE_NOT_FOUND' && resource)) return 'it needs ' + (resource ? access + resource : permission);
   if (Array.isArray(issues) && issues[0]) return (issues[0].path.length ? showPath(issues[0].path) + ': ' : '') + issues[0].message;
   return explained(String((error as Error)?.message ?? error).split('\n')[0]!).slice(0, 200);
 }
@@ -340,11 +372,20 @@ function settles(promise: Promise<void>, time: number): Promise<boolean> {
   });
 }
 
-/** Several OpenAPI packages add this method to every schema. It only carries documentation. */
-function prepare(zod: Record<string, any>): void {
-  const prototype = zod.ZodType?.prototype;
-  if (!prototype || 'openapi' in prototype) return;
-  prototype.openapi = function (this: unknown) {
-    return this;
-  };
+function prepare({ ZodType }: Record<string, any>): void {
+  if (!ZodType) return;
+  // Several OpenAPI packages add this method to every schema. It only carries documentation.
+  if (!('openapi' in ZodType.prototype)) {
+    ZodType.prototype.openapi = function (this: unknown) {
+      return this;
+    };
+  }
+  // This is how z.record() of Zod 3 tells a schema for the values from options. Zod 4 asks for a property.
+  if ('_parseSync' in ZodType.prototype) {
+    Object.defineProperty(ZodType, Symbol.hasInstance, {
+      value(this: Function, value: unknown) {
+        return (this === ZodType && typeof value === 'function' && standInLabel(value) !== undefined) || Function.prototype[Symbol.hasInstance].call(this, value);
+      },
+    });
+  }
 }

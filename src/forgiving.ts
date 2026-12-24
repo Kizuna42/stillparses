@@ -8,9 +8,9 @@ const HARMLESS = /^(?:Literal|FunctionExpression|ArrowFunctionExpression|Functio
 /**
  * Lets the modules of a compiled program go on where they would give up. Many projects look for their environment as soon
  * as they are loaded, and stop if it is not there. Most schemas do not care, so each statement of a module fails alone, and
- * a stand-in takes the place of what it should have defined.
+ * a stand-in takes the place of what it should have defined. Modules without a label are left as they are.
  */
-export function forgiving(code: string, isOwn: (path: string) => boolean): string {
+export function forgiving(code: string, labelOf: (path: string) => string | undefined): string {
   const program = parse(code, { ecmaVersion: 'latest', sourceType: 'module' }) as unknown as Node;
   const pieces: string[] = [];
   let done = 0;
@@ -30,9 +30,10 @@ export function forgiving(code: string, isOwn: (path: string) => boolean): strin
     // var init_schemas = __esm({ "src/schemas.ts"() { ... } });
     if (init?.type !== 'CallExpression' || !/^__(?:esm|commonJS)\d*$/.test(init.callee.name)) continue;
     const module: Node | undefined = init.arguments[0]?.properties?.[0];
-    if (module?.key.type !== 'Literal' || !isOwn(module.key.value)) continue;
-    for (const statement of module.value.body.body as Node[]) {
-      const text = protect(statement, code, JSON.stringify(module.key.value));
+    const label = module?.key.type === 'Literal' ? labelOf(module.key.value) : undefined;
+    if (label === undefined) continue;
+    for (const statement of module!.value.body.body as Node[]) {
+      const text = protect(statement, code, JSON.stringify(label));
       if (text !== undefined) replace(statement, text);
     }
   }

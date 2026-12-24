@@ -2,12 +2,14 @@ import { stop } from 'esbuild';
 import { lstatSync, realpathSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { availableParallelism, totalmem } from 'node:os';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bundle, zodRanges, type Bundle, type Tree, type Zod } from './bundle.ts';
+import { bundle, packageName, zodRanges, type Bundle, type Tree, type Zod } from './bundle.ts';
 import type { Failure, Foreign, Result } from './child.ts';
+import type { Finding } from './compare.ts';
 import { keyOf, type Name } from './pair.ts';
 import { run, type Stuck } from './run.ts';
+import { mentioned } from './stand-in.ts';
 
 /** Files that may hold schemas. */
 export interface Files {
@@ -106,7 +108,7 @@ function isLikely(text: string): boolean {
 /** Files that seem to contain schemas. */
 export async function candidates(tree: Tree, { prefix = '', withTests = false } = {}): Promise<Files> {
   const found: Required<Files> = { sources: [], tests: [], unread: [], absent: [] };
-  const files = tree.files.filter((file) => file.startsWith(prefix) && /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/.test(file) && !/\.d\.[cm]?ts$/.test(file));
+  const files = tree.files.filter((file) => file.startsWith(prefix) && /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/.test(file) && !/\.d\.[cm]?ts$|(?:^|\/)\.yarn\//.test(file));
   for (let index = 0; index < files.length; index += 200) {
     const batch = files.slice(index, index + 200);
     const texts = await Promise.all(batch.map((file) => readFile(join(tree.root, file), 'utf8').catch(() => undefined)));
@@ -139,7 +141,12 @@ export async function check(request: Request): Promise<Report> {
   const { tests = [], unread = [], absent = [] } = request.files.newer;
   const say = request.progress ?? (() => {});
   const nothing: ReadonlySet<string> = new Set();
-  const compile = (tree: Tree, some: string[], name: string, real: ReadonlySet<string>) => bundle(tree, some, join(request.work, name), real, request.packaged);
+  const [unfit, available] = [new Map<string, string>(), new Set<string>()];
+  const compile = async (tree: Tree, some: string[], name: string, real: ReadonlySet<string>) => {
+    const compiled = await bundle(tree, some, join(request.work, name), real, unfit, request.packaged);
+    for (const name of compiled.available) available.add(name);
+    return compiled;
+  };
 
   say('Compiling the new version');
   const first = await compile(newer, files.newer, 'newer', nothing);
@@ -156,14 +163,13 @@ export async function check(request: Request): Promise<Report> {
   const isNews = (file: string) => !changed || changed.has(file);
   const report: Report = {
     only: request.only, modules: files.newer.length, affected: some.length, tests: tests.filter(isNews), unread: unread.filter(isNews), absent: absent.filter(isNews), submodules: request.submodules ?? [],
-    checked: [], failed: [], lost: [], gone: [], added: [], foreign: [], stuck: [], local: [], available: first.available, zod: { older: [], newer: [...first.zod.values()] }, ranges: upgrade(older, newer),
+    checked: [], failed: [], lost: [], gone: [], added: [], foreign: [], stuck: [], local: [], available, zod: { older: [], newer: [...first.zod.values()] }, ranges: upgrade(older, newer),
   };
   if (!counterparts.length) return report;
 
   say('Compiling the old version');
   const second = await compile(older, counterparts, 'older', nothing);
   report.zod.older = [...second.zod.values()];
-  report.available = new Set([...first.available, ...second.available]);
   if (versions(first) !== versions(second)) delete report.ranges;
   else if (request.sameCode) throw new Error('Both versions of the code would run on Zod ' + versions(first) + ', so there is nothing to compare. Name both, as in --zod 3.25.76..4');
 
@@ -172,7 +178,8 @@ export async function check(request: Request): Promise<Report> {
   const readable = await Promise.all([request.work, tool].map((path) => realpath(path)));
   const resources = { ...(await room([first, second], some.length)), readable };
   const nearby = Object.fromEntries(some.map((file) => [file, [...reach.get(file)!].flatMap((one) => request.constants[one] ?? []).slice(0, 100)]));
-  const pass = (one: Bundle, two: Bundle, wanted?: string[]) =>
+  const hopeless: string[] = [];
+  const pass = (one: Bundle, two: Bundle, wanted?: Record<string, string[]>) =>
     run(
       {
         older: { main: one.main, libraries: one.libraries, files: inOrder(counterparts, one.imports) },
@@ -185,30 +192,63 @@ export async function check(request: Request): Promise<Report> {
         most: request.most,
         zod: [versions(one), versions(two)],
         wanted,
+        hopeless,
       },
       resources,
       (done, total) => say('Comparing schemas: ' + done + ' of ' + total),
     );
 
+  /** Compiles and compares both versions, and does so again if a module of a package fails when it is loaded, but without that. */
+  const compared = async (suffix: string, real: ReadonlySet<string>, wanted?: Record<string, string[]>, ready?: [Bundle, Bundle]) => {
+    for (;;) {
+      const [one, two] = ready ?? [await compile(older, counterparts, 'older' + suffix, real), await compile(newer, some, 'newer' + suffix, real)];
+      ready = undefined;
+      // The next build starts it again. Until then its memory is worth more than the time that takes.
+      await stop();
+      const outcome = await pass(one, two, wanted);
+      if (!outcome.unfit.length) {
+        // What is wrong with a package matters if a schema got a stand-in for it. What was found first is behind the rest.
+        const wanted = new Set([...outcome.foreign.map(({ from }) => from), ...outcome.results.flatMap(({ comparison }) => comparison.missing)]);
+        const troubles = new Map([...unfit].reverse().map(([path, reason]) => [packageName(path), reason]));
+        return { ...outcome, lost: [...outcome.lost, ...[...troubles].filter(([name]) => wanted.has(name)).map(([file, reason]) => ({ file, reason }))] };
+      }
+      for (const { file, reason, older: isOlder } of outcome.unfit) {
+        unfit.set(resolve((isOlder ? older : newer).root, file), reason);
+        hopeless.push(file);
+      }
+    }
+  };
+
   say('Loading the schemas');
-  // The next build starts it again. Until then its memory is worth more than the time that takes.
-  await stop();
-  const outcome = await pass(second, first);
+  const outcome = await compared('', nothing, undefined, [second, first]);
   const { failed, lost, gone, added, foreign, stuck, local } = outcome;
   Object.assign(report, { failed, lost, gone, added, foreign, stuck, local });
   const results = new Map(outcome.results.map((result) => [keyOf(result.schema), result]));
 
-  // Some schemas do depend on a package. Load those for real if they are installed.
-  const needs = [...report.foreign, ...[...results.values()].flatMap(({ schema, comparison }) => comparison.missing.map((from) => ({ schema, from })))];
-  const needy = needs.filter(({ from }) => report.available.has(from));
-  if (needy.length) {
-    const real = new Set(needy.map(({ from }) => from));
+  // Some schemas do depend on a package, or on a statement that failed for the lack of one. Load those for real if they are installed.
+  const needs = [...foreign, ...[...results.values()].flatMap(({ schema, comparison }) => comparison.missing.map((from) => ({ schema, from })))];
+  const causes = new Map(lost.map(({ file, reason }) => [file, mentioned(reason)]));
+  const real = new Set(needs.flatMap(({ from }) => [from, ...(causes.get(from) ?? [])]).filter((from) => available.has(from)));
+  if (real.size) {
+    const needy = needs.filter(({ from }) => real.has(from) || causes.has(from));
     say('Loading ' + [...real].join(', '));
     try {
-      const complete = [await compile(older, counterparts, 'older-real', real), await compile(newer, some, 'newer-real', real)] as const;
-      const again = await pass(...complete, [...new Set(needy.map(({ schema }) => keyOf(schema)))]);
-      for (const result of again.results) results.set(keyOf(result.schema), result);
-      report.foreign = report.foreign.filter(({ schema }) => !results.has(keyOf(schema)));
+      // Real code can be slow, so begin with what is known already.
+      const known = (key: string) => results.get(key)?.comparison.findings.map(({ payload }) => payload) ?? [];
+      const again = await compared('-real', real, Object.fromEntries(needy.map(({ schema }) => [keyOf(schema), known(keyOf(schema))])));
+      for (const result of again.results) {
+        const before = results.get(keyOf(result.schema));
+        results.set(keyOf(result.schema), before ? joined(before, result, (from) => causes.get(from)?.filter((one) => real.has(one)) ?? [from]) : result);
+      }
+      // What a package makes is known now, and may be no schema of Zod. Of a file that fails with it, only the first look counts.
+      const broken = new Set(again.failed.map(({ file }) => file));
+      const latest = <One>(before: One[], after: One[], nameOf: (one: One) => Name) =>
+        [...before.filter((one) => broken.has(nameOf(one).file)), ...after].filter((one) => !results.has(keyOf(nameOf(one))));
+      report.foreign = latest(foreign, again.foreign, ({ schema }) => schema);
+      report.gone = latest(gone, again.gone, (one) => one);
+      report.added = latest(added, again.added, (one) => one);
+      report.stuck = [...stuck, ...again.stuck.filter(({ schema }) => !results.has(keyOf(schema)))];
+      report.lost = again.lost;
     } catch (error) {
       // What is known without them still counts.
       report.failed.push({ file: [...real].join(', '), reason: (error as Error).message.split('\n')[0]! });
@@ -218,6 +258,20 @@ export async function check(request: Request): Promise<Report> {
   const through = (file: string) => (changed && !changed.has(file) ? [...reach.get(file) ?? []].filter((one) => changed.has(one)) : []);
   report.checked = [...results.values()].map((result) => ({ ...result, through: through(result.schema.file) }));
   return report;
+}
+
+/**
+ * The result with the real packages. One of their rules can be such that no value was found for it, and then what is known
+ * without the rule still counts. "causeOf" gives the packages that made something fail.
+ */
+function joined(before: Result, after: Result, causeOf: (from: string) => string[]): Result {
+  const [without, comparison] = [before.comparison, after.comparison];
+  if (comparison.same || (comparison.accepted && !comparison.hollow) || !without.accepted) return after;
+  const signOf = ({ kind, path, reason }: Finding) => [kind, path, reason].join('|');
+  const known = new Set(comparison.findings.map(signOf));
+  const missing = [...new Set(without.missing.flatMap(causeOf))];
+  const findings = without.findings.filter((one) => comparison.rejected.includes(one.payload) && !known.has(signOf(one))).map((one) => ({ ...one, missing }));
+  return { ...after, comparison: { ...comparison, accepted: without.accepted, findings: [...comparison.findings, ...findings], hollow: true } };
 }
 
 /** How many processes to use, and the megabytes for each. All of them load all of the code, which takes many times its size. */

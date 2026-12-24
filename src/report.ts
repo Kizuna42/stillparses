@@ -4,10 +4,11 @@ import type { Checked, Report } from './check.ts';
 import type { Finding } from './compare.ts';
 import type { Kind } from './look.ts';
 import { isAsked, keyOf, type Name } from './pair.ts';
-import { visible } from './show.ts';
+import { show, visible } from './show.ts';
+import { STRANGER } from './walk.ts';
 
 /** What one entry of the text is about: the same trouble in one or more places. */
-interface Trouble extends Finding, Pick<Checked, 'schema' | 'through' | 'upgraded'> {
+interface Trouble extends Finding, Pick<Checked, 'schema' | 'through' | 'upgraded' | 'untouched'> {
   /** What the schema uses that was not loaded. The payload may break a rule that depends on it. */
   missing: string[];
   /** Other places in the same schema. */
@@ -18,13 +19,25 @@ interface Trouble extends Finding, Pick<Checked, 'schema' | 'through' | 'upgrade
 
 /** Puts together what takes one thought to deal with. The first of a group speaks for the others. */
 export function troubles(checked: Checked[]): Trouble[] {
-  const all = checked.flatMap(({ schema, through, upgraded, comparison: { findings, missing } }) => findings.map((finding): Trouble => ({ ...finding, schema, through, upgraded, missing, fields: [], also: [] })));
+  const all = checked.flatMap(({ schema, through, upgraded, untouched, comparison: { findings, missing } }) => findings.map((finding): Trouble => ({ ...finding, schema, through, upgraded, untouched, missing: together(missing, finding), fields: [], also: [] })));
   // A change is easiest to understand in the file that has it, and in a short payload.
-  all.sort((a, b) => +(a.through.length > 0) - +(b.through.length > 0) || a.payload.length - b.payload.length || (keyOf(a.schema) < keyOf(b.schema) ? -1 : 1));
+  all.sort((a, b) => +(a.through.length > 0) - +(b.through.length > 0) || a.short.length - b.short.length || (keyOf(a.schema) < keyOf(b.schema) ? -1 : 1));
   // The same value has the same trouble in a field of the same name, usually because schemas share a part.
   const shared = grouped(all, ({ kind, reason, path, there }) => [kind, reason, /[^.[\]]*(?:\[\]|\.\*)*$/.exec(path)![0], there]);
-  // It has it in several fields of a schema. Or another version of Zod does this to every schema.
-  return grouped(shared, ({ kind, reason, there, schema, upgraded }) => [kind, reason, ...(upgraded ? [] : [there, keyOf(schema)])]);
+  // Or it has it in several fields of a schema.
+  return grouped(shared, (one) => [one.kind, ...(isGeneral(one) ? [one.reason] : [one.reason.replace(/^(was dropped), is now .*/s, '$1'), one.reason.startsWith('was dropped') ? '' : one.there, keyOf(one.schema)])]);
+}
+
+/** What was left out for a finding. */
+function together(missing: string[], finding: Finding): string[] {
+  return [...new Set([...missing, ...(finding.missing ?? [])])];
+}
+
+/** Whether something is no matter of a single schema: they are all strict now, or another version of Zod does this to each of them. */
+function isGeneral({ upgraded, untouched, there, reason }: Trouble): boolean {
+  if (there === show(STRANGER)) return true;
+  // That a key is required, gone or not known has to do with this very schema, unless nobody has touched it.
+  return upgraded && (untouched || !(there === 'undefined' || /^(?:Unrecognized key|is now dropped)$|^was /.test(reason)));
 }
 
 function grouped(all: Trouble[], signOf: (one: Trouble) => string[]): Trouble[] {
@@ -103,14 +116,15 @@ export interface TextOptions {
 const bold = (text: string) => styleText('bold', visible(text));
 const dim = (text: string) => styleText('dim', visible(text));
 
-/** How many findings of a kind the text has. Nobody reads more. */
+/** How many findings of a kind the text has, and how much of a payload. Nobody reads more. */
 const MOST = 50;
+const LONGEST = 3_000;
 
 export function toText(report: Report, options: TextOptions): string {
   const lines: string[] = [];
   const all = troubles(report.checked);
   for (const kind of ['rejected', 'changed', 'accepted'] as const) {
-    const some = all.filter((one) => one.kind === kind);
+    const some = [...Map.groupBy(all.filter((one) => one.kind === kind), ({ schema, payload }) => keyOf(schema) + ' ' + payload).values()];
     if (!some.length || (kind === 'accepted' && !options.forward)) continue;
     lines.push(styleText(kind === 'rejected' ? 'red' : 'yellow', HEADINGS[kind]), '', ...some.slice(0, MOST).flatMap((one) => [...entry(one), '']));
     if (some.length > MOST) lines.push('  ' + (some.length - MOST).toLocaleString('en') + ' more are in the output of --json', '');
@@ -124,9 +138,10 @@ export function toText(report: Report, options: TextOptions): string {
 
 export function toJson(report: Report, { version, forward, ignored, recorded }: Pick<TextOptions, 'forward' | 'ignored' | 'recorded'> & { version: string }): string {
   const findings = report.checked.flatMap(({ schema, through, comparison: { findings, missing } }) =>
-    findings.filter(({ kind }) => forward || kind !== 'accepted').map(({ kind, path, reason, values, payload, short }) => ({
-      kind, schema: schema.name, file: schema.file, line: schema.line, path, reason, values, payload: parsed(payload), code: short, through, missing,
-    })));
+    findings.filter(({ kind }) => forward || kind !== 'accepted').map((finding) => {
+      const { kind, path, reason, values, payload, short } = finding;
+      return { kind, schema: schema.name, file: schema.file, line: schema.line, path, reason, values, payload: parsed(payload), code: short, through, missing: together(missing, finding) };
+    }));
   const payloads = report.checked.reduce((sum, { comparison }) => sum + comparison.payloads, 0);
   const { older, newer } = report.zod;
   return JSON.stringify({ version, zod: { older, newer }, compared: report.checked.filter(isCompared).length, notCompared: missed(report), payloads, ignored, findings, notChecked: unchecked(report, recorded) }, null, 2) + '\n';
@@ -142,14 +157,20 @@ function parsed(payload: string): unknown {
   }
 }
 
-function entry({ schema, short, path, reason, values, fields, through, missing, also }: Trouble): string[] {
-  const lines = ['  ' + bold(schema.name) + '  ' + dim(schema.file + ':' + schema.line), '    ' + short, '    ' + (path ? path + ': ' : '') + brief(reason)];
-  const others = values.slice(1).filter((value) => !value.includes('…'));
-  if (others.length) lines.push(dim('    also ' + list(others, 4)));
-  if (fields.length) lines.push(dim('    the same for ' + list(fields, 5)));
+/** All that a payload shows for a schema. */
+function entry(some: Trouble[]): string[] {
+  const { schema, short: whole, through, missing } = some[0]!;
+  const short = whole.length > LONGEST ? whole.slice(0, LONGEST) + '… (' + count(whole.length, 'character') + ', all of them in the output of --json)' : whole;
+  const lines = ['  ' + bold(schema.name) + '  ' + dim(schema.file + ':' + schema.line), '    ' + short];
+  for (const { path, reason, values, fields, also } of some) {
+    lines.push('    ' + (path ? path + ': ' : '') + brief(reason));
+    const others = values.slice(1).filter((value) => !value.includes('…'));
+    if (others.length) lines.push(dim('    also ' + list(others, 4)));
+    if (fields.length) lines.push(dim('    the same for ' + list(fields, 5)));
+    if (also.length) lines.push(dim('    the same in ' + list(also.map((one) => (one.name === schema.name ? one.file : one.name)), 5)));
+  }
   if (through.length) lines.push(dim('    ' + schema.file.split('/').at(-1) + ' did not change, but ' + list(through, 2) + ' did'));
   if (missing.length) lines.push(dim('    leaving out rules that use ' + list(missing, 3)));
-  if (also.length) lines.push(dim('    the same in ' + list(also.map((one) => (one.name === schema.name ? one.file : one.name)), 5)));
   return lines;
 }
 
@@ -226,8 +247,10 @@ export function unchecked(report: Report, recorded = 0): string[] {
 
   const barren = checked.filter((one) => !isCompared(one));
   if (barren.length) gaps.push('Schemas for which no payload was found that the old version accepts: ' + names(barren));
+  const hollow = checked.filter((one) => one.comparison.hollow && isCompared(one) && !one.comparison.missing.length && !one.comparison.stopped);
+  if (hollow.length) gaps.push('Schemas with a part that accepts nothing that was tried: ' + names(hollow));
   const stopped = checked.filter(({ comparison }) => comparison.stopped);
-  if (stopped.length) gaps.push('Schemas with too many payloads to try them all: ' + names(stopped));
+  if (stopped.length) gaps.push('Schemas with too many payloads to try them all, or with one that takes too long: ' + names(stopped));
   const beyond = checked.filter(({ comparison }) => comparison.beyond.length);
   if (beyond.length) gaps.push('Limits that are too large to try: ' + list(beyond.map(({ schema, comparison }) => schema.name + ' (' + comparison.beyond.map((limit) => limit.toLocaleString('en')).join(', ') + ')'), 5));
   for (const [reason, some] of Map.groupBy(report.stuck, ({ reason }) => reason)) gaps.push('Schemas that could not be compared, because ' + reason + ': ' + list(some.map(({ schema }) => schema.name), 5));

@@ -1,4 +1,5 @@
 import { hash } from 'node:crypto';
+import { originalOf } from './doubt.ts';
 import type { Model } from './model.ts';
 import { show } from './show.ts';
 import { standInLabel } from './stand-in.ts';
@@ -16,7 +17,8 @@ export function describe(definitions: Record<string, unknown>[]): { rules: strin
   const readable = (value: unknown): unknown => {
     if (typeof value === 'function') {
       code = true;
-      return standInLabel(value) ?? Function.prototype.toString.call(value);
+      const own = originalOf(value);
+      return standInLabel(own) ?? Function.prototype.toString.call(own);
     }
     if (typeof value !== 'object' || value === null || value instanceof RegExp || value instanceof Date) return value;
     if (around.includes(value) || '_zod' in value || '_def' in value) {
@@ -94,7 +96,7 @@ function fate(model: Model): string {
   return model.kind === 'object' && typeof model.others === 'string' ? model.others : '';
 }
 
-function children(model: Model): [string, () => Model][] {
+export function children(model: Model): [string, () => Model][] {
   switch (model.kind) {
     case 'object': {
       const keys = [...model.keys].sort(([a], [b]) => (a < b ? -1 : 1));
