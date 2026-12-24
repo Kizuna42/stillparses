@@ -220,7 +220,7 @@ test('a package that fails when it is loaded does not keep the others from being
   }, root);
   const { findings, notChecked } = json(root, '--base', 'main');
   assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing]).sort(), ['agent', 'outer', 'probe', 'slug'].map((name) => [name, '"aaaaaa"', []]));
-  assert.deepEqual(notChecked.toSorted(), ['letters', 'words'].map((name) => 'Rules that use ' + name + ', where something failed (it needs to read /' + name + '.txt): ' + name));
+  assert.deepEqual(notChecked.map((one) => one.replace(/(?<=to read )[A-Z]:\\/, '/')).toSorted(), ['letters', 'words'].map((name) => 'Rules that use ' + name + ', where something failed (it needs to read /' + name + '.txt): ' + name));
 });
 
 test('a part of a package that is of no use does not keep the rest from being loaded', () => {

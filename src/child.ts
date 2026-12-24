@@ -360,7 +360,7 @@ function literal(value: unknown): string {
 function reasonOf(error: unknown): string {
   const { code, resource, permission, issues } = (error ?? {}) as { code?: string; resource?: string; permission?: string; issues?: Issue[] };
   const access = { FileSystemRead: 'to read ', FileSystemWrite: 'to write ' }[permission ?? ''] ?? '';
-  if (code === 'ERR_ACCESS_DENIED' || (code === 'MODULE_NOT_FOUND' && resource)) return 'it needs ' + (resource ? access + resource : permission);
+  if (code === 'ERR_ACCESS_DENIED' || (code === 'MODULE_NOT_FOUND' && resource)) return 'it needs ' + (resource ? access + resource.replace(/^\\\\\?\\/, '') : permission);
   if (Array.isArray(issues) && issues[0]) return (issues[0].path.length ? showPath(issues[0].path) + ': ' : '') + issues[0].message;
   return explained(String((error as Error)?.message ?? error).split('\n')[0]!).slice(0, 200);
 }
