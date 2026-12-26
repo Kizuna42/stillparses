@@ -233,6 +233,7 @@ test('a package that fails in a top-level await, or that never gets past it', ()
   };
   const reads = "import { readFile } from 'node:fs/promises';\nconst table = await readFile('/table.txt', 'utf8');\nexport const check = (text) => table.includes(text);\n";
   assert.deepEqual(outcome({ table: reads, outer: "export { check } from 'table';\n" }), [[], ['outer', 'table'].map((name) => 'Rules that use ' + name + ', where something failed (it needs to read /table.txt): ' + name)]);
+  assert.deepEqual(outcome({ odd: "await null;\nthrow 'no table';\nexport const check = (text) => text.length < 5;\n" }), [[], ['Rules that use odd, where something failed (no table): odd']]);
   assert.deepEqual(outcome({ stuck: 'await new Promise(() => {});\nexport const check = (text) => text.length < 5;\n' }), [[], ['Rules that use stuck, which was not loaded: stuck']]);
 });
 
