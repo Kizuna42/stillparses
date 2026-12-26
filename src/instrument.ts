@@ -29,13 +29,15 @@ const BLOCK = /^(?:BlockStatement|ForStatement|ForInStatement|ForOfStatement|Swi
 
 /**
  * What a module hands over for one schema, or for a variable that may hold one. "hash" is of its source, "likely" says that
- * it looks like a schema, and "code" gives the functions in it and what these use.
+ * it looks like a schema, "own" that it is what a variable holds and not a copy of a schema that stands in the code, and
+ * "code" gives the functions in it and what these use.
  */
-export type Entry = [name: string, line: number, hash: string, likely: boolean, get: () => unknown, code?: () => unknown[]];
+export type Entry = [name: string, line: number, hash: string, likely: boolean, own: boolean, get: () => unknown, code?: () => unknown[]];
 
 interface Found {
   name: string;
   likely: boolean;
+  own: boolean;
   node: Node;
   /** What to evaluate. */
   text: string;
@@ -63,11 +65,11 @@ export async function instrument(source: string, file: string, name: string): Pr
     const origin = lines.findEntry(before.length - 1, before.at(-1)!.length);
     return 'originalLine' in origin ? origin.originalLine + 1 : undefined;
   };
-  const entries = schemas.flatMap(({ name, likely, node, text }) => {
+  const entries = schemas.flatMap(({ name, likely, own, node, text }) => {
     const line = lineOf(node);
     if (line === undefined) return [];
     const functions = hidden(node, code, names);
-    return '[' + [JSON.stringify(name), line, JSON.stringify(hash('sha1', code.slice(node.start, node.end)).slice(0, 12)), likely, '() => (' + text + ')', ...(functions ? ['() => [' + functions + ']'] : [])].join(', ') + ']';
+    return '[' + [JSON.stringify(name), line, JSON.stringify(hash('sha1', code.slice(node.start, node.end)).slice(0, 12)), likely, own, '() => (' + text + ')', ...(functions ? ['() => [' + functions + ']'] : [])].join(', ') + ']';
   });
   const itself = entries.some((entry) => entry.includes(ITSELF)) ? 'import * as ' + ITSELF + ' from ' + JSON.stringify('./' + basename(file)) + ';' : '';
   // All in the first line, so that the others keep their numbers.
@@ -106,11 +108,15 @@ function find(program: Node, code: string): { schemas: Found[]; local: Node[] } 
   const roots = zodNames(program);
   const schemas: Found[] = [];
   const local: Node[] = [];
+  /** Zod, and the variables that seem to hold a schema. */
+  const known = new Set(roots);
 
   // Anything that has a value can hold a schema, or an object of schemas.
   const add = (name: string, node: Node, text = name) => {
     if (FUNCTION.test(node.type) || /^(?:Literal|Identifier|ClassDeclaration|ClassExpression)$/.test(node.type)) return;
-    schemas.push({ name, likely: /schema/i.test(name) || (chainOf(node, roots) === node && isLikely(node, roots)), node, text });
+    const isChain = chainOf(node, roots) === node && isLikely(node, known);
+    if (isChain) known.add(name);
+    schemas.push({ name, likely: /schema/i.test(name) || isChain, own: true, node, text });
   };
   for (const statement of program.body as Node[]) {
     // An export like this without a name is copied below if it is a schema as it stands.
@@ -130,7 +136,7 @@ function find(program: Node, code: string): { schemas: Found[]; local: Node[] } 
       // A module-level variable has been added by its name already, unless it is for what the schema returns.
       const isVariable = outer?.type === 'VariableDeclarator' && outer.id.type === 'Identifier' && !USE.test(node.callee.property?.name);
       if (isVariable && !around.some(({ type }) => BLOCK.test(type) || FUNCTION.test(type))) return;
-      if (isClosed(schema, around)) schemas.push({ name: nameOf(around, node) || 'schema', likely: isLikely(schema, roots), node: schema, text: code.slice(schema.start, schema.end) });
+      if (isClosed(schema, around)) schemas.push({ name: nameOf(around, node) || 'schema', likely: isLikely(schema, known), own: false, node: schema, text: code.slice(schema.start, schema.end) });
       else local.push(schema);
       return;
     }
@@ -140,14 +146,14 @@ function find(program: Node, code: string): { schemas: Found[]; local: Node[] } 
   return { schemas, local };
 }
 
-/** Lodash has pick() and merge() too, and the plugins of an editor can be extended. */
-function isLikely(schema: Node, roots: Set<string>): boolean {
+/** Lodash has pick() and merge() too, and the plugins of an editor can be extended. "known" has names that tell what it is about. */
+function isLikely(schema: Node, known: Set<string>): boolean {
   const method = schema.callee.property?.name;
   const [first] = schema.arguments as Node[];
   if (/^(?:safeExtend|superRefine|deepPartial|passthrough|catchall|nullish)$/.test(method)) return true;
   if (/^(?:partial|required|strict|strip)$/.test(method) && !first) return true;
   if (/^(?:pick|omit|partial|required)$/.test(method) && first?.type === 'ObjectExpression' && first.properties.every(({ value }: Node) => value?.value === true)) return true;
-  return namesIn(schema).used.some((name) => roots.has(name) || /schema/i.test(name) || /^[zZ][A-Z]/.test(name));
+  return namesIn(schema).used.some((name) => known.has(name) || /schema/i.test(name) || /^[zZ][A-Z]/.test(name));
 }
 
 /** Local names of everything imported from Zod, and of anything called z. */

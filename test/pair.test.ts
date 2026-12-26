@@ -6,8 +6,10 @@ import { pair, type Named } from '../src/pair.ts';
 let line = 1;
 const named = (file: string, name: string, hash = '', schema = {} as Schema): Named => ({ file, name, hash, schema, line: line++ });
 
-function check(older: Named[], newer: Named[], expected: [number, number][], gone: number[] = [], added: number[] = [], renamed = {}): void {
-  const result = pair(older, newer, renamed);
+const held = (hash: string): Named => ({ ...named('a.ts', 'A', hash), own: true });
+
+function check(older: Named[], newer: Named[], expected: [number, number][], gone: number[] = [], added: number[] = [], renamed = {}, unknown: string[] = []): void {
+  const result = pair(older, newer, renamed, new Set(unknown));
   assert.deepEqual(result.pairs.map(([one, two]) => [older.indexOf(one), newer.indexOf(two)]).sort(), expected);
   assert.deepEqual([result.gone.map((one) => older.indexOf(one)), result.added.map((one) => newer.indexOf(one))], [gone, added]);
 }
@@ -21,6 +23,14 @@ test('several with one name: the unchanged ones first, the others in order', () 
 });
 
 test('no guess when their number changed', () => check([named('a.ts', 'f', '1'), named('a.ts', 'f', '2')], [named('a.ts', 'f', '1'), named('a.ts', 'f', '3'), named('a.ts', 'f', '4')], [[0, 0]], [1], [1, 2]));
+
+test('what a variable holds, and not one of those that it chooses from', () => {
+  check([held('1')], [held('2'), named('a.ts', 'A', '3'), named('a.ts', 'A', '1')], [[0, 0]], [], [1, 2]);
+  check([held('2'), named('a.ts', 'A', '3'), named('a.ts', 'A', '1')], [held('1')], [[0, 0]], [1, 2]);
+  // It holds no schema in one version. In the other one, that is the only one there is, unless nobody knows what it holds.
+  check([named('a.ts', 'A', '1')], [held('1')], [[0, 0]]);
+  check([named('a.ts', 'A', '1')], [held('1')], [], [0], [0], {}, ['a.ts#A']);
+});
 
 test('moved to another file, if there is only one candidate', () => {
   check([named('a.ts', 'A'), named('a.ts', 'B'), named('b.ts', 'B')], [named('c.ts', 'A'), named('c.ts', 'B')], [[0, 0]], [1, 2], [1]);

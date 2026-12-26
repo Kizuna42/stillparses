@@ -19,7 +19,7 @@ import { apart, decider, made } from './decisions.ts';
 import type { Entry } from './instrument.ts';
 import { isSchema, zodOf, type Issue, type Schema } from './model.ts';
 import { start } from './modules.ts';
-import { isAsked, keyOf, pair, type Name, type Named } from './pair.ts';
+import { isAsked, keyOf, namesAround, pair, type Name, type Named } from './pair.ts';
 import { remade, show, showPath } from './show.ts';
 import { actual, aside, blame, deny, explained, messages, origins, standIn, standInLabel } from './stand-in.ts';
 import { isPlain } from './walk.ts';
@@ -41,7 +41,7 @@ export interface Job {
   constants: Record<string, unknown[]>;
   /** The files whose schemas matter. Others may be loaded because these import them. */
   files?: string[];
-  /** Only these schemas, as keyOf() writes them, and the payloads to begin with. */
+  /** Only these schemas, as keyOf() writes them, and the payloads to begin with. Also all in an object, as namesAround() writes it. */
   wanted?: Record<string, string[]>;
   /** Only schemas with one of these in their name or path. */
   only: string[];
@@ -103,6 +103,8 @@ export interface Foreign {
   schema: Name;
   /** The name of the package, or the path of the file. */
   from: string;
+  /** For an object that a package has decided about, the schemas that are in it now. */
+  parts?: string[];
   /** Only one version of it does, so the change itself is what cannot be checked. */
   onesided?: boolean;
 }
@@ -137,24 +139,31 @@ async function work(job: Job): Promise<void> {
   globalThis.__absent = standIn;
   loaded = true;
   const unfit = [...[...older.unfit].map(([file, reason]) => ({ file, reason, older: true })), ...[...newer.unfit].map(([file, reason]) => ({ file, reason }))].filter(({ file }) => !job.hopeless.includes(file));
-  const { pairs, gone, added } = pair(older.schemas, newer.schemas, job.renamed);
+  const before = (file: string) => job.renamed[file] ?? file;
+  const unknown = new Map(older.foreign.map(({ schema: { file, name }, from }) => [file + '#' + name, from]));
+  const found = new Set(newer.foreign.map(({ schema: { file, name } }) => before(file) + '#' + name));
+  const { pairs, gone, added } = pair(older.schemas, newer.schemas, job.renamed, new Set([...unknown.keys(), ...found]));
 
   const files = job.files && new Set(job.files);
   const wanted = job.wanted && new Map(Object.entries(job.wanted));
   const asked = (file: string, name?: string) => (!files || files.has(file)) && isAsked(job.only, file, name);
   const nameOf = ({ file, name, line, id }: Name): Name => ({ file, name, line, id });
-  const some = pairs.filter(([, one]) => asked(one.file, one.name) && (!wanted || wanted.has(keyOf(one))));
+  const some = pairs.filter(([, one]) => asked(one.file, one.name) && (!wanted || [keyOf(one), ...namesAround(one.file, one.name)].some((name) => wanted.has(name))));
 
   // What is a schema in one version may be out of reach in the other one. Then it is neither gone nor new.
-  const before = (file: string) => job.renamed[file] ?? file;
   const names = new Map(Object.entries(job.renamed).map(([now, before]) => [before, now]));
-  const [away, unknown] = [new Set(gone.map(({ file, name }) => file + '#' + name)), new Map(older.foreign.map(({ schema: { file, name }, from }) => [file + '#' + name, from]))];
-  const foreign = newer.foreign.map((one) => ({ ...one, onesided: away.has(before(one.schema.file) + '#' + one.schema.name) }));
-  const found = new Set(foreign.map(({ schema: { file, name } }) => before(file) + '#' + name));
+  const away = new Set(gone.flatMap(({ file, name }) => namesAround(file, name)));
+  const foreign = newer.foreign.map((one) => {
+    const name = before(one.schema.file) + '#' + one.schema.name;
+    return { ...one, onesided: away.has(name) && !unknown.has(name) };
+  });
   const fresh = added.filter((one) => {
-    const from = unknown.get(before(one.file) + '#' + one.name);
-    if (from !== undefined) foreign.push({ schema: nameOf(one), from, onesided: true });
-    return from === undefined;
+    const around = namesAround(before(one.file), one.name);
+    const from = around.map((name) => unknown.get(name)).find((label) => label !== undefined);
+    if (from === undefined) return true;
+    if (!around.some((name) => found.has(name))) foreign.push({ schema: nameOf(one), from, onesided: true });
+    found.add(around.at(-1)!);
+    return false;
   });
   const failures = new Set([...failed.keys()].map(before));
   await tell({
@@ -162,9 +171,9 @@ async function work(job: Job): Promise<void> {
     schemas: some.map(([, one]) => nameOf(one)),
     failed: [...[...failed].map(([file, reason]) => ({ file, reason })), ...[...failedBefore].filter(([file]) => !failed.has(file)).map(([file, reason]) => ({ file, reason, older: true, now: names.get(file) }))],
     lost: [...lost].map(([file, reason]) => ({ file, reason })),
-    gone: gone.filter(({ file, name }) => isAsked(job.only, file, name) && !failures.has(file) && !found.has(file + '#' + name)).map(nameOf),
+    gone: gone.filter(({ file, name }) => isAsked(job.only, file, name) && !failures.has(file) && !namesAround(file, name).some((one) => found.has(one))).map(nameOf),
     added: fresh.filter(({ file, name }) => asked(file, name)).map(nameOf),
-    foreign: foreign.filter(({ schema: { file, name } }) => asked(file, name) && !failed.has(file)),
+    foreign: foreign.filter(({ schema: { file, name }, parts = [] }) => [name, ...parts].some((one) => asked(file, one)) && !failed.has(file)),
     local: [...newer.local].flatMap(([file, lines]) => (asked(file) ? lines.map((line) => file + ':' + line) : [])),
     unfit,
   });
@@ -344,59 +353,60 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
   // Which module is ready first can differ from one process to the next, but the first name of a schema is the one it gets.
   for (const [file, { entries, lines }] of [...found].sort(([, a], [, b]) => a.place - b.place)) {
     const names = Map.groupBy(entries, ([name]) => name);
-    const parts = new Map<string, Named>();
-    for (const [name, line, hash, likely, get, code] of entries) {
+    const parts = new Map<string, Named | Name>();
+    for (const [name, line, hash, likely, own, get, code] of entries) {
       // What stands in an object has been taken along with the object. This only knows better where.
       const part = names.get(name)!.length === 1 ? parts.get(name) : undefined;
       if (part) {
-        Object.assign(part, { line, hash, code });
+        Object.assign(part, 'schema' in part ? { line, hash, code } : { line, id: hash });
         continue;
       }
-      const before = schemas.length;
-      const from = collect({ file, name, line, hash, code }, () => get() ?? (unfinished.has(file) ? standIn(file) : undefined), schemas);
-      // Of one that a package has decided about, the parts may still be known where they stand.
-      for (const one of schemas.slice(before)) if (one.name !== name && one.from === undefined) parts.set(one.name, one);
-      if (from !== undefined && likely && schemas.length === before) foreign.push({ schema: { file, name, line, id: hash }, from });
+      const [known, unknown] = collect({ file, name, line, hash, own, code }, likely, () => get() ?? (unfinished.has(file) ? standIn(file) : undefined));
+      schemas.push(...known);
+      foreign.push(...unknown);
+      for (const one of [...known, ...unknown.map(({ schema }) => schema)]) if (one.name !== name) parts.set(one.name, one);
     }
     local.set(file, lines);
   }
   // Two on one line can have the same name, and even the same source. What they were before can still differ.
   for (const some of Map.groupBy(schemas, (one) => keyOf({ ...one, id: one.hash })).values()) some.forEach((one, index) => (one.id = one.hash + (index ? '-' + index : '')));
-  const known = schemas.filter(({ from }) => from === undefined);
-  const [names, listed] = [new Set(known.map(({ file, name }) => file + '#' + name)), new Set<Schema>()];
-  for (const { file, name, line, id, schema, from, isPart } of schemas) {
-    if (from === undefined || listed.has(schema) || (isPart && names.has(file + '#' + name))) continue;
-    listed.add(schema);
-    foreign.push({ schema: { file, name, line, id }, from });
-  }
-  return { schemas: known, foreign, local, unfit };
+  return { schemas, foreign, local, unfit };
 }
 
-/** Takes a schema, or those in an object of schemas. If it is a stand-in instead, this returns for what. */
-function collect(entry: Omit<Named, 'schema'>, get: () => unknown, schemas: Named[]): string | undefined {
-  const add = (value: unknown, name: string, depth: number, from = standInLabel(value)) => {
-    const item = actual(value);
-    if (isSchema(item)) schemas.push({ ...entry, name, schema: item, from, isPart: depth > 0 });
-    else if (depth < 3 && isPlain(item)) {
-      for (const key of Object.keys(item)) {
-        try {
-          add(item[key], name + '.' + key, depth + 1, from);
-        } catch {
-          // A getter that only works later.
-        }
-      }
-    }
+/** Takes a schema, or those in an object of schemas. What a package has decided about, or something that failed, counts as foreign. */
+function collect(entry: Omit<Named, 'schema'>, isLikely: boolean, get: () => unknown): [known: Named[], foreign: Foreign[]] {
+  const [known, foreign]: [Named[], Foreign[]] = [[], []];
+  const { file, line, hash: id } = entry;
+  const add = (value: unknown, name: string, depth = 0): boolean => {
+    const from = standInLabel(value);
+    if (from === undefined) return isSchema(value) ? !known.push({ ...entry, name, schema: value }) : true;
+    const parts: string[] = [];
+    explore(actual(value), name, (one, name) => (isSchema(actual(one)) ? !parts.push(name) : true));
+    if (parts.length || (!depth && isLikely)) foreign.push({ schema: { file, name, line, id }, from, parts });
+    return false;
   };
-  let value: unknown;
   // What stands in the middle of something is only worked out now.
   apart(() => {
     try {
-      add((value = made(get())), entry.name, 0);
+      explore(made(get()), entry.name, add);
     } catch (error) {
-      value = globalThis.__lost(entry.file, error);
+      add(globalThis.__lost(file, error), entry.name);
     }
   });
-  return standInLabel(value);
+  return [known, foreign];
+}
+
+/** Goes through a value, and through what is in there if it is an object. "visit" says whether to go on from here. */
+function explore(value: unknown, name: string, visit: (value: unknown, name: string, depth: number) => boolean, depth = 0): void {
+  const item = actual(value);
+  if (!visit(value, name, depth) || depth === 3 || !isPlain(item)) return;
+  for (const key of Object.keys(item)) {
+    try {
+      explore(item[key], name + '.' + key, visit, depth + 1);
+    } catch {
+      // A getter that only works later.
+    }
+  }
 }
 
 /** Values worth trying because the code in a schema mentions them, or uses something that does. */

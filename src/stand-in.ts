@@ -102,9 +102,9 @@ const ANY = { def: { type: 'any' }, traits: new Set(['$ZodType', '$ZodAny']), op
 /**
  * Takes the place of a package that is not loaded. It can be called, constructed and read without end, and does
  * nothing. Most packages a schema module imports have no influence on its schemas; `touched` and `standInLabel`
- * reveal the ones that do.
+ * reveal the ones that do. What it gives for everything that is asked of it is another one, or else itself.
  */
-export function standIn(label: string): unknown {
+export function standIn(label: string, other?: unknown): unknown {
   const text = textOf(label);
   const answer = (key: PropertyKey): unknown => {
     if (key === LABEL) return label;
@@ -117,14 +117,14 @@ export function standIn(label: string): unknown {
     touch(label);
     if (key === Symbol.toPrimitive || key === 'toString' || key === 'toJSON' || key === 'valueOf') return () => text;
     // Nobody knows how many there are. The first ones have names in a pattern such as [value, setValue].
-    if (key === Symbol.iterator) return () => [self, self, self].values();
+    if (key === Symbol.iterator) return () => [next, next, next].values();
     if (key === Symbol.isConcatSpreadable) return false;
     if (key === 'length' || key === 'size') return 0;
-    return self;
+    return next;
   };
   const use = () => {
     touch(label);
-    return self;
+    return next;
   };
   const target = function () {};
   // esbuild reads named imports of a CommonJS module through its prototype, so the prototype has to answer too.
@@ -134,13 +134,14 @@ export function standIn(label: string): unknown {
     getPrototypeOf: () => prototype,
     // Whoever copies it or lists what is in it ends up with a stand-in too.
     ownKeys: () => ['prototype', text],
-    getOwnPropertyDescriptor: (fn, key) => (key === text ? { value: self, enumerable: true, configurable: true, writable: true } : key === 'prototype' ? Object.getOwnPropertyDescriptor(fn, key) : undefined),
+    getOwnPropertyDescriptor: (fn, key) => (key === text ? { value: next, enumerable: true, configurable: true, writable: true } : key === 'prototype' ? Object.getOwnPropertyDescriptor(fn, key) : undefined),
     apply: use,
     construct: use,
     set: () => true,
     defineProperty: () => true,
     deleteProperty: () => true,
   });
+  const next = other ?? self;
   labels.set(self, label);
   return self;
 }
@@ -148,10 +149,13 @@ export function standIn(label: string): unknown {
 /** What a stand-in is in the place of, if that is not a package. */
 const instead = new WeakMap<object, unknown>();
 
-/** Takes the place of a value that could be another one if everything was loaded. A stand-in for the package shows as much itself. */
+/**
+ * Takes the place of a value that could be another one if everything was loaded. A stand-in for the package shows as much
+ * itself. What the code gets out of it, such as a field, is not that value any more, but only something from the package.
+ */
 export function guess(label: string, value: unknown): unknown {
   if (typeof value === 'function' ? labels.has(value) : typeof value === 'string' && labelIn(value) !== undefined) return value;
-  const self = standIn(label) as object;
+  const self = standIn(label, standIn(label)) as object;
   instead.set(self, value);
   return self;
 }

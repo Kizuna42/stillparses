@@ -113,7 +113,8 @@ function protect(statement: Node, code: string, file: string, names: Names): str
   // See instrument.ts. Each schema is worked out later, like a statement of its own. The code after it is only read.
   if (code.startsWith('globalThis.__stillparses?.(', statement.start)) {
     let [text, done] = ['', statement.start];
-    for (const { elements: [, , , , { body }] } of statement.expression.expression.arguments[1].elements as Node[]) {
+    for (const { elements } of statement.expression.expression.arguments[1].elements as Node[]) {
+      const { body } = elements.find(({ type }: Node) => type === 'ArrowFunctionExpression');
       text += code.slice(done, body.start) + questions(body, code, names).source(body);
       done = body.end;
     }

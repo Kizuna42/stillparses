@@ -12,16 +12,19 @@ export interface Named extends Name {
   schema: Schema;
   /** Of the source, to tell schemas apart that have the same name. */
   hash: string;
+  /** Whether a variable holds it. If not, it is a copy of a schema that stands somewhere in the code. */
+  own?: boolean;
   /** The functions in it, and the values that these use. */
   code?: () => unknown[];
-  /** The package that has decided that it is this one. With that loaded, it could be another one. */
-  from?: string;
-  /** Whether it stands in an object, or in one that is in there. */
-  isPart?: boolean;
 }
 
 export function keyOf({ file, name, line, id = '' }: Name): string {
   return file + ':' + line + '#' + name + ' ' + id;
+}
+
+/** The names of a schema and of the objects that it is in, such as router and router.get for router.get.body. */
+export function namesAround(file: string, name: string): string[] {
+  return [...name.matchAll(/\.|$/g)].map(({ index }) => file + '#' + name.slice(0, index));
 }
 
 /** Whether one of some words is in the name or the path of a schema. Without any words, everything is asked for. */
@@ -29,16 +32,29 @@ export function isAsked(only: string[], file: string, name = ''): boolean {
   return !only.length || only.some((part) => (file + '#' + name).toLowerCase().includes(part.toLowerCase()));
 }
 
-/** Finds out which schema of the old version became which one of the new version, and which ones are gone or new. */
-export function pair(older: Named[], newer: Named[], renamed: Record<string, string>): { pairs: [Named, Named][]; gone: Named[]; added: Named[] } {
+/**
+ * Finds out which schema of the old version became which one of the new version, and which ones are gone or new. "unknown"
+ * has the variables, as in old.ts#name, of which one of the versions cannot tell what they hold.
+ */
+export function pair(older: Named[], newer: Named[], renamed: Record<string, string>, unknown: ReadonlySet<string> = new Set()): { pairs: [Named, Named][]; gone: Named[]; added: Named[] } {
   const pairs: [Named, Named][] = [];
   const before = groups(older, ({ file, name }) => file + '#' + name);
   const after = groups(newer, ({ file, name }) => (renamed[file] ?? file) + '#' + name);
   const left: [Named[], Named[]] = [[], []];
+  /** Those that are still where they were, if only one of the versions knows what they are. */
+  const alone: [Named[], Named[]] = [[], []];
 
   for (const key of new Set([...before.keys(), ...after.keys()])) {
     const [ones, twos] = [before.get(key) ?? [], after.get(key) ?? []];
-    // Several schemas can have one name, such as those in the branches of a function. Unchanged ones find each other first.
+    const { name } = (ones[0] ?? twos[0])!;
+    // What a variable holds is compared with what it holds now, and not with one of the schemas that it can choose from.
+    const [one, two] = [ones, twos].map((some) => some.findIndex(({ own }) => own)) as [number, number];
+    if (one >= 0 && two >= 0) pairs.push([ones.splice(one, 1)[0]!, twos.splice(two, 1)[0]!]);
+    else if (namesAround(key.slice(0, -name.length - 1), name).some((one) => unknown.has(one))) {
+      if (one >= 0) alone[0].push(...ones.splice(one, 1));
+      if (two >= 0) alone[1].push(...twos.splice(two, 1));
+    }
+    // Several others can have that name, such as those in the branches of a function. Unchanged ones find each other first.
     for (const one of [...ones]) {
       const index = twos.findIndex((two) => two.hash === one.hash);
       if (index >= 0) pairs.push([ones.splice(ones.indexOf(one), 1)[0]!, twos.splice(index, 1)[0]!]);
@@ -65,7 +81,7 @@ export function pair(older: Named[], newer: Named[], renamed: Record<string, str
     return true;
   });
   const taken = new Set(pairs.map(([, two]) => two.schema));
-  const [gone, added] = [left[0].filter(({ schema }) => !known.has(schema)), left[1].filter(({ schema }) => !taken.has(schema))].map((some) => [...new Map(some.map((one) => [one.schema, one])).values()]) as [Named[], Named[]];
+  const [gone, added] = [[...left[0], ...alone[0]].filter(({ schema }) => !known.has(schema)), [...left[1], ...alone[1]].filter(({ schema }) => !taken.has(schema))].map((some) => [...new Map(some.map((one) => [one.schema, one])).values()]) as [Named[], Named[]];
   return { pairs: unique, gone, added };
 }
 

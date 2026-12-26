@@ -1,4 +1,4 @@
-import { accept, ALWAYS, isChoice, isStandIn, watchCheck, watchEffect, watchMaker, watchTransform, type Doubt } from './doubt.ts';
+import { accept, ALWAYS, isAnything, isChoice, isStandIn, watchCheck, watchEffect, watchMaker, watchTransform, type Doubt } from './doubt.ts';
 import { fileValues } from './files.ts';
 import { LONGEST, stringValues, type StringRules } from './strings.ts';
 import { numberValues, type NumberRules } from './numbers.ts';
@@ -151,6 +151,13 @@ export class Reader {
     return { ...base, kind: 'leaf', values: [...values, 'a'] };
   }
 
+  /** One of which nobody knows what parts it has, since a stand-in is in the place of all of them. Any value has to do. */
+  #open(schema: Schema, base: Base, parts: unknown): Model {
+    accept(schema, isAnything);
+    base.doubts.push({ last: ALWAYS, rule: undefined });
+    return { ...base, code: true, kind: 'unknown', what: standInLabel(this.#plain(parts))! };
+  }
+
   #zod4(schema: Schema): Model {
     const { def, version, traits }: Def = (schema as Def)._zod;
     // To read this from z.lazy() would make it look inside.
@@ -221,6 +228,7 @@ export class Reader {
       case 'set':
         return { ...base, kind: 'set', item: child(def.valueType), sizes };
       case 'tuple':
+        if (isStandIn(def.items)) return this.#open(schema, base, def.items);
         return { ...base, kind: 'tuple', items: def.items.map(child), rest: def.rest ? child(def.rest) : undefined };
       case 'record':
       case 'map':
@@ -228,6 +236,7 @@ export class Reader {
       case 'file':
         return { ...base, kind: 'leaf', values: fileValues(sizes.flatMap((size) => [size, size + 1, size - 1]), checks.flatMap(({ mime }) => mime ?? [])) };
       case 'union':
+        if (isStandIn(def.options)) return this.#open(schema, base, def.options);
         return { ...base, kind: 'union', options: def.options.map(child) };
       case 'intersection':
         return { ...base, kind: 'both', sides: [child(def.left), child(def.right)] };
@@ -282,7 +291,7 @@ export class Reader {
     if (!catchall) return 'dropped';
     const type = (catchall as Def)._zod?.def.type;
     if (type === 'never') return 'rejected';
-    if (type === 'unknown' || type === 'any') return 'kept';
+    if (!isStandIn(catchall) && (type === 'unknown' || type === 'any')) return 'kept';
     return () => this.read(catchall);
   }
 
@@ -345,7 +354,7 @@ export class Reader {
           def.shape = () => shape;
           (schema as Def)._cached = null;
         }
-        const catchall = def.catchall?._def.typeName;
+        const catchall = isStandIn(def.catchall) ? 'unknown' : def.catchall?._def.typeName;
         const others = unnamed ? child(unnamed) : catchall && catchall !== 'ZodNever' ? (catchall === 'ZodUnknown' || catchall === 'ZodAny' ? 'kept' : child(def.catchall))
           : def.unknownKeys === 'strict' ? 'rejected' : def.unknownKeys === 'passthrough' ? 'kept' : 'dropped';
         return { ...base, kind: 'object', keys: this.#fields(shape), others };
@@ -364,7 +373,7 @@ export class Reader {
       case 'ZodDiscriminatedUnion': {
         const options: Schema[] = [...(def.options.values?.() ?? def.options)];
         // A stand-in accepts everything, but this version does not see that in what it returns.
-        if (options.some(isStandIn)) accept(schema, () => true);
+        if (options.some(isStandIn)) accept(schema, isAnything);
         return { ...base, kind: 'union', options: options.map(child) };
       }
       case 'ZodIntersection':

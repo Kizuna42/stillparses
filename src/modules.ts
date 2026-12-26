@@ -19,11 +19,14 @@ interface Running {
   /** The statements that did not end. */
   endless: Set<number>;
   reset: () => void;
+  /** Gives up a module of a package. For one of the project, it is enough to go without the statement. */
+  end?: (error: Error) => void;
 }
 
 /** Runs a module the first time that it is asked for. */
 function lazily(definition: Record<string, () => unknown>): () => unknown {
   const [path, run] = Object.entries(definition)[0]!;
+  const isPackaged = path.includes('node_modules/');
   const endless = new Set<number>();
   let begun = false;
   let result: unknown;
@@ -32,14 +35,14 @@ function lazily(definition: Record<string, () => unknown>): () => unknown {
     // A text can be thrown as well, but it cannot be told from another one.
     const error = typeof reason === 'object' && reason ? reason : new Error(String(reason));
     // It goes on to whoever imports the module. The last one to say so is the one that the project imports.
-    if (path.includes('node_modules/')) origins.set(error, path);
+    if (isPackaged) origins.set(error, path);
     throw error;
   };
   return () => {
     if (failure) return fail(failure[0]);
     if (begun) return result;
     begun = true;
-    running.push({ step: 0, endless, reset: () => (begun = false) });
+    running.push({ step: 0, endless, reset: () => (begun = false), ...(isPackaged && { end: (error) => (failure = [error]) }) });
     try {
       result = apart(run);
       // One with a top-level await can still fail later.
@@ -67,8 +70,10 @@ function step(): void {
   breathe();
   begin();
   const module = running.at(-1);
-  if (module?.endless.has(++module.step)) throw new Error('it did not end within ' + PATIENCE / 1000 + ' seconds');
+  if (module?.endless.has(++module.step)) throw endless();
 }
+
+const endless = () => new Error('it did not end within ' + PATIENCE / 1000 + ' seconds');
 
 declare global {
   var __module: typeof lazily;
@@ -89,9 +94,10 @@ export async function start(module: () => unknown): Promise<unknown> {
     } catch (error) {
       if ((error as { code?: string } | undefined)?.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw error;
       // A function that is stopped like this does not get to its finally, so all that waited for the statement is still here.
-      const last = running.findLast(({ step }) => step > 0);
-      if (!last) throw error;
-      last.endless.add(last.step);
+      const [inner, last] = [running.at(-1), running.findLast(({ step }) => step > 0)];
+      if (inner?.end) inner.end(endless());
+      else if (last) last.endless.add(last.step);
+      else throw error;
       for (const { reset } of running) reset();
     }
   }

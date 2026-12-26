@@ -202,5 +202,8 @@ export function accept(schema: Definition, condition: Condition): void {
 /** A stand-in is the result of a function that was not loaded, so nobody knows whether the real one would fit. */
 export const isStandIn: Condition = (value) => standInLabel(value) !== undefined;
 
+/** For a schema that has parts of which nobody knows what they are. */
+export const isAnything: Condition = () => true;
+
 /** A choice from a list of which something is missing. */
 export const isChoice: Condition = (value) => typeof value === 'string' || typeof value === 'number';

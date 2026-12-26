@@ -229,7 +229,10 @@ export async function check(request: Request): Promise<Report> {
   // installed. With one of them loaded, a condition such as "one.flag && two.flag" can turn out to depend on another one.
   const real = new Set<string>();
   for (;;) {
-    const needs = [...report.foreign, ...[...results.values()].flatMap(({ schema, comparison }) => comparison.missing.map((from) => ({ schema, from })))];
+    const needs = [
+      ...report.foreign.map(({ schema: { file, name }, from }) => ({ name: file + '#' + name, from })),
+      ...[...results.values()].flatMap(({ schema, comparison }) => comparison.missing.map((from) => ({ name: keyOf(schema), from }))),
+    ];
     const causes = new Map(report.lost.map(({ file, reason }) => [file, mentioned(reason)]));
     const more = needs.flatMap(({ from }) => [from, ...(causes.get(from) ?? [])]).filter((from) => available.has(from) && !real.has(from));
     if (!more.length) break;
@@ -239,7 +242,7 @@ export async function check(request: Request): Promise<Report> {
     try {
       // Real code can be slow, so begin with what is known already.
       const known = (key: string) => results.get(key)?.comparison.findings.map(({ payload }) => payload) ?? [];
-      const again = await compared('-real', real, Object.fromEntries(needy.map(({ schema }) => [keyOf(schema), known(keyOf(schema))])));
+      const again = await compared('-real', real, Object.fromEntries(needy.map(({ name }) => [name, known(name)])));
       for (const result of again.results) {
         const before = results.get(keyOf(result.schema));
         results.set(keyOf(result.schema), before ? joined(before, result, (from) => causes.get(from)?.filter((one) => real.has(one)) ?? [from]) : result);
@@ -275,7 +278,7 @@ function joined(before: Result, after: Result, causeOf: (from: string) => string
   const signOf = ({ kind, path, reason }: Finding) => [kind, path, reason].join('|');
   const known = new Set(comparison.findings.map(signOf));
   const missing = [...new Set(without.missing.flatMap(causeOf))];
-  const findings = without.findings.filter((one) => comparison.rejected.includes(one.payload) && !known.has(signOf(one))).map((one) => ({ ...one, missing }));
+  const findings = without.findings.filter((one) => comparison.rejected.includes(one.payload) && !known.has(signOf(one))).map((one) => ({ ...one, missing: [...new Set([...(one.missing ?? []), ...missing])] }));
   return { ...after, comparison: { ...comparison, accepted: without.accepted, findings: [...comparison.findings, ...findings], hollow: true } };
 }
 

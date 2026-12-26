@@ -98,6 +98,13 @@ while (i > 3) i -= 7;
 do i++; while (i < 5);
 const box = { count: 0, get value() { return ++this.count; } };
 i > 4 && note('last');
+const makers = { size: class { constructor(most) { this.most = most; } }, get: function (most) { this.most = most; } };
+export const made = [new makers.size(10).most, new makers.get(5).most];
+const strict = (target) => new Proxy(target, { get(target, key) { if (key in target) return target[key]; throw new Error('no ' + String(key)); } });
+const settings = strict({ most: '10' }), mostOf = (from) => from.most, { most = mostOf(settings) } = {};
+export const read = [mostOf(settings), most];
+const calls = [], limits = new (class extends Map { keys() { calls.push('keys'); return super.keys(); } })([['a', 1]]);
+export const limited = [limits.has('a'), limits.get('a'), calls];
 export { box, i, seen };
 if (box.value) box.last = box.value
 ` };
@@ -106,11 +113,21 @@ if (box.value) box.last = box.value
   assert.deepEqual(exports, plain.exports);
 });
 
+test('a list is not read from end to end each time that something is looked up in it', async () => {
+  const { exports } = await load({ 'a.ts': `export let reads = 0;
+const list = Array.from({ length: 500 }, (_, index) => index);
+Object.defineProperty(list, 0, { get: () => (reads++, 0) });
+for (let i = 0; i < 2000; i++) { list.push(i); list.includes(0); list.pop(); list.includes(0); }
+` });
+  // The code itself reads the first item 4000 times.
+  assert.ok((exports.reads as number) < 4500, 'read ' + exports.reads + ' times');
+});
+
 test('what a stand-in decides is one as well, and the rest goes on as it would without that', async () => {
   Object.assign(globalThis, { kit: standIn('kit') });
   const { exports, failures } = await load({ 'a.ts': `const isSet = (value) => !kit.isNone(value), cookie = undefined;
 export const set = isSet(cookie), sum = kit.most + 1, count = kit.list.length, same = kit.one === kit.two, type = typeof kit.one === 'string';
-export const some = [...kit.list, 'a'].includes('b'), known = new Set(kit.list).has('b'), match = new RegExp(\`^\${kit.start}\`).test('b'), equal = 'b' === \`\${kit.start}b\`;
+export const some = [...kit.list, 'a'].includes('b'), known = new Set(kit.list).has('b'), many = new Set([...Array(2000).keys(), kit.one]).has('b'), match = new RegExp(\`^\${kit.start}\`).test('b'), equal = 'b' === \`\${kit.start}b\`;
 export const chosen = set ? cookie.name : 'none', both = set && cookie.name, first = kit.none ?? 'none';
 const pick = (mode) => { switch (mode) { case 'wide': return 1; } return 2; }, short = (value) => { if (isSet(value)) return value.length; return 0; };
 export const picked = pick(kit.mode), length = short(cookie);
@@ -120,7 +137,7 @@ switch (kit.mode) { case 'wide': most = 2; }
 ` });
   assert.deepEqual(failures, []);
   assert.deepEqual(Object.entries(exports).filter(([, value]) => standInLabel(value) !== 'kit'), []);
-  assert.equal(Object.keys(exports).length, 16);
+  assert.equal(Object.keys(exports).length, 17);
 });
 
 test('packages are left as they are', async () => {
