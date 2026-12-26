@@ -34,7 +34,18 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: npm ci
-      - run: npm run check
+      - name: Check
+        shell: bash
+        run: npm run check 2>&1 | tee ../check.log
+      # Only people who are signed in can read a log. This shows on the page of the run, and in the API.
+      - name: Say what failed
+        if: failure()
+        shell: bash
+        run: |
+          text=$(grep -a -E -A 40 'failing tests:|^ *not ok |error TS' ../check.log | head -c 3500 || true)
+          text=${text//'%'/%25}
+          text=${text//$'\r'/}
+          echo "::error title=What failed::${text//$'\n'/%0A}"
       # What people install is not what the tests run. There is no lockfile elsewhere, but the package is the one from here.
       - name: Install the package elsewhere and use it
         shell: bash
