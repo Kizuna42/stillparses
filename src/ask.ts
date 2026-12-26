@@ -1,3 +1,4 @@
+import { cpuUsage } from 'node:process';
 import { Script } from 'node:vm';
 import type { ParseResult, Schema } from './model.ts';
 
@@ -32,13 +33,13 @@ export function ask(schema: Schema, make: () => unknown): ParseResult {
   let result: ParseResult | undefined;
   Object.assign(globalThis, { __ask: () => void (result = schema.safeParse(value)) });
   for (let turn = 1; ; turn++) {
-    const before = process.cpuUsage();
+    const before = cpuUsage();
     try {
       run.runInThisContext({ timeout });
       return result!;
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw error;
-      const { user, system } = process.cpuUsage(before);
+      const { user, system } = cpuUsage(before);
       if (turn === TURNS || (user + system) / 1_000 > timeout / 2) break;
       value = make();
     }
