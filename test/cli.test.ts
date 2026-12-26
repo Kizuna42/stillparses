@@ -247,6 +247,25 @@ test('a part of a package that is of no use does not keep the rest from being lo
   assert.deepEqual(notChecked.toSorted(), ['Rules that use orm, where something failed (it needs database): orm_driver', 'Rules that use torn, where something failed (torn/gone.js: Could not resolve "./nowhere"): torn, torn_gone']);
 });
 
+test('code outside of the project that does not compile does not keep the rest from being loaded', () => {
+  const paths = { words: 'words', linked: '@acme/shared', near: '../shared/near' };
+  const source = (most: number) => "import { z } from 'zod';\n" + Object.entries(paths).map(([name, path]) => `import { check as ${name}Check } from '${path}';\nexport const ${name} = z.string().max(${most}).refine((text) => ${name}Check(text));\n`).join('');
+  const root = installZod(put({
+    'app/package.json': '{}',
+    'app/old.ts': source(9),
+    'app/new.ts': source(5),
+    'shared/package.json': '{"name":"@acme/shared","main":"index.ts"}',
+    'shared/index.ts': 'export const check = (text: string) => /^a+$/.test(text); }\n',
+    'shared/near.ts': 'export const check = (text: string) => /^a+$/.test(text));\n',
+    'node_modules/words/index.js': 'exports.check = (text) => /^a+$/.test(text);\n',
+  }));
+  mkdirSync(join(root, 'node_modules/@acme'));
+  symlinkSync(join(root, 'shared'), join(root, 'node_modules/@acme/shared'), 'junction');
+  const result = json(join(root, 'app'), 'old.ts', 'new.ts');
+  assert.deepEqual(brief(result), ['rejected words new.ts:3  "aaaaaa"']);
+  assert.deepEqual(result.notChecked, ['Rules that use @acme/shared, where something failed (../shared/index.ts: Unexpected "}"): linked', 'Rules that use ../shared/near, where something failed (../shared/near.ts: Expected ";" but found ")"): near']);
+});
+
 test('a statement that failed without a package gets another try with it', () => {
   const source = (zod: string, most: number) => `import { z } from '${zod}';
 import { Kind } from 'kinds';
@@ -757,6 +776,12 @@ export const a = z.object({ role: z.enum(Role), color: z.enum(Color), name: z.st
   git(root, 'add', '-A');
   git(root, 'commit', '-qm', 'two');
   assert.deepEqual(brief(json(root, 'main..change')), brief(found));
+  // The rest is compared if one of these does not compile.
+  put({ 'src/generated/colors.ts': "export enum Color { red = 'red' }}\n" }, root);
+  const torn = json(root, '--base', 'main');
+  assert.deepEqual(brief(torn), ['rejected a src/a.ts:4 name {"role":"admin","color":"a","name":"aaaaaa"}']);
+  const reason = 'Unexpected "}"';
+  assert.deepEqual(torn.notChecked, ['src/generated/colors.ts did not load: ' + reason, 'Rules that use src/generated/colors.ts, where something failed (src/generated/colors.ts: ' + reason + '): a']);
 });
 
 test('a workspace that has been installed and built', () => {
