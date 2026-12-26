@@ -247,6 +247,19 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     return expect(request({ tokens: 1, calls: 5 }), request({ tokens: 2, calls: 5 }), ['changed', 'limits.tokens', '{}', /^1 is now 2$/]);
   });
 
+  test(version + ': functions that only answer later', async () => {
+    const all = (most: number, end = '') => z.object({
+      n: z.number().max(most),
+      made: z.string().transform(async (text: string) => text + end),
+      before: z.preprocess(async (value: unknown) => value, z.string()),
+    });
+    await expect(all(9), all(9));
+    await expect(all(9), all(5), ['rejected', 'n', '{"n":6,"made":"a","before":"a"}']);
+    await expect(all(9), all(9, '.'), ['changed', 'made', '{"n":1,"made":"a","before":"a"}', /^"a" is now "a\."$/]);
+    // An error is still an error.
+    await expect(z.object({ text: z.string() }), z.object({ text: z.string().transform((text: any) => text.missing.length) }), ['rejected', '', '{"text":"a"}', /^threw TypeError: /]);
+  });
+
   test(version + ': a record with many keys', async () => {
     const options = z.record(z.string(), z.object({ on: z.boolean().optional() }));
     const few = (most: number) => options.refine((value: object) => Object.keys(value).length <= most);

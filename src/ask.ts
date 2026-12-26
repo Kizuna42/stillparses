@@ -54,14 +54,14 @@ export function miss(): void {
 export function ask(schema: Schema, make: () => unknown): ParseResult {
   let value = make();
   const length = longest(value);
-  if (length <= LONG) return schema.safeParse(value);
+  if (length <= LONG) return parse(schema, value);
   const known = answered.get(schema) ?? answered.set(schema, new Set()).get(schema)!;
   const id = hash('sha1', show(value));
   const least = slow.get(schema) ?? Infinity;
   if (length >= least - 1 && !known.has(id)) throw tooSlow();
   const limit = LEAST + Math.ceil(length / SPEED);
   let result: ParseResult | undefined;
-  Object.assign(globalThis, { __ask: () => void (result = schema.safeParse(value)) });
+  Object.assign(globalThis, { __ask: () => void (result = parse(schema, value)) });
   for (let longer = 1; ; longer *= 2) {
     const [began, before] = [performance.now(), cpuUsage()];
     try {
@@ -80,6 +80,16 @@ export function ask(schema: Schema, make: () => unknown): ParseResult {
   known.delete(id);
   slow.set(schema, Math.min(least, length));
   throw tooSlow();
+}
+
+function parse(schema: Schema, value: unknown): ParseResult {
+  try {
+    return schema.safeParse(value);
+  } catch (error) {
+    // The code that Zod 4 makes for an object trips over a promise, say of an asynchronous transform. Without that code it says what is wrong.
+    if (error instanceof TypeError) schema.safeParse(value, { jitless: true });
+    throw error;
+  }
 }
 
 function tooSlow(): TooSlow {

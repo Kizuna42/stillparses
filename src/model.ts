@@ -8,7 +8,7 @@ import { isPlain } from './walk.ts';
 
 /** The part of a Zod schema that Zod 3, Zod 4 and Zod Mini have in common. */
 export interface Schema {
-  safeParse(value: unknown): ParseResult;
+  safeParse(value: unknown, options?: { jitless: boolean }): ParseResult;
   safeParseAsync(value: unknown): Promise<ParseResult>;
 }
 
