@@ -132,7 +132,7 @@ function protect(statement: Node, code: string, file: string, names: Names): str
       const defines = part.type === 'AssignmentExpression' && part.operator === '=' ? targets(part.left) : [];
       if (importIn(part.right) !== undefined) return attempt('(' + code.slice(part.start, part.end) + ');', defines);
       const { source, after } = asked(part);
-      return defines.length && HARMLESS.test(part.right.type) ? source(part) + ';' : attempt('(' + source(part) + ');' + after, defines);
+      return defines.length && isPlain(part.left, part.right) ? source(part) + ';' : attempt('(' + source(part) + ');' + after, defines);
     }).join('\n');
   }
   // The modules that esbuild leaves as they are, because they use require().
@@ -140,12 +140,18 @@ function protect(statement: Node, code: string, file: string, names: Names): str
     return (statement.declarations as Node[]).map((one) => {
       const { id, init } = one;
       const names = targets(id);
+      const kind = statement.kind === 'var' ? 'var ' : 'let ';
       const { source, after } = importIn(init) === undefined ? asked(one) : { source: ({ start, end }: Node) => code.slice(start, end), after: '' };
-      if (!init || HARMLESS.test(init.type)) return (statement.kind === 'const' ? 'let' : statement.kind) + ' ' + source(id) + (init ? ' = ' + source(init) : '') + ';';
-      return (statement.kind === 'var' ? 'var ' : 'let ') + names.join(', ') + '; ' + attempt('(' + source(id) + ' = (' + source(init) + '));' + after, names);
+      if (!init || isPlain(id, init)) return kind + source(id) + (init ? ' = ' + source(init) : '') + ';';
+      return (names.length ? kind + names.join(', ') + '; ' : '') + attempt('(' + source(id) + ' = (' + source(init) + '));' + after, names);
     }).join('\n');
   }
   const { source, after } = asked(statement);
   // The last one can do without a semicolon, but not if something comes after it.
   return HARMLESS.test(statement.type) ? source(statement) : attempt(source(statement) + (after && ';' + after));
+}
+
+/** Whether a variable gets a value that cannot fail. To take names out of one, as in const { a: { b } } = '', can. */
+function isPlain(target: Node, value: Node): boolean {
+  return target.type === 'Identifier' && HARMLESS.test(value.type);
 }
