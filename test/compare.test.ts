@@ -232,6 +232,15 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(parsed(9), parsed(5), ['rejected', 'n', '{"a":"a","n":6}']);
   });
 
+  test(version + ': what a rule uses while another one waits', async () => {
+    const { isFree }: any = standIn('a-package');
+    const next = (name: unknown) => z.object({ host: z.string().refine(async (text: string) => (await null, isFree(text))), name });
+    const rule = (isFit: (text: string) => boolean) => next(z.string().refine(async (text: string) => (await null, await null, await null, isFit(text))));
+    await expect(rule(() => true), rule((text) => text !== 'a'), ['rejected', 'name', '{"host":"a","name":"a"}']);
+    const made = (more: string) => next(z.string().transform(async (text: string) => (await null, await null, await null, text + more)));
+    await expect(made(''), made('!'), ['changed', 'name', '{"host":"a","name":"a"}', /^"a" is now "a!"$/]);
+  });
+
   test(version + ': nor what a schema falls back to because of such a rule', async () => {
     const { isCode }: any = standIn('a-package');
     const all = (isFit: (text: string) => boolean, kinds: string[]) => z.object({ codes: z.array(z.string().refine(isFit)).catch([]), kind: z.enum(kinds).catch('a') });

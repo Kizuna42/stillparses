@@ -321,7 +321,7 @@ function problemOf({ errors, message }: Error & { errors?: Message[] }): string 
   return text ? text + (location ? ' in line ' + location.line : '') : message.split('\n')[0]!;
 }
 
-const OUTSIDE = /^(?:node:)?(?:net|tls|https?|http2|dns|dgram|child_process|cluster|worker_threads|inspector|repl)(?:\/|$)/;
+const OUTSIDE = /^(?:node:)?(?:net|tls|https?|http2|dns|dgram|child_process|cluster|worker_threads|inspector|repl)(?:\/|$)|^node:sqlite$/;
 
 /** What a file imports, as far as one can tell without understanding it. */
 const IMPORT = /\b(?:from|import|require)\b\s*\(?\s*(['"])([^'"\n]+)\1/g;

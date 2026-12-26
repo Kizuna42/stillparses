@@ -17,10 +17,10 @@ import { compare } from './compare.ts';
 import { constants } from './constants.ts';
 import type { Entry } from './instrument.ts';
 import { isSchema, zodOf, type Issue, type Schema } from './model.ts';
-import { originOf, start } from './modules.ts';
+import { start } from './modules.ts';
 import { isAsked, keyOf, pair, type Name, type Named } from './pair.ts';
 import { remade, show, showPath } from './show.ts';
-import { aside, explained, messages, standIn, standInLabel, touch } from './stand-in.ts';
+import { aside, deny, explained, messages, origins, standIn, standInLabel } from './stand-in.ts';
 import { isPlain } from './walk.ts';
 
 export interface Compiled {
@@ -218,17 +218,22 @@ function isolate(): void {
   const { existsSync } = fs;
   const apply = (fn: Function, self: unknown, input: unknown[]) => {
     const [file] = input;
-    if (file !== 1 && file !== 2) touch('node:fs');
+    if (file !== 1 && file !== 2) deny('node:fs');
     // This is a file that is open, such as the line to the parent. To read that would take for ever.
     if (loaded && (file as number) > 2) refuse('open files');
     return Reflect.apply(fn, self, input);
   };
   for (const files of [fs, fs.promises] as unknown as Record<string, unknown>[]) {
-    for (const [name, value] of Object.entries(files)) if (typeof value === 'function' && /^[a-z]/.test(name)) files[name] = new Proxy(value, { apply });
+    for (const [name, value] of Object.entries(files)) {
+      if (typeof value !== 'function' || !/^[a-z]/.test(name)) continue;
+      // This one has another one in it.
+      if ('native' in value) value.native = new Proxy(value.native as Function, { apply });
+      files[name] = new Proxy(value, { apply });
+    }
   }
   // This is the way to find out whether there is a file. It is not expected to fail, not even without the permission to know.
   fs.existsSync = (path) => {
-    touch('node:fs');
+    deny('node:fs');
     try {
       return existsSync(path);
     } catch {
@@ -267,7 +272,7 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
   const unfit = new Map<string, string>();
   // See forgiving.ts.
   globalThis.__lost = (file, error) => {
-    const origin = originOf(error);
+    const origin = origins.get(error as object);
     if (origin) unfit.set(origin, reasonOf(error));
     if (!lost.has(file)) lost.set(file, reasonOf(error));
     return standIn(file);

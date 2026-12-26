@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { isBuiltin } from 'node:module';
 
 const LABEL = Symbol.for('stillparses.stand-in');
@@ -5,12 +6,20 @@ const LABEL = Symbol.for('stillparses.stand-in');
 /** Labels of the stand-ins that have been used since the set was last cleared. */
 export const touched = new Set<string>();
 
+/** Those that are not of a stand-in, but of something else that is out of reach. */
+export const denied = new Set<string>();
+
 let count = 0;
 
-/** Goes up whenever a stand-in is used. */
-export function uses(): number {
-  return count;
+/** One call of a function, and what it has used. While it waits, others go on, and what they use is not its doing. */
+export interface Call {
+  used: boolean;
+  denied: boolean;
+  /** The call that this one is a part of. */
+  outer: Call | undefined;
 }
+
+export const calls = new AsyncLocalStorage<Call | undefined>();
 
 /** How often stand-ins can be used, and awaited, by one piece of code. Only a loop that waits for a real answer needs more. */
 const PATIENCE = { used: 1_000_000, awaited: 10_000 };
@@ -24,18 +33,32 @@ export function breathe(): void {
   awaited = 0;
 }
 
-/** Notes that a stand-in is used, or something else that gives other answers here than it does elsewhere. */
-export function touch(label: string): void {
+function touch(label: string): void {
   touched.add(label);
+  for (let call = calls.getStore(); call; call = call.outer) call.used = true;
   if (++count - since > PATIENCE.used) throw new Error('it does not come to an end');
 }
 
-const OUT_OF_REACH: Record<string, string> = { ChildProcess: 'node:child_process', WorkerThreads: 'node:worker_threads', Net: 'node:net', 'the network': 'node:net' };
+/** Notes something that gives other answers here than it does elsewhere. */
+export function deny(label: string): void {
+  denied.add(label);
+  for (let call = calls.getStore(); call; call = call.outer) call.denied = true;
+  touch(label);
+}
 
-/** The same for an error that only says that something is out of reach here. */
-export function blame(error: unknown): void {
-  const { code, permission = '' } = (error ?? {}) as { code?: string; permission?: string };
-  if (code === 'ERR_ACCESS_DENIED') touch(OUT_OF_REACH[permission] ?? 'node:fs');
+const PERMISSIONS: Record<string, string> = { ChildProcess: 'node:child_process', WorkerThreads: 'node:worker_threads', WASI: 'node:wasi', Inspector: 'node:inspector', Net: 'node:net', 'the network': 'node:net' };
+
+/** For an error, the module of a package that failed with it. */
+export const origins = new WeakMap<object, string>();
+
+/** Whether an error only says that something is out of reach. A module that is not there may well be where the project is. */
+export function blame(error: unknown): boolean {
+  const { code = '', permission = '' } = (error ?? {}) as { code?: string; permission?: string };
+  const [, name] = /.*node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(origins.get(error as object) ?? '') ?? [];
+  const label = code === 'ERR_ACCESS_DENIED' ? PERMISSIONS[permission] ?? 'node:fs' : /MODULE_NOT_FOUND$/.test(code) ? 'node:module' : undefined;
+  if (name) touch(name);
+  else if (label) deny(label);
+  return !!(name ?? label);
 }
 
 /** What a stand-in turns into where a text is needed. */
@@ -119,7 +142,7 @@ const quietly = (make: Function) => (...input: unknown[]) => aside(() => message
 export function aside<T>(run: () => T): T {
   const [before, labels] = [count, [...touched]];
   try {
-    return run();
+    return calls.run(undefined, run);
   } finally {
     count = before;
     touched.clear();

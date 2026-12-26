@@ -1,4 +1,4 @@
-import { accept, ALWAYS, isChoice, isStandIn, watchCheck, watchEffect, watchTransform, type Doubt } from './doubt.ts';
+import { accept, ALWAYS, isChoice, isStandIn, watchCheck, watchEffect, watchMaker, watchTransform, type Doubt } from './doubt.ts';
 import { fileValues } from './files.ts';
 import { LONGEST, stringValues, type StringRules } from './strings.ts';
 import { numberValues, type NumberRules } from './numbers.ts';
@@ -234,6 +234,7 @@ export class Reader {
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [null] };
       case 'default':
       case 'prefault':
+        base.guesses.push(watchMaker(def, 'defaultValue'));
         accept(def.innerType, isStandIn);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined, ...this.#real([def.defaultValue])] };
       case 'nonoptional':
@@ -241,6 +242,7 @@ export class Reader {
       case 'success':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [] };
       case 'catch':
+        base.guesses.push(watchMaker(def, 'catchValue'));
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [], catches: true };
       case 'pipe': {
         // For .transform() and z.preprocess(), one end is only a function. It gets to see or to make all of the value.
@@ -256,7 +258,7 @@ export class Reader {
         this.#made(def, base);
         return { ...base, kind: 'anything' };
       case 'lazy':
-        return { ...base, kind: 'wrap', inner: this.#later(def.getter), extra: [] };
+        return { ...base, kind: 'wrap', inner: this.#later(def), extra: [] };
       case 'any':
       case 'unknown':
       case 'custom':
@@ -269,9 +271,10 @@ export class Reader {
   }
 
   /** z.lazy() may make a new schema every time it is asked, which would never come to an end. */
-  #later(getter: () => Schema): () => Model {
+  #later(def: Def): () => Model {
     let model: Model | undefined;
-    return () => (model ??= this.read(getter()));
+    watchMaker(def, 'getter');
+    return () => (model ??= this.read(def.getter()));
   }
 
   #others(catchall: Schema | undefined): 'dropped' | 'kept' | 'rejected' | (() => Model) {
@@ -363,16 +366,18 @@ export class Reader {
       case 'ZodNullable':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [null] };
       case 'ZodDefault':
+        base.guesses.push(watchMaker(def, 'defaultValue'));
         accept(def.innerType, isStandIn);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined, ...this.#real([attempt(def.defaultValue)])] };
       case 'ZodReadonly':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [] };
       case 'ZodCatch':
+        base.guesses.push(watchMaker(def, 'catchValue'));
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [], catches: true };
       case 'ZodBranded':
         return { ...base, kind: 'wrap', inner: child(def.type), extra: [] };
       case 'ZodLazy':
-        return { ...base, kind: 'wrap', inner: this.#later(def.getter), extra: [] };
+        return { ...base, kind: 'wrap', inner: this.#later(def), extra: [] };
       case 'ZodEffects':
         if (def.effect.type === 'refinement') {
           const doubt = watchEffect(def.effect, this.#isKnown(def.effect));

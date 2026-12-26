@@ -37,7 +37,7 @@ export interface Look {
   rejected?: true;
   /** What differs, under a signature that is the same for every payload with the same trouble. */
   notes: Map<string, Note>;
-  /** One version took too long, so nothing is known. */
+  /** One version took too long or needs something that is out of reach, so nothing is known. */
   late?: true;
 }
 
@@ -189,7 +189,7 @@ async function run(schema: Schema, payload: unknown, seed: number): Promise<Outc
 export const THREW = 'threw ';
 
 function threw(error: unknown): Outcome {
-  blame(error);
+  if (blame(error)) return { ok: false, issues: [], late: true };
   return { ok: false, issues: [{ code: 'threw', path: [], message: THREW + String(error).split('\n')[0] }] };
 }
 
