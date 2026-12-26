@@ -15,13 +15,13 @@ import { pathToFileURL } from 'node:url';
 import type { Comparison } from './compare.ts';
 import { compare } from './compare.ts';
 import { constants } from './constants.ts';
-import { apart, decider, made } from './decisions.ts';
+import { actual, apart, decider, made } from './decisions.ts';
 import type { Entry } from './instrument.ts';
 import { isSchema, zodOf, type Issue, type Schema } from './model.ts';
 import { start } from './modules.ts';
 import { isAsked, keyOf, namesAround, pair, type Name, type Named } from './pair.ts';
 import { remade, show, showPath } from './show.ts';
-import { actual, aside, blame, deny, explained, messages, origins, standIn, standInLabel } from './stand-in.ts';
+import { aside, blame, deny, explained, messages, origins, standIn, standInLabel } from './stand-in.ts';
 import { isPlain } from './walk.ts';
 
 export interface Compiled {
@@ -83,6 +83,8 @@ declare global {
 export interface Failure {
   file: string;
   reason: string;
+  /** The package that had decided something in this statement. With another answer, it may not have failed. */
+  by?: string;
   /** Only the old version has this trouble. */
   older?: boolean;
   /** What such a file is called now, if it has been renamed. */
@@ -133,7 +135,7 @@ let loaded = false;
 
 async function work(job: Job): Promise<void> {
   isolate();
-  const [failedBefore, failed, lost] = [new Map<string, string>(), new Map<string, string>(), new Map<string, string>()];
+  const [failedBefore, failed, lost] = [new Map<string, string>(), new Map<string, string>(), new Map<string, Failure>()];
   const older = await load(job.older, job.avoid, failedBefore, lost);
   const newer = await load(job.newer, job.avoid, failed, lost);
   globalThis.__absent = standIn;
@@ -170,7 +172,7 @@ async function work(job: Job): Promise<void> {
     type: 'loaded',
     schemas: some.map(([, one]) => nameOf(one)),
     failed: [...[...failed].map(([file, reason]) => ({ file, reason })), ...[...failedBefore].filter(([file]) => !failed.has(file)).map(([file, reason]) => ({ file, reason, older: true, now: names.get(file) }))],
-    lost: [...lost].map(([file, reason]) => ({ file, reason })),
+    lost: [...lost.values()],
     gone: gone.filter(({ file, name }) => isAsked(job.only, file, name) && !failures.has(file) && !namesAround(file, name).some((one) => found.has(one))).map(nameOf),
     added: fresh.filter(({ file, name }) => asked(file, name)).map(nameOf),
     foreign: foreign.filter(({ schema: { file, name }, parts = [] }) => [name, ...parts].some((one) => asked(file, one)) && !failed.has(file)),
@@ -293,21 +295,24 @@ function isolate(): void {
   }
 }
 
-async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, string>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; unfit: Map<string, string> }> {
+async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; unfit: Map<string, string> }> {
   // A module gets here before it has given a value to anything, so its schemas have to wait.
   const found = new Map<string, { place: number; entries: Entry[]; lines: number[] }>();
   const places = new Map(files.map((file, index) => [file, index]));
   let place = 0;
   globalThis.__stillparses = (file, entries, lines) => void found.set(file, { place: places.get(file) ?? place, entries, lines });
   const unfit = new Map<string, string>();
+  /** Takes note of what fails first in a file, or first without a package that had decided something. */
+  const lose = (one: Failure) => {
+    const before = lost.get(one.file);
+    if (!before || (before.by !== undefined && one.by === undefined)) lost.set(one.file, one);
+  };
   // See forgiving.ts.
   globalThis.__lost = (file, error) => {
-    const origin = origins.get(error as object);
-    if (origin) unfit.set(origin, reasonOf(error));
-    // After another answer it may well not have failed.
-    const label = decider();
-    if (label === undefined && !lost.has(file)) lost.set(file, reasonOf(error));
-    return standIn(label ?? file);
+    const [origin, by, reason] = [origins.get(error as object), decider(), reasonOf(error)];
+    if (origin) unfit.set(origin, reason);
+    lose({ file, reason, by });
+    return standIn(by ?? file);
   };
   // Files that esbuild could not compile.
   globalThis.__broken = (file, reason) => {
@@ -341,10 +346,12 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
   const unfinished = new Set<string>();
   for (const [file, done] of late) {
     if (await settles(done, end - performance.now())) continue;
-    // One that has begun may well have some of its schemas already.
-    if (found.has(file)) unfinished.add(file);
-    const troubles = found.has(file) ? lost : failed;
-    if (!troubles.has(file)) troubles.set(file, 'it did not finish loading');
+    const reason = 'it did not finish loading';
+    if (found.has(file)) {
+      // One that has begun may well have some of its schemas already.
+      unfinished.add(file);
+      lose({ file, reason });
+    } else if (!failed.has(file)) failed.set(file, reason);
   }
 
   const schemas: Named[] = [];
@@ -431,7 +438,7 @@ function reasonOf(error: unknown): string {
   if (code === 'ERR_ACCESS_DENIED' || (code === 'MODULE_NOT_FOUND' && resource)) return 'it needs ' + (resource ? access + resource.replace(/^\\\\\?\\/, '') : permission);
   if (Array.isArray(issues) && issues[0]) return (issues[0].path.length ? showPath(issues[0].path) + ': ' : '') + issues[0].message;
   // An error can name the code that it comes from. The calls in there are from questions.ts.
-  return explained(String((error as Error)?.message ?? error).split('\n')[0]!).replace(/(')?\b__(?:look|lookIn|part)\(\.\.\.\)\1/g, 'it').slice(0, 200);
+  return explained(String((error as Error)?.message ?? error).split('\n')[0]!).replace(/(')?\b__(?:look|lookIn|lookApart|part)\(\.\.\.\)\1/g, 'it').slice(0, 200);
 }
 
 function settles(promise: Promise<void>, time: number): Promise<boolean> {

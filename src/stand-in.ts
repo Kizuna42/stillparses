@@ -91,10 +91,13 @@ export function blame(error: unknown): boolean {
 
 /** What a stand-in turns into where a text is needed. */
 const TEXT = 'stand-in:';
-const IN_TEXT = /stand-in:([^\s"'`|,;]+);?/;
+const IN_TEXT = /stand-in:([^\s"'`|,;]+);?(?:=;)?/;
+
+/** What comes after it for a value that a stand-in has decided about. See guess() in decisions.ts. */
+const GUESSED = '=;';
 
 /** More text can follow, so it has an end. */
-const textOf = (label: string): string => TEXT + label + ';';
+export const textOf = (label: string, isGuess = false): string => TEXT + label + ';' + (isGuess ? GUESSED : '');
 
 /** What Zod 4 asks of a schema. In the place of one, a stand-in accepts everything, so that the rest can be checked. */
 const ANY = { def: { type: 'any' }, traits: new Set(['$ZodType', '$ZodAny']), optin: 'optional', optout: 'optional', run: (payload: unknown) => payload, parse: (payload: unknown) => payload };
@@ -104,7 +107,7 @@ const ANY = { def: { type: 'any' }, traits: new Set(['$ZodType', '$ZodAny']), op
  * nothing. Most packages a schema module imports have no influence on its schemas; `touched` and `standInLabel`
  * reveal the ones that do. What it gives for everything that is asked of it is another one, or else itself.
  */
-export function standIn(label: string, other?: unknown): unknown {
+export function standIn(label: string): unknown {
   const text = textOf(label);
   const answer = (key: PropertyKey): unknown => {
     if (key === LABEL) return label;
@@ -117,14 +120,14 @@ export function standIn(label: string, other?: unknown): unknown {
     touch(label);
     if (key === Symbol.toPrimitive || key === 'toString' || key === 'toJSON' || key === 'valueOf') return () => text;
     // Nobody knows how many there are. The first ones have names in a pattern such as [value, setValue].
-    if (key === Symbol.iterator) return () => [next, next, next].values();
+    if (key === Symbol.iterator) return () => [self, self, self].values();
     if (key === Symbol.isConcatSpreadable) return false;
     if (key === 'length' || key === 'size') return 0;
-    return next;
+    return self;
   };
   const use = () => {
     touch(label);
-    return next;
+    return self;
   };
   const target = function () {};
   // esbuild reads named imports of a CommonJS module through its prototype, so the prototype has to answer too.
@@ -134,35 +137,21 @@ export function standIn(label: string, other?: unknown): unknown {
     getPrototypeOf: () => prototype,
     // Whoever copies it or lists what is in it ends up with a stand-in too.
     ownKeys: () => ['prototype', text],
-    getOwnPropertyDescriptor: (fn, key) => (key === text ? { value: next, enumerable: true, configurable: true, writable: true } : key === 'prototype' ? Object.getOwnPropertyDescriptor(fn, key) : undefined),
+    getOwnPropertyDescriptor: (fn, key) => (key === text ? { value: self, enumerable: true, configurable: true, writable: true } : key === 'prototype' ? Object.getOwnPropertyDescriptor(fn, key) : undefined),
     apply: use,
     construct: use,
     set: () => true,
     defineProperty: () => true,
     deleteProperty: () => true,
   });
-  const next = other ?? self;
   labels.set(self, label);
   return self;
 }
 
-/** What a stand-in is in the place of, if that is not a package. */
-const instead = new WeakMap<object, unknown>();
-
-/**
- * Takes the place of a value that could be another one if everything was loaded. A stand-in for the package shows as much
- * itself. What the code gets out of it, such as a field, is not that value any more, but only something from the package.
- */
-export function guess(label: string, value: unknown): unknown {
-  if (typeof value === 'function' ? labels.has(value) : typeof value === 'string' && labelIn(value) !== undefined) return value;
-  const self = standIn(label, standIn(label)) as object;
-  instead.set(self, value);
-  return self;
-}
-
-/** The value that there was before a stand-in took its place. Every other value is itself. */
-export function actual(value: unknown): unknown {
-  return typeof value === 'function' && instead.has(value) ? instead.get(value) : value;
+/** Whether a text or a regular expression has such a value in it. In another version, the same text can stand for another one. */
+export function isGuessed(value: unknown): boolean {
+  const text = value instanceof RegExp ? value.source : value;
+  return typeof text === 'string' && text.includes(TEXT) && text.includes(';' + GUESSED);
 }
 
 /** The options under which one version of Zod or the other takes a message. */

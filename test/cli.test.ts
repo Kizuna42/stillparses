@@ -444,6 +444,48 @@ export const upper = z.object({ event: z.literal(\`\${prefix}_x\`.toUpperCase())
   }
 });
 
+test('schemas that the code gets out of what a package chooses', () => {
+  const source = (zod: string, most: number) => `import { z } from '${zod}';
+import { flags } from 'choice-kit';
+const text = (most) => z.string().max(most), make = (most) => z.object({ name: text(most) });
+const build = (most) => (flags.on ? { Team: make(most), list: [text(most)], Note: text(most), Memo: text(most) } : {});
+export const { Team, list: [first], ...others } = build(${most});
+const registry = new Map(flags.on ? [['a', text(${most})]] : []);
+export const found = registry.get('a');
+const Forms = flags.on ? class { constructor(most) { this.User = make(most); } } : class {};
+export const own = new Forms(${most}).User;
+const base = flags.on ? ${most} : 100;
+export const sum = text(base + 1);
+export const tag = z.literal('v' + base);
+export const pattern = z.string().regex(new RegExp(\`^v\${base}$\`));
+`;
+  const notesOf = ({ notChecked }: Json) => notChecked.filter((note) => !note.startsWith('Schemas inside functions'));
+  for (const zod of ['zod', 'zod/v3']) {
+    const root = repository({ 'a.js': source(zod, 9) }, { 'a.js': source(zod, 5) });
+    const missing = json(root, '--base', 'main');
+    assert.deepEqual([missing.findings, notesOf(missing)], [[], [
+      'Schemas from choice-kit, which is not installed: Team, first, others and 2 more', 'Rules that use choice-kit, which is not installed: sum, tag, pattern',
+    ]]);
+    put({ 'node_modules/choice-kit/index.js': 'exports.flags = { on: true };\n' }, root);
+    const there = json(root, '--base', 'main');
+    assert.deepEqual([there.findings.map(({ schema, code }) => schema + ' ' + code).sort(), notesOf(there)], [[
+      'Team {"name":"aaaaaa"}', 'first "aaaaaa"', 'found "aaaaaa"', 'others.Memo "aaaaaa"', 'others.Note "aaaaaa"', 'own {"name":"aaaaaa"}', 'pattern "v9"', 'sum "aaaaaaa"', 'tag "v9"',
+    ].sort(), []]);
+  }
+});
+
+test('a statement that fails after a package has decided something', () => {
+  const source = (most: number) => `import { z } from 'zod';\nimport { flags } from 'choice-kit';\nif (flags.live) throw new Error('no database');\nexport const name = z.string().max(${most});\n`;
+  const root = repository({ 'a.js': source(9) }, { 'a.js': source(5) });
+  const isTold = () => {
+    const result = json(root, '--base', 'main');
+    assert.deepEqual([brief(result), result.notChecked], [['rejected name a.js:4  "aaaaaa"'], ['Statements that failed, as there are no environment variables and no network here, but that no schema seems to need: a.js (no database)']]);
+  };
+  isTold();
+  put({ 'node_modules/choice-kit/index.js': 'exports.flags = { live: true };\n' }, root);
+  isTold();
+});
+
 test('a variable that has something to choose from now', () => {
   const source = (value: string) => `import { z } from 'zod';\nimport { flags } from 'choice-kit';\nexport const name = ${value};\n`;
   const [one, two] = [source('z.string().max(9)'), source('flags.wide ? z.string().max(9) : z.string().max(5)')];

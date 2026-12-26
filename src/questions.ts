@@ -35,7 +35,7 @@ const FUNCTION = /^(?:FunctionDeclaration|FunctionExpression|ArrowFunctionExpres
 const CERTAIN = /^(?:Literal|FunctionExpression|ArrowFunctionExpression|ClassExpression|ObjectExpression|ArrayExpression|UnaryExpression|UpdateExpression|ThisExpression|MetaProperty|PrivateIdentifier|Super)$/;
 
 /** Functions of the language that make something else out of a value, or go through it. */
-const CONVERT = /^(?:Boolean|Number|BigInt|parseInt|parseFloat|isNaN|isFinite|Date|RegExp|Set|Map|WeakSet|WeakMap|Math\.\w+|Number\.\w+|Date\.\w+|BigInt\.\w+|Array\.(?:isArray|from)|Object\.(?:is|hasOwn|fromEntries))$/;
+const CONVERT = /^(?:Array|Boolean|Number|BigInt|parseInt|parseFloat|isNaN|isFinite|Date|RegExp|Set|Map|WeakSet|WeakMap|Math\.\w+|Number\.\w+|Date\.\w+|BigInt\.\w+|Array\.(?:isArray|from)|Object\.(?:is|hasOwn|fromEntries))$/;
 
 /** Methods that look for what they are given. */
 const SEARCH = /^(?:has|get|includes|indexOf|lastIndexOf|startsWith|endsWith|test|exec|match|matchAll|search|replace|replaceAll|split)$/;
@@ -174,6 +174,9 @@ export function questions(root: Node, code: string, { packages, variables }: Nam
 
   /** Takes a node and the function that it is in. */
   const visit = (node: Node, owner: Node | undefined) => {
+    /** For what a statement makes out of a variable. What it is then is made after the statement, so a function cannot do this. */
+    const askSelf = (node: Node, { type, name }: Node) => void (!owner && type === 'Identifier' && variables.has(name) && asked.set(node, '__ready(' + name + '=__look(' + name + '))'));
+
     switch (node.type) {
       case 'IfStatement':
       case 'WhileStatement':
@@ -204,16 +207,22 @@ export function questions(root: Node, code: string, { packages, variables }: Nam
         if (node.left.type !== 'VariableDeclaration') writes(node.left);
         return void (node.type === 'ForOfStatement' && ask(node.right));
       case 'UpdateExpression':
+        askSelf(node, node.argument);
         return writes(node.argument);
       case 'AssignmentExpression': {
         writes(node.left);
         const target = rootOf(node.left);
+        if (isPattern(node.left)) return ask(node.right, '__lookApart');
         if (node.operator === '=') return void ((!owner || variables.has(target.name)) && divide(node.right));
-        return void (/^(?:[-*/%&|^]|\*\*|<<|>>>?)=$/.test(node.operator) && ask(node.right));
+        if (!/^(?:[-*/%&|^]|\*\*|<<|>>>?)=$/.test(node.operator)) return;
+        askSelf(node, node.left);
+        return ask(node.right);
       }
       case 'VariableDeclarator':
         writes(node.id);
-        return void (node.init && !owner && divide(node.init));
+        if (!node.init) return;
+        if (isPattern(node.id)) return ask(node.init, '__lookApart');
+        return void (!owner && divide(node.init));
       case 'ArrayExpression':
         for (const one of node.elements as (Node | null)[]) {
           if (one?.type === 'SpreadElement' && !passed.has(node)) ask(one.argument);
@@ -287,6 +296,9 @@ export function questions(root: Node, code: string, { packages, variables }: Nam
 }
 
 const isLength = ({ type, computed, property }: Node): boolean => type === 'MemberExpression' && !computed && /^(?:length|size)$/.test(property.name);
+
+/** What takes a value apart. All that it finds there depends on whatever has decided about the value. */
+const isPattern = ({ type }: Node): boolean => type === 'ObjectPattern' || type === 'ArrayPattern';
 
 /** What comes right before the last step of a chain. */
 function innerOf(node: Node): Node | undefined {

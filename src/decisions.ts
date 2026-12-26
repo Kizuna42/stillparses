@@ -1,6 +1,6 @@
 import { types } from 'node:util';
 import { isSchema } from './model.ts';
-import { actual, guess, labelIn, labels, touch } from './stand-in.ts';
+import { labelIn, labels, standIn, textOf, touch } from './stand-in.ts';
 
 /**
  * Takes note of what the code of the project asks of stand-ins while its modules load. See questions.ts for where these
@@ -43,6 +43,47 @@ function note(label: string): void {
   touch(label);
   statement.first ??= label;
   statement.parts[statement.parts.length - 1] ??= label;
+}
+
+/** What a stand-in is in the place of, if that is not a package. */
+const instead = new WeakMap<object, unknown>();
+
+/** The value that there was before a stand-in took its place. Every other value is itself. */
+export function actual(value: unknown): unknown {
+  return typeof value === 'function' && instead.has(value) ? instead.get(value) : value;
+}
+
+/**
+ * Takes the place of a value that could be another one if everything was loaded. Whoever looks at it sees a stand-in for the
+ * package. But the code of the project still gets what it would get out of that value, such as a field or what a function
+ * returns. Each of these is another guess.
+ */
+function guess(label: string, value: any): unknown {
+  if (labelOf(value) !== undefined) return value;
+  const known = standIn(label) as any;
+  const next = (item: unknown) => guess(label, item) as object;
+  const isFunction = typeof value === 'function';
+  const isObject = isFunction || (typeof value === 'object' && value !== null);
+  const self: object = new Proxy(known, {
+    get: (_, key) => {
+      const answer = known[key];
+      if (key === Symbol.toPrimitive || key === 'toString' || key === 'toJSON' || key === 'valueOf') return () => textOf(label, true);
+      if (value === undefined || value === null) return answer;
+      if (key === Symbol.iterator && typeof value[key] === 'function') return () => Iterator.from(value).map(next);
+      if (key === 'then' && types.isPromise(value)) return (use: (item: unknown) => unknown, ...others: []) => value.then(use && ((item) => use(next(item))), ...others);
+      if (key === 'prototype' && isFunction) return value.prototype;
+      // A stand-in answers with itself if there is nothing special about it.
+      return answer === known ? next(value[key]) : answer;
+    },
+    apply: (_, owner, input) => (isFunction ? next(Reflect.apply(value, actual(owner), input)) : known()),
+    construct: (_, input, target) => (isFunction ? next(Reflect.construct(value, input, target === self ? value : target)) : known()),
+    set: (_, key, item) => !isObject || Reflect.set(value, key, item) || true,
+    defineProperty: (_, key, how) => !isObject || Reflect.defineProperty(value, key, how) || true,
+    deleteProperty: (_, key) => !isObject || Reflect.deleteProperty(value, key) || true,
+  });
+  labels.set(self, label);
+  instead.set(self, value);
+  return self;
 }
 
 /**
@@ -105,6 +146,14 @@ function itemsOf(value: unknown): Iterable<unknown> {
   return Array.isArray(value) ? Array.prototype.values.call(value) : types.isSet(value) ? Set.prototype.values.call(value) : Map.prototype.keys.call(value);
 }
 
+/** Takes what a pattern is about to take apart. What a package itself gives stays a stand-in, whatever becomes of it. */
+function lookApart(value: unknown): unknown {
+  return actual(value) === value ? value : look(value);
+}
+
+/** Takes a value after a variable has got it back from look(). There is no other way to ask for what n++ is about to change. */
+const ready = () => (value: unknown) => value;
+
 /** Takes the type of a variable, and a way to read it. A stand-in is a function, whatever it is in the place of. */
 function typeOf(type: string, get: () => unknown): string {
   return type === 'function' ? typeof look(get()) : type;
@@ -135,4 +184,4 @@ function changed(value: unknown): unknown {
   return other !== value && typeof value === 'object' && value !== null && (types.isProxy(value) || !isSchema(value)) ? other : value;
 }
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: changed });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __lookApart: lookApart, __ready: ready, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: changed });

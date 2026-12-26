@@ -132,7 +132,12 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(z.object(shape), z.object(shape).strict(), ['rejected', '', '{"a":"a","undeclaredKey":1}']);
     await expect(z.object(shape).passthrough(), z.object(shape), ['changed', '', '{"a":"a","undeclaredKey":1}', /dropped/]);
     await expect(z.object(shape), z.object(shape).passthrough(), ['changed', '', '{"a":"a","undeclaredKey":1}', /kept/]);
+    const rejected = /^undeclared keys are rejected$/;
+    await expect(z.object({ m: z.record(z.string(), z.object(shape)) }), z.object({ m: z.record(z.string(), z.object(shape).strict()) }), ['rejected', 'm.*', '{"m":{"a":{"a":"a","undeclaredKey":1}}}', rejected]);
+    await expect(z.map(z.string(), z.object(shape)), z.map(z.string(), z.object(shape).strict()), ['rejected', '*', 'new Map([["a",{"a":"a","undeclaredKey":1}]])', rejected]);
   });
+
+  test(version + ': a type that no data has', () => expect(z.object({ a: z.string() }), z.object({ a: z.symbol() }), ['rejected', 'a', '{"a":"a"}']));
 
   test(version + ': refinements that compare two fields', () =>
     expect(

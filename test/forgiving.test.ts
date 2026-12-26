@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { test } from 'node:test';
 import { forgiving } from '../src/forgiving.ts';
+import { actual } from '../src/decisions.ts';
 import { start } from '../src/modules.ts';
-import { standIn, standInLabel } from '../src/stand-in.ts';
+import { isGuessed, standIn, standInLabel } from '../src/stand-in.ts';
 
 /** Compiles modules like bundle.ts does, loads the first one, and returns what it exports and which statements failed. */
 async function load(files: Record<string, string>, labelOf: (path: string) => string | undefined = (path) => path): Promise<{ exports: Record<string, unknown>; failures: string[] }> {
@@ -138,6 +139,32 @@ switch (kit.mode) { case 'wide': most = 2; }
   assert.deepEqual(failures, []);
   assert.deepEqual(Object.entries(exports).filter(([, value]) => standInLabel(value) !== 'kit'), []);
   assert.equal(Object.keys(exports).length, 17);
+});
+
+test('the code still gets what is in a value after a stand-in has decided about it', async () => {
+  Object.assign(globalThis, { kit: standIn('kit') });
+  const { exports, failures } = await load({ 'a.ts': `const make = (most) => (kit.on ? { most, names: ['a', 'b'], more: { c: 1 } } : {});
+export const { most, names: [first, ...others], ...rest } = make(5), { names: [, second], limit = 3 } = make(6);
+const Kind = kit.on ? class { constructor(most) { this.most = most; } next() { return this.most + 1; } } : class {};
+class Own extends Kind { own() { return this.most; } }
+export const next = new Kind(7).next(), own = new Own(8).own();
+export const found = new Map(kit.on ? [['a', 9]] : []), list = kit.on ? ['c'] : [], later = Promise.resolve(kit.on ? 10 : 100);
+export const value = found.get('a'), all = list.map((one) => one + '!');
+list.push('d');
+found.last = 'a';
+export let count = kit.on ? 5 : 100, less = kit.on ? 5 : 100;
+count++;
+less -= count;
+globalThis.texts = ['v' + most, \`\${list}\`, new RegExp(\`^\${count}$\`)];
+` });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(Object.entries(exports).filter(([, value]) => standInLabel(value) !== 'kit'), []);
+  const { found, later, ...others } = Object.fromEntries(Object.entries(exports).map(([name, value]) => [name, actual(value)]));
+  assert.deepEqual(others, { most: 5, first: 'a', others: ['b'], rest: { more: { c: 1 } }, second: 'b', limit: 3, next: 8, own: 8, list: ['c', 'd'], value: 9, all: ['c!'], count: 6, less: -1 });
+  assert.deepEqual([(found as any).last, actual(await exports.later)], ['a', 10]);
+  // In another version there can be something else behind the same text.
+  assert.deepEqual((globalThis as any).texts.map(actual).map(isGuessed), [true, true, true]);
+  assert.deepEqual(['stand-in:kit;', 'v5', /^5$/].map(isGuessed), [false, false, false]);
 });
 
 test('packages are left as they are', async () => {
