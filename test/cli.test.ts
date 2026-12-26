@@ -278,6 +278,77 @@ export const cart = z.object({ items: z.array(item), slug: z.string().max(${most
   assert.deepEqual(notChecked, ['Schemas with a part that accepts nothing that was tried: item, cart']);
 });
 
+test('constants that move to a package', () => {
+  const constants = "{ ROLES: ['admin', 'user'], PREFIX: 'acme:', CONFIG: { most: 10, mode: 'narrow' }, isSet: (value) => value !== undefined }";
+  const source = (zod: string, from: string) => `import { z } from '${zod}';
+${from}
+const set = new Set(ROLES), map = new Map(ROLES.map((role) => [role, 1])), list = [...ROLES, 'guest'], joined = ['guest'].concat(ROLES);
+const start = \`\${PREFIX}x\`, pattern = new RegExp('^' + PREFIX), most = Number(CONFIG.most), longest = Math.max(...ROLES.map((role) => role.length), 3);
+const shape = {};
+ROLES.forEach((role) => { shape[role] = z.string().max(9).optional(); });
+const isWide = () => CONFIG.mode === 'wide', wide = isWide();
+const keyOf = ({ cookie }) => { let key = 'none'; if (!isSet(cookie)) return key; key = cookie.key; return key; };
+const nameOf = ({ cookie }) => { const found = {}; if (isSet(cookie)) found.name = cookie.name; return found.name ?? 'none'; };
+export const inSet = z.string().refine((text) => set.has(text));
+export const inMap = z.string().refine((text) => map.get(text) === 1);
+export const inList = z.string().refine((text) => list.includes(text));
+export const inJoined = z.string().refine((text) => joined.indexOf(text) >= 0);
+export const prefixed = z.string().refine((text) => text.startsWith(start));
+export const equal = z.string().refine((text) => text !== start);
+export const matched = z.string().refine((text) => pattern.test(text));
+export const replaced = z.string().transform((text) => text.replace(pattern, ''));
+export const some = z.string().refine((text) => ROLES.some((role) => role === text));
+export const short = z.string().max(most);
+export const long = z.string().refine((text) => text.length <= longest);
+export const typed = z.string().max(typeof CONFIG.most === 'number' ? CONFIG.most : 5);
+export const called = z.string().max(wide ? 100 : 20);
+export const choice = z.enum(['guest'].concat(ROLES));
+export const literal = z.literal(start);
+export const named = z.object({ [keyOf({})]: z.string().max(5), key: z.literal(nameOf({})) });
+export const fields = z.object(shape);
+export const strict = z.object({ [ROLES[0]]: z.string().max(7) }).strict();
+`;
+  const files = (from: string) => ({ 'four.js': source('zod', from), 'three.js': source('zod/v3', from) });
+  const [here, there] = [files('const { ROLES, PREFIX, CONFIG, isSet } = ' + constants + ';'), files("import { ROLES, PREFIX, CONFIG, isSet } from 'constants-kit';")];
+  for (const [older, newer] of [[here, there], [there, here]] as const) {
+    const root = repository(older, newer);
+    const missing = json(root, '--base', 'main', '--forward');
+    assert.deepEqual(brief(missing), []);
+    assert.match(missing.notChecked.join('\n'), /^Rules that use constants-kit, which is not installed: /m);
+    put({ 'node_modules/constants-kit/index.js': 'module.exports = ' + constants + ';\n' }, root);
+    const { findings, notChecked, compared } = json(root, '--base', 'main', '--forward');
+    assert.deepEqual([findings, notChecked, compared], [[], [], 38]);
+  }
+});
+
+test('what a package decides while a module loads', () => {
+  const source = (most: number, more = '') => `import { z } from 'zod';
+import { limits, ROLES } from 'limits-kit';
+const isNarrow = !limits.wide;
+const lengthOf = (mode) => { switch (mode) { case 'wide': return 100; default: return ${most}; } };
+const longest = (isWide) => { if (isWide) return 100; return ${most}; };
+let length = ${most};
+if (limits.mode === 'wide') length = 100;
+export const role = z.enum([...ROLES, ${more}'guest']);
+export const chosen = z.object({ name: z.string().max(limits.wide ? 100 : ${most}) });
+export const stored = z.object({ name: z.string().max(isNarrow ? ${most} : 100) });
+export const either = z.object({ name: z.string().max((limits.wide && 100) || ${most}) });
+export const switched = z.object({ name: z.string().max(lengthOf(limits.mode)) });
+export const returned = z.object({ name: z.string().max(longest(limits.wide)) });
+export const assigned = z.object({ name: z.string().max(length) });
+export const spread = z.object({ ...(limits.wide ? {} : { name: z.string().max(${most}) }) });
+`;
+  const root = repository({ 'a.js': source(9, "'admin', ") }, { 'a.js': source(5) });
+  const names = ['role', 'chosen', 'stored', 'either', 'switched', 'returned', 'assigned', 'spread'];
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual([findings, notChecked], [[], ['Rules that use limits-kit, which is not installed: role, chosen, stored and 5 more']]);
+
+  put({ 'node_modules/limits-kit/index.js': "exports.limits = { wide: false, mode: 'narrow' };\nexports.ROLES = ['admin', 'user'];\n" }, root);
+  const result = json(root, '--base', 'main');
+  assert.deepEqual(result.findings.map(({ schema, code }) => schema + ' ' + code), names.slice(1).map((name) => name + ' {"name":"aaaaaa"}'));
+  assert.deepEqual(result.notChecked, []);
+});
+
 test('what a package makes is only a schema if it turns out to be one', () => {
   const source = (most: number) => `import { z } from 'zod';
 import { schemaOf, parserOf } from 'maker';
@@ -506,7 +577,7 @@ test('modules that import something broken', () => {
 
 test('modules that wait for an answer until they get one, or that do not come to an end at all', () => {
   const files = (most: number): Files => ({
-    'ask.ts': "import prompt from 'prompt-sync';\nexport const before = 1;\nexport const answer = (() => { for (;;) if (prompt('Yes or no? ') === 'yes') return true; })();\n",
+    'ask.ts': "import prompt from 'prompt-sync';\nexport const before = 1;\nexport const answer = (() => { let said; do said = prompt('Yes or no? '); while (said !== 'yes'); return said; })();\n",
     'queue.ts': "import { z } from 'zod';\nimport { client } from 'redis';\nasync function work() {\n  for (;;) {\n    const job = await client.read();\n    if (job === 'stop') break;\n  }\n}\nvoid work();\nexport const job = z.string();\n",
     'a.ts': `import { z } from 'zod';\nimport { before } from './ask';\nexport const a = z.number().min(before).max(${most});\n`,
     'b.ts': `import { z } from 'zod';\nimport { answer } from './ask';\nexport const b = z.object({ n: z.number().max(${most}), other: z.literal(answer) });\n`,

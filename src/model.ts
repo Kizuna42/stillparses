@@ -206,9 +206,10 @@ export class Reader {
         return this.#choices(schema, base, enumValues(def.entries));
       case 'template_literal':
         return { ...base, kind: 'leaf', values: stringValues({ formats: [], patterns: [pattern], limits: [], parts: [], coerce: false }) };
-      case 'object':
-        nameless(def.shape);
-        return { ...base, kind: 'object', keys: this.#fields(def.shape), others: this.#others(def.catchall) };
+      case 'object': {
+        const unnamed = nameless(def.shape);
+        return { ...base, kind: 'object', keys: this.#fields(def.shape), others: unnamed ? child(unnamed) : this.#others(def.catchall) };
+      }
       case 'array':
         return { ...base, kind: 'array', item: child(def.element), sizes };
       case 'set':
@@ -330,14 +331,15 @@ export class Reader {
       case 'ZodNativeEnum':
         return this.#choices(schema, base, enumValues(def.values));
       case 'ZodObject': {
-        const catchall = def.catchall?._def.typeName;
-        const others = catchall && catchall !== 'ZodNever' ? (catchall === 'ZodUnknown' || catchall === 'ZodAny' ? 'kept' : child(def.catchall))
-          : def.unknownKeys === 'strict' ? 'rejected' : def.unknownKeys === 'passthrough' ? 'kept' : 'dropped';
         const shape = { ...def.shape() };
-        if (nameless(shape)) {
+        const unnamed = nameless(shape);
+        if (unnamed) {
           def.shape = () => shape;
           (schema as Def)._cached = null;
         }
+        const catchall = def.catchall?._def.typeName;
+        const others = unnamed ? child(unnamed) : catchall && catchall !== 'ZodNever' ? (catchall === 'ZodUnknown' || catchall === 'ZodAny' ? 'kept' : child(def.catchall))
+          : def.unknownKeys === 'strict' ? 'rejected' : def.unknownKeys === 'passthrough' ? 'kept' : 'dropped';
         return { ...base, kind: 'object', keys: this.#fields(shape), others };
       }
       case 'ZodArray':
@@ -398,11 +400,14 @@ export class Reader {
   }
 }
 
-/** Makes a stand-in of each field that has the name of one, whatever it has been. Otherwise every payload would need that name. */
-function nameless(shape: Record<string, unknown>): boolean {
+/**
+ * Makes a stand-in of each field that has the name of one, whatever it has been. Otherwise every payload would need that name.
+ * Any key that the schema does not know could be the real name, so what it returns is good for those.
+ */
+function nameless(shape: Record<string, unknown>): Schema | undefined {
   const names = Object.keys(shape).filter((key) => standInLabel(key) !== undefined);
   for (const name of names) shape[name] = standIn(standInLabel(name)!);
-  return names.length > 0;
+  return shape[names[0]!] as Schema | undefined;
 }
 
 export function isZod4(value: unknown): boolean {

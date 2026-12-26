@@ -35,7 +35,10 @@ function touch(label: string): void {
 
 /** What a stand-in turns into where a text is needed. */
 const TEXT = 'stand-in:';
-const IN_TEXT = /stand-in:([^\s"'`|,]+)/;
+const IN_TEXT = /stand-in:([^\s"'`|,;]+);?/;
+
+/** More text can follow, so it has an end. */
+const textOf = (label: string): string => TEXT + label + ';';
 
 /** What Zod 4 asks of a schema. In the place of one, a stand-in accepts everything, so that the rest can be checked. */
 const ANY = { def: { type: 'any' }, traits: new Set(['$ZodType', '$ZodAny']), optin: 'optional', optout: 'optional', run: (payload: unknown) => payload, parse: (payload: unknown) => payload };
@@ -46,7 +49,7 @@ const ANY = { def: { type: 'any' }, traits: new Set(['$ZodType', '$ZodAny']), op
  * reveal the ones that do.
  */
 export function standIn(label: string): unknown {
-  const text = TEXT + label;
+  const text = textOf(label);
   const answer = (key: PropertyKey): unknown => {
     if (key === LABEL) return label;
     // These mark things that a stand-in is not. Whoever awaits it goes on at once, until it looks like an endless loop.
@@ -59,6 +62,8 @@ export function standIn(label: string): unknown {
     if (key === Symbol.toPrimitive || key === 'toString' || key === 'toJSON' || key === 'valueOf') return () => text;
     // Nobody knows how many there are. The first ones have names in a pattern such as [value, setValue].
     if (key === Symbol.iterator) return () => [self, self, self].values();
+    if (key === 'forEach') return (run: Function) => [self, self, self].forEach((one) => run(one, one, self));
+    if (key === Symbol.isConcatSpreadable) return false;
     if (key === 'length' || key === 'size') return 0;
     return self;
   };
@@ -84,11 +89,52 @@ export function standIn(label: string): unknown {
   return self;
 }
 
-/** Uses a value that is a condition, or that is compared with another one. A stand-in does not notice that. */
-export function look<T>(value: T): T {
-  const label = typeof value === 'function' ? standInLabel(value) : undefined;
-  if (label !== undefined) touch(label);
+/** What a stand-in is in the place of, if there was a value that only could have been another one. */
+const instead = new WeakMap<object, unknown>();
+
+/**
+ * Uses a value that is a condition, or that is compared with another one. A stand-in does not notice that. The code goes on
+ * with the value that there was, as with !limits.wide, so that it does not read a field of something that is not there.
+ */
+export function look(value: unknown): unknown {
+  const label = typeof value === 'function' ? standInLabel(value) : typeof value === 'string' ? labelIn(value) : undefined;
+  if (label === undefined) return value;
+  touch(label);
+  return instead.has(value as object) ? instead.get(value as object) : value;
+}
+
+/** The stand-in in a text, unless it is so long that nobody has written it. */
+function labelIn(text: string): string | undefined {
+  return text.length > TEXT.length && text.length < 10_000 && text.includes(TEXT) ? standInLabel(text) : undefined;
+}
+
+/** What is in a list, a set, the names of a map or a pattern, as long as it has the same size. */
+const held = new WeakMap<object, { size: number; label: string | undefined }>();
+
+/** Uses what is about to be asked for something, such as a set. It does not say that a stand-in is in it. */
+export function consult(value: unknown): unknown {
+  if (typeof value === 'string') return look(value);
+  if (typeof value !== 'object' || value === null) return value;
+  const all = Array.isArray(value) ? value : value instanceof Set || value instanceof Map ? value.keys() : value instanceof RegExp ? [value] : undefined;
+  if (!all) return value;
+  const { size = (value as unknown[]).length ?? 1 } = value as Set<unknown>;
+  let known = held.get(value);
+  if (known?.size !== size) {
+    known = { size, label: undefined };
+    if (!(size > 10_000)) for (const one of all) if ((known.label = standInLabel(one)) !== undefined) break;
+    held.set(value, known);
+  }
+  if (known!.label !== undefined) touch(known!.label);
   return value;
+}
+
+/** Takes the place of what a function returns, or of the value of a variable, if a stand-in has a part in the condition. */
+export function unsure(condition: unknown, ...values: unknown[]): unknown {
+  const [value] = values;
+  if (typeof value === 'function' && standInLabel(value) !== undefined) return value;
+  const self = standIn(standInLabel(condition)!) as object;
+  if (values.length) instead.set(self, value);
+  return self;
 }
 
 let outcome: unknown;
@@ -103,10 +149,14 @@ export function outcomeOf(): unknown {
  * there had been this many uses. Then it could be another number, text or answer, but an object is what it is.
  */
 export function isKnown(before: number, value: unknown): boolean {
-  outcome = look(value);
+  outcome = value;
+  if (typeof value === 'function') {
+    look(value);
+    return standInLabel(value) === undefined;
+  }
   if (count === before || (typeof value === 'object' && value !== null)) return true;
-  if (typeof value === 'function') return standInLabel(value) === undefined;
-  outcome = standIn(latest);
+  // A text says itself what is in it.
+  if (typeof value !== 'string' || labelIn(value) === undefined) instead.set((outcome = standIn(latest)) as object, value);
   return false;
 }
 
@@ -120,7 +170,7 @@ const MESSAGES = ['message', 'error', 'errorMap', 'required_error', 'invalid_typ
 export function messages(given: unknown): unknown {
   if (typeof given === 'function') {
     const label = standInLabel(given);
-    return label === undefined ? quietly(given) : { message: TEXT + label };
+    return label === undefined ? quietly(given) : { message: textOf(label) };
   }
   if (typeof given !== 'object' || given === null) return given;
   const options = given as Record<string, unknown>;
@@ -132,7 +182,7 @@ export function messages(given: unknown): unknown {
 function option(key: string, value: Function): unknown {
   const label = standInLabel(value);
   if (label === undefined) return quietly(value);
-  return key === 'errorMap' ? () => ({ message: TEXT + label }) : TEXT + label;
+  return key === 'errorMap' ? () => ({ message: textOf(label) }) : textOf(label);
 }
 
 const quietly = (make: Function) => (...input: unknown[]) => aside(() => messages(make(...input)));

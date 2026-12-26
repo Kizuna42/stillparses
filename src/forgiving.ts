@@ -70,7 +70,7 @@ function protect(statement: Node, code: string, file: string): string | undefine
     const parts: Node[] = expression.type === 'SequenceExpression' ? expression.expressions : [expression];
     return parts.map((part) => {
       const defines = part.type === 'AssignmentExpression' && part.operator === '=' ? variables(part.left) : [];
-      return defines.length && HARMLESS.test(part.right.type) ? source(part) + ';' : attempt('(' + source(part) + ');', defines);
+      return defines.length && HARMLESS.test(part.right.type) ? source(part) + ';' : attempt('(' + source(part, part.type === 'LogicalExpression' ? 'looked at' : undefined) + ');', defines);
     }).join('\n');
   }
   // The modules that esbuild leaves as they are, because they use require().
@@ -84,28 +84,38 @@ function protect(statement: Node, code: string, file: string): string | undefine
   return attempt(source(statement));
 }
 
-/** What becomes of an expression: it is a condition or compared with something, or the code keeps it or passes it on. */
-type Part = 'looked at' | 'kept';
+/** What becomes of an expression: it is a condition or compared with something, it is asked for something, or the code keeps it or passes it on. */
+type Part = 'looked at' | 'asked' | 'asking' | 'kept';
 
 /**
  * JavaScript does not tell an object that it is a condition, or that it is compared with something, and one cannot see from
  * the outcome that a stand-in has decided. So the code says when it looks at a value, and once a stand-in has a part in
- * it, another one takes the place of the outcome: of a ? b : c, a && b, a || b and a ?? b, and of a === b or !a if that is kept.
+ * it, another one takes the place of the outcome: of a ? b : c, a && b, a || b and a ?? b, of a === b or !a if that is kept,
+ * and of what an if or a switch statement sets or returns. Apart from that, everything goes on as it would without this.
  */
 function careful(node: Node, code: string, part?: Part): string {
+  // Around a?.b in a?.b.c(), a call would be in the way of ending early.
+  if (part === 'asked') return FIXED.test(node.type) || endsEarly(node) ? careful(node, code) : ' __consult(' + careful(node, code, 'kept') + ')';
+  if (node.operator === 'typeof') {
+    const text = careful(node.argument, code);
+    // There may be no such variable. A text in here would be taken for one of the rule, see constants.ts.
+    return node.argument.type === 'Identifier' ? '(typeof ' + text + '==typeof __look?typeof __look(' + text + '):typeof ' + text + ')' : 'typeof __look(' + text + ')';
+  }
   const outcome = (condition: string, rest: string) => '(__isKnown(__uses(),(' + condition + '))?__outcome()' + rest + ':__outcome())';
   if (node.type === 'ConditionalExpression') {
     const [test, one, other] = [careful(node.test, code, node.test.type === 'LogicalExpression' ? 'looked at' : undefined), careful(node.consequent, code, part), careful(node.alternate, code, part)];
     return outcome(test, '?(' + one + '):(' + other + ')');
   }
   if (node.type === 'LogicalExpression' && part !== 'looked at') return outcome(careful(node.left, code), node.operator + '(' + careful(node.right, code, part) + ')');
-  if (node.type === 'IfStatement') {
-    const { places, returns } = decided(node, code);
+  if (node.type === 'IfStatement' || node.type === 'SwitchStatement') {
+    const { test = node.discriminant, consequent, alternate, cases } = node;
+    const { places, returns } = decided(cases ?? [consequent, alternate ?? []].flat(), code);
     if (returns || places.length) {
-      const [test, one, other] = [careful(node.test, code, node.test.type === 'LogicalExpression' ? 'looked at' : undefined), careful(node.consequent, code), node.alternate ? ' else ' + careful(node.alternate, code) : ''];
-      const guess = places.map((place) => place + '=__it;').join('') + (returns ? 'return __it' : '');
-      const branches = 'if(__it)' + one + other + ';';
-      return '{const __known=__isKnown(__uses(),(' + test + ')),__it=__outcome();' + (returns ? 'if(!__known){' + guess + '}' + branches : branches + 'if(!__known){' + guess + '}') + '}';
+      const guess = places.map((place) => 'try{' + place + '=__unsure(__it' + (returns ? '' : ',' + place) + ')}catch{}').join('') + (returns ? 'return __unsure(__it)' : '');
+      const seen = returns ? '__it' : '__known?__it:__look(__it)';
+      const rest = cases ? 'switch(' + seen + '){' + cases.map((one: Node) => careful(one, code)).join('\n') + '}' : 'if(' + seen + ')' + careful(consequent, code) + (alternate ? ' else ' + careful(alternate, code) : '') + ';';
+      const parts = ['if(!__known){' + guess + '}', rest];
+      return '{const __known=__isKnown(__uses(),(' + careful(test, code, test.type === 'LogicalExpression' ? 'looked at' : undefined) + ')),__it=__outcome();' + (returns ? parts : parts.reverse()).join('') + '}';
     }
   }
 
@@ -119,14 +129,27 @@ function careful(node: Node, code: string, part?: Part): string {
   text += code.slice(done, node.end);
   // Without the space, it can end up next to a word such as "in".
   if (part === 'looked at' && !SIMPLE.test(node.type) && node.name !== 'undefined') return ' __look(' + text + ')';
-  return part === 'kept' && isOperation(node) ? '(__isKnown(__uses(),(' + text + ')),__outcome())' : text;
+  return part === 'kept' && isOperation(node, code) ? '(__isKnown(__uses(),(' + text + ')),__outcome())' : text;
 }
 
 /** What is no stand-in, or what has been looked at further in. */
 const SIMPLE = /^(?:Literal|TemplateLiteral|PrivateIdentifier|(?:Array|Object|New|Class|Function|ArrowFunction|Unary|Binary|Update|Logical|Sequence)Expression)$/;
 
+/** What has no stand-in in it that one could ask for. */
+const FIXED = /^(?:Literal|TemplateLiteral|Super|SpreadElement|(?:Function|ArrowFunction|Binary|Unary|Update)Expression)$/;
+
 /** Operators that do not tell a stand-in that it is an operand. */
 const SILENT = /^(?:[!=]==?|in|instanceof)$/;
+
+/** Methods that do not tell a stand-in that it is in the list, in the pattern, or in whatever else they look into. */
+const ASKING = /^(?:has|get|includes|indexOf|lastIndexOf|startsWith|endsWith|test|exec|match|matchAll|search|replace|replaceAll|split)$/;
+
+/** Functions that make a number, a text or an answer out of anything. */
+const MAKING = /^(?:Number|String|Boolean|BigInt|parseInt|parseFloat|(?:Math|Number)\.\w+)$/;
+
+const isAsking = ({ type, callee }: Node): boolean => type === 'CallExpression' && callee.type === 'MemberExpression' && !callee.computed && ASKING.test(callee.property.name);
+
+const endsEarly = ({ type, optional, object, callee }: Node): boolean => (type === 'MemberExpression' || type === 'CallExpression') && (optional || endsEarly(object ?? callee));
 
 function partOf(child: Node, parent: Node, part: Part | undefined): Part | undefined {
   switch (parent.type) {
@@ -145,8 +168,15 @@ function partOf(child: Node, parent: Node, part: Part | undefined): Part | undef
       return SILENT.test(parent.operator) ? 'looked at' : undefined;
     case 'LogicalExpression':
       return part;
+    // As in ready && start(), which is a condition.
+    case 'ExpressionStatement':
+      return child.type === 'LogicalExpression' ? 'looked at' : undefined;
+    case 'MemberExpression':
+      return child === parent.object && part === 'asking' ? 'asked' : undefined;
     case 'SequenceExpression':
       return child === parent.expressions.at(-1) ? part : undefined;
+    case 'ArrowFunctionExpression':
+      return child === parent.body ? 'kept' : undefined;
     case 'VariableDeclarator':
       return child === parent.init ? 'kept' : undefined;
     case 'AssignmentExpression':
@@ -155,8 +185,10 @@ function partOf(child: Node, parent: Node, part: Part | undefined): Part | undef
       return child === parent.value ? 'kept' : undefined;
     case 'CallExpression':
     case 'NewExpression':
+      if (isAsking(parent)) return child === parent.callee ? 'asking' : child === parent.arguments[0] ? 'asked' : 'kept';
       return child === parent.callee ? undefined : 'kept';
     case 'ArrayExpression':
+    case 'ReturnStatement':
       return 'kept';
     default:
       return undefined;
@@ -164,16 +196,18 @@ function partOf(child: Node, parent: Node, part: Part | undefined): Part | undef
 }
 
 /** Whether this makes a number, a text or an answer out of what may be a stand-in. */
-function isOperation(node: Node): boolean {
+function isOperation(node: Node, code: string): boolean {
   switch (node.type) {
     case 'BinaryExpression':
       return !isConstant(node);
     case 'UnaryExpression':
-      return !/^(?:typeof|void|delete)$/.test(node.operator) && !isConstant(node);
+      return !/^(?:void|delete)$/.test(node.operator) && !isConstant(node);
+    case 'CallExpression':
+      return isAsking(node) || MAKING.test(code.slice(node.callee.start, node.callee.end));
     case 'MemberExpression':
       return !node.computed && /^(?:length|size)$/.test(node.property.name);
     case 'ChainExpression':
-      return isOperation(node.expression);
+      return isOperation(node.expression, code);
     default:
       return false;
   }
@@ -183,8 +217,8 @@ function isConstant(node: Node): boolean {
   return node.type === 'Literal' || (node.type === 'UnaryExpression' && isConstant(node.argument)) || (node.type === 'BinaryExpression' && isConstant(node.left) && isConstant(node.right));
 }
 
-/** What depends on the condition of an if statement: the variables and fields that it sets, and what the function returns. */
-function decided({ consequent, alternate }: Node, code: string): { places: string[]; returns: boolean } {
+/** What depends on a condition: the variables and fields that the statements after it set, and what the function returns. */
+function decided(statements: Node[], code: string): { places: string[]; returns: boolean } {
   const [places, own] = [[] as Node[], new Set<string>()];
   let returns = false;
   const visit = (node: Node) => {
@@ -200,7 +234,7 @@ function decided({ consequent, alternate }: Node, code: string): { places: strin
     }
     children(node).forEach(visit);
   };
-  for (const node of [consequent, alternate]) if (node) visit(node);
+  statements.forEach(visit);
   // The others mean something else outside of the statement, or have to be computed first.
   const isPlace = ({ type, name, object, property, computed }: Node): boolean => {
     if (type === 'MemberExpression') return isPlace(object) && (!computed || isPlace(property));

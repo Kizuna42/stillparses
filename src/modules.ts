@@ -1,5 +1,5 @@
 import { runInThisContext } from 'node:vm';
-import { breathe, isKnown, look, outcomeOf, uses } from './stand-in.ts';
+import { breathe, consult, isKnown, look, outcomeOf, unsure, uses } from './stand-in.ts';
 
 /**
  * Runs the modules of a program that forgiving.ts has been through, and gets out of those that never end, for example
@@ -75,13 +75,15 @@ declare global {
   var __common: typeof lazilyCommon;
   var __step: typeof step;
   var __look: typeof look;
+  var __consult: typeof consult;
   var __uses: typeof uses;
   var __isKnown: typeof isKnown;
   var __outcome: typeof outcomeOf;
+  var __unsure: typeof unsure;
   var __start: () => unknown;
 }
 
-Object.assign(globalThis, { __module: lazily, __common: lazilyCommon, __step: step, __look: look, __uses: uses, __isKnown: isKnown, __outcome: outcomeOf });
+Object.assign(globalThis, { __module: lazily, __common: lazilyCommon, __step: step, __look: look, __consult: consult, __uses: uses, __isKnown: isKnown, __outcome: outcomeOf, __unsure: unsure });
 
 /** Loads a module. If a statement in it never ends, that counts as one that failed. */
 export async function start(module: () => unknown): Promise<unknown> {
