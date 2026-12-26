@@ -385,20 +385,20 @@ export class Payloads {
       const own = complaints(model, value);
       return own.length || !other ? own : complaints(other, value);
     };
+    // If a part is at fault on its own, there was no better value for it.
+    const isLost = (value: unknown, [first]: Issue[]) => !!first && [model, other].some((one) => one && this.#isAtFault(one, value, first.path));
     const tried = new Set([show(start)]);
     let value = start;
     let issues = against(value);
     let left = 500;
-    search: while (issues.length) {
+    search: while (issues.length && !isLost(value, issues)) {
       const [first] = issues;
-      // If a part is at fault on its own, there was no better value for it.
-      if ([model, other].some((one) => one && this.#isAtFault(one, value, first!.path))) break;
       for (const candidate of this.#near(model, other, value, first!.path, place)) {
         if (left-- <= 0 || clock() > this.#ready) break search;
         if (!isNew(tried, show(candidate))) continue;
         const after = against(candidate);
         // A value of the wrong type is no progress: the rules come after the types, and would only keep quiet.
-        if (after.some((one) => one.message === first!.message) || basic(after) > basic(issues)) continue;
+        if (after.some((one) => one.message === first!.message) || basic(after) > basic(issues) || isLost(candidate, after)) continue;
         [value, issues] = [candidate, after];
         continue search;
       }
