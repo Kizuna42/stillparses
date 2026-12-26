@@ -458,7 +458,7 @@ const Forms = flags.on ? class { constructor(most) { this.User = make(most); } }
 export const own = new Forms(${most}).User;
 const base = flags.on ? ${most} : 100;
 export const sum = text(base + 1);
-export const file = z.literal(path.join(flags.on ? 'a' : 'b', '${most}'));
+export const file = z.literal(path.posix.join(flags.on ? 'a' : 'b', '${most}'));
 export const tag = z.literal('v' + base);
 export const pattern = z.string().regex(new RegExp(\`^v\${base}$\`));
 `;
