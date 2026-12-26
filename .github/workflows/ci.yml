@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   test:
-    name: Node ${{ matrix.node }} on ${{ matrix.os }}${{ matrix.again && format(', try {0}', matrix.again) }}
+    name: Node ${{ matrix.node }} on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -22,18 +22,6 @@ jobs:
           - { os: ubuntu-latest, node: 24 }
           - { os: macos-latest, node: 24 }
           - { os: windows-latest, node: 24 }
-          - { os: windows-latest, node: 24, again: 1 }
-          - { os: windows-latest, node: 24, again: 2 }
-          - { os: windows-latest, node: 24, again: 3 }
-          - { os: windows-latest, node: 24, again: 4 }
-          - { os: windows-latest, node: 24, again: 5 }
-          - { os: windows-latest, node: 24, again: 6 }
-          - { os: windows-latest, node: 24, again: 7 }
-          - { os: windows-latest, node: 24, again: 8 }
-          - { os: windows-latest, node: 24, again: 9 }
-          - { os: windows-latest, node: 24, again: 10 }
-          - { os: windows-latest, node: 24, again: 11 }
-          - { os: windows-latest, node: 24, again: 12 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     permissions:
