@@ -31,7 +31,10 @@ const run = new Script('__ask()');
 /** The shortest text for which a schema was too slow. */
 const slow = new WeakMap<Schema, number>();
 
-/** The payloads with a long text for which a schema had an answer, as hashes. Thousands of long texts would fill the memory. */
+/**
+ * The payloads with a long text for which a schema had an answer. They are only described, since thousands of long texts
+ * take their time and fill the memory. If two of them look the same, the schema is asked once more than it had to be.
+ */
 const answered = new WeakMap<Schema, Set<string>>();
 
 let count = 0;
@@ -57,7 +60,7 @@ export function ask(schema: Schema, make: () => unknown): ParseResult {
   const length = longest(value);
   if (length <= LONG) return schema.safeParse(value);
   const known = answered.get(schema) ?? answered.set(schema, new Set()).get(schema)!;
-  const id = hash('sha1', show(value));
+  const id = hash('sha1', show(value, true));
   const least = slow.get(schema) ?? Infinity;
   if (length >= least - 1 && !known.has(id)) throw tooSlow();
   const limit = LEAST + Math.ceil(length / SPEED);

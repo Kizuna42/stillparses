@@ -84,6 +84,8 @@ export interface Failure {
   reason: string;
   /** Only the old version has this trouble. */
   older?: boolean;
+  /** What such a file is called now, if it has been renamed. */
+  now?: string;
 }
 
 export interface Result {
@@ -144,6 +146,7 @@ async function work(job: Job): Promise<void> {
 
   // What is a schema in one version may be out of reach in the other one. Then it is neither gone nor new.
   const before = (file: string) => job.renamed[file] ?? file;
+  const names = new Map(Object.entries(job.renamed).map(([now, before]) => [before, now]));
   const [away, unknown] = [new Set(gone.map(({ file, name }) => file + '#' + name)), new Map(older.foreign.map(({ schema: { file, name }, from }) => [file + '#' + name, from]))];
   const foreign = newer.foreign.map((one) => ({ ...one, onesided: away.has(before(one.schema.file) + '#' + one.schema.name) }));
   const found = new Set(foreign.map(({ schema: { file, name } }) => before(file) + '#' + name));
@@ -156,7 +159,7 @@ async function work(job: Job): Promise<void> {
   await tell({
     type: 'loaded',
     schemas: some.map(([, one]) => nameOf(one)),
-    failed: [...[...failed].map(([file, reason]) => ({ file, reason })), ...[...failedBefore].filter(([file]) => !failed.has(file)).map(([file, reason]) => ({ file, reason, older: true }))],
+    failed: [...[...failed].map(([file, reason]) => ({ file, reason })), ...[...failedBefore].filter(([file]) => !failed.has(file)).map(([file, reason]) => ({ file, reason, older: true, now: names.get(file) }))],
     lost: [...lost].map(([file, reason]) => ({ file, reason })),
     gone: gone.filter(({ file, name }) => isAsked(job.only, file, name) && !failures.has(file) && !found.has(file + '#' + name)).map(nameOf),
     added: fresh.filter(({ file, name }) => asked(file, name)).map(nameOf),
