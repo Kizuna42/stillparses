@@ -922,6 +922,27 @@ test('being stopped halfway', { skip: process.platform === 'win32' && 'there are
   await until(() => waitingFor === 0);
 });
 
+test('a rule that is too slow for some texts', () => {
+  // The expression starts over at every character, unless there is something between them. So it takes seconds for 50,000 letters.
+  const versions = (older: string, newer: string): Files => ({
+    'old.ts': "import { z } from 'zod';\nexport const Post = z.string()" + older + ';\n',
+    'new.ts': "import { z } from 'zod';\nexport const Post = z.string()" + newer + ';\n',
+  });
+  const isCalm = '.refine((s) => !/\\w+@\\w+/.test(s))';
+  const recorded = 'hello world '.repeat(5_000);
+  const words = put({ ...versions(isCalm, isCalm + ".refine((s) => s.split(' ').length <= 5000)"), 'payloads.jsonl': JSON.stringify(recorded) + '\n' });
+  const { findings } = json(words, 'old.ts', 'new.ts', '--payloads', 'payloads.jsonl');
+  assert.deepEqual(findings.map(({ kind, schema }) => kind + ' ' + schema), ['rejected Post']);
+  const payload = findings[0]!.payload as string;
+  assert.ok(payload.length <= recorded.length && payload.split(' ').length > 5_000);
+  assert.equal(run(words, 'old.ts', 'new.ts', '--payloads', 'payloads.jsonl').code, 1);
+
+  // Only a text that is too long for the new version shows the difference. A very fast machine may get an answer for it.
+  const limit = (most: number) => '.refine((s) => s.length <= ' + most + ' && !/\\w+@\\w+/.test(s))';
+  const { out } = run(put(versions(limit(100_000), limit(50_000))), 'old.ts', 'new.ts');
+  assert.match(out, /"a"\.repeat\(50001\)|with one that takes too long: Post/);
+});
+
 test('questions that make no sense', () => {
   const root = repository({ 'a.ts': '' }, {});
   for (const [args, message] of [

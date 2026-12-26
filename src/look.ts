@@ -248,6 +248,8 @@ function choose(path: PropertyKey[], choices: unknown[]): Issue {
 export async function isRandom(version: Model, payload: unknown, note: Note): Promise<boolean> {
   if (note.kind !== 'changed') return false;
   const [one, two] = [await run(version.schema, payload, 1), await run(version.schema, payload, 2)];
+  // Without an answer in time there is nothing to say that it does.
+  if ([one, two].some((each) => !each.ok && each.late)) return false;
   if (!one.ok || !two.ok) return one.ok !== two.ok;
   // If the value is gone now, it makes no difference that it was another one each time.
   const isGone = note.reason.startsWith('was ') || note.reason === 'is now dropped';
