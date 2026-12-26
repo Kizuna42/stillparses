@@ -463,6 +463,19 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     for (const options of [{}, { path: ['confirm'] }]) await expect(signUp(8, options), signUp(12, options), ['rejected', 'password', '{"email":"a@example.com","password":"aaaaaaaa","confirm":"aaaaaaaa"}']);
   });
 
+  test(version + ': two rules for the whole, and rules for its fields', async () => {
+    const date = () => z.string().refine((text: string) => !Number.isNaN(Date.parse(text)), 'not a date');
+    const one = (...names: string[]) => (value: any) => names.filter((name) => value[name] !== undefined).length === 1;
+    const filter = (most: number) => z.object({ id: z.string().optional(), name: z.string().optional(), since: date().optional(), until: date().optional(), note: z.string().max(most) })
+      .refine(one('since', 'until'), 'since or until').refine(one('id', 'name'), 'id or name');
+    const range = (most: number) => z.object({ from: date(), to: date(), id: z.string().optional(), name: z.string().optional(), note: z.string().max(most) })
+      .refine((value: any) => value.from < value.to, 'from is not before to').refine(one('id', 'name'), 'id or name');
+    for (const make of [filter, range]) {
+      const { findings, hollow } = await run(make(9), make(5));
+      assert.deepEqual([findings.map(({ kind, path }) => kind + ' ' + path), hollow], [['rejected note'], false]);
+    }
+  });
+
   test(version + ': options without a tag', async () => {
     const [name, id] = [(most: number) => z.object({ name: z.string().max(most), b: z.string() }), (rule: any) => z.object({ id: rule, b: z.string() })];
     const first = z.object({ name: z.string().max(10), a: z.string() });
