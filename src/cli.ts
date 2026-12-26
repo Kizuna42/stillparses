@@ -219,14 +219,10 @@ async function main(): Promise<number> {
 }
 
 /** Whether there is neither good news nor bad news about something that changed, or about anything at all. */
-function isUnknown(report: Report, { newer, renamed, constants, changed = new Set(Object.keys(constants)), twoFiles }: Plan): boolean {
-  const failed = report.failed.filter(({ file }) => isAsked(options.only, file));
-  const names = new Map(Object.entries(renamed).map(([now, before]) => [before, now]));
-  const hasChanged = ({ file, older }: Failure) => {
-    const now = older ? names.get(file) ?? file : file;
-    // Whatever was in a file that is gone, nothing takes its place.
-    return changed.has(now) && (!older || newer.files.includes(now));
-  };
+function isUnknown(report: Report, { newer, constants, changed = new Set(Object.keys(constants)), twoFiles }: Plan): boolean {
+  const failed = report.failed.filter(({ file, now = file }) => [file, now].some((one) => isAsked(options.only, one)));
+  // Whatever was in a file that is gone, nothing takes its place.
+  const hasChanged = ({ file, now = file, older }: Failure) => changed.has(now) && (!older || newer.files.includes(now));
   if (report.stuck.length || report.foreign.some(({ onesided }) => onesided) || failed.some(hasChanged)) return true;
   if (report.checked.some(isCompared)) return false;
   // There was something to compare, or something that may be the same schema under another name.

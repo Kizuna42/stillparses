@@ -429,6 +429,11 @@ test('the exit code when something that changed does not load', () => {
   const codeOf = (older: Files, newer: Files) => run(repository({ 'b.ts': schema, ...older }, { 'b.ts': changed, ...newer }), '--base', 'main').code;
   assert.equal(codeOf({ 'a.ts': broken }, { 'a.ts': schema }), 2);
   assert.equal(codeOf({ 'a.ts': broken }, { 'a.ts': null, 'c.ts': schema }), 2);
+  const moved = repository({ 'old/a.ts': broken, 'old/b.ts': schema }, { 'old/a.ts': null, 'old/b.ts': null, 'new/a.ts': schema, 'new/b.ts': changed });
+  for (const name of ['old/', 'new/']) {
+    const { code, out } = run(moved, '--base', 'main', '--only', name);
+    assert.deepEqual([code, /\n {2}old\/a\.ts did not load in the old version: /.test(out)], [2, true], name + ' ' + out);
+  }
   assert.equal(codeOf({ 'a.ts': broken }, { 'a.ts': null }), 0);
   assert.equal(codeOf({}, { 'a.ts': schema }), 0);
   assert.equal(run(installZod(put({ 'v1/a.ts': broken, 'v1/b.ts': schema, 'v2/a.ts': schema, 'v2/b.ts': schema })), 'v1', 'v2').code, 2);

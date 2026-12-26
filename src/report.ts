@@ -218,7 +218,7 @@ export function unchecked(report: Report, recorded = 0): string[] {
   const gaps: string[] = [];
   const { checked, ranges, zod } = report;
   // Whoever asks for some schemas, and gets them, does not want to know what failed elsewhere.
-  const matters = ({ file }: { file: string }) => !checked.length || isAsked(report.only, file);
+  const matters = ({ file, now = file }: { file: string; now?: string }) => !checked.length || [file, now].some((one) => isAsked(report.only, one));
   const names = (some: Checked[]) => list(some.map(({ schema }) => schema.name), 5);
 
   if (ranges) {

@@ -40,7 +40,7 @@ On this page, `stillparses` is short for `npx --allow-git=root github:Kizuna42/s
 
 There is nothing to configure. In a subdirectory, only the schemas in there are compared. `--help` has all options.
 
-The exit code is 0 if nothing was found, and 1 if old data is no longer read the same way. It is 2 if something that changed could not be checked, for example a file that does not load in one of the versions, and if there was something to compare but nothing was compared. Other things that could not be checked are listed at the end, but they do not change the exit code.
+The exit code is 0 if nothing was found, and 1 if old data is no longer read the same way. It is 2 if something that changed could not be checked, for example a file that does not load in one of the versions, and if there was something to compare but nothing was compared. Other things that could not be checked are listed at the end, such as a file of a published package that does not load, but they do not change the exit code.
 
 ### In pull requests
 
