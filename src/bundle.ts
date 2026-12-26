@@ -1,5 +1,5 @@
 import { build, transform, type BuildOptions, type Message, type OnResolveArgs, type OnResolveResult, type Plugin, type PluginBuild } from 'esbuild';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -32,6 +32,8 @@ export interface Bundle {
   loose: Map<string, Set<string>>;
   /** Files of packages that are of no use here, and why. Some do not compile, others fail when they are loaded. */
   unfit: Map<string, string>;
+  /** What the project would have imported from these, by the name that it asks for, and why it is of no use. */
+  refused: Map<string, string>;
   /** Files with the older kind of decorators, although no tsconfig.json that can be read says so. */
   decorated: Set<string>;
   /** Files with an import() of a path that is only known when it runs, and that stands for files which nobody can read. */
@@ -81,7 +83,7 @@ const OPTIONS = {
  * The entries hand over their schemas when they are loaded, or all files do if "everywhere" is set.
  */
 export async function bundle(tree: Tree, entries: string[], outdir: string, real: ReadonlySet<string>, unfit: Map<string, string>, everywhere = false): Promise<Bundle> {
-  const result: Bundle = { entries: new Set(entries), main: join(outdir, 'main.mjs'), libraries: {}, imports: new Map(), broken: new Map(), loose: new Map(), unfit, decorated: new Set(), vague: new Set(), zod: new Map(), available: new Set() };
+  const result: Bundle = { entries: new Set(entries), main: join(outdir, 'main.mjs'), libraries: {}, imports: new Map(), broken: new Map(), loose: new Map(), unfit, refused: new Map(), decorated: new Set(), vague: new Set(), zod: new Map(), available: new Set() };
   // One mistake would fail the whole build, so the build is repeated without the file or the import that has it.
   for (;;) {
     const before = { ...result, broken: new Map(result.broken), loose: new Map(result.loose), decorated: new Set(result.decorated), vague: new Set(result.vague) };
@@ -103,8 +105,8 @@ function isNews(tree: Tree, { broken, loose, unfit, decorated, vague }: Bundle, 
   const path = location && resolve(tree.root, location.file);
   const file = path ? own(tree, path) : undefined;
   if (file === undefined) {
-    if (!path || !packageAt(path) || unfit.has(path)) return false;
-    unfit.set(path, path.split(MODULES).at(-1)!.replaceAll('\\', '/') + ': ' + text.replace(/(?<=["'\s])[^"':]*node_modules[\\/]/g, ''));
+    if (!path || unfit.has(path)) return false;
+    unfit.set(path, foreignName(tree, path) + ': ' + text.replace(/(?<=["'\s])[^"':]*node_modules[\\/]/g, ''));
     return true;
   }
   if (broken.has(file)) return false;
@@ -199,7 +201,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
 
       // Nobody is asked about the files that a path with a gap stands for, which can be anything.
       if (damaged.size) {
-        esbuild.onLoad({ filter: /.*/, namespace: 'file' }, ({ path }) => (result.unfit.has(path) ? { contents: 'module.exports = globalThis.__absent(' + JSON.stringify(packageName(path)) + ');', loader: 'js' } : undefined));
+        esbuild.onLoad({ filter: /.*/, namespace: 'file' }, ({ path }) => (result.unfit.has(path) ? { contents: 'module.exports = globalThis.__absent(' + JSON.stringify(packageName(path) ?? foreignName(tree, path)) + ');', loader: 'js' } : undefined));
       }
 
       esbuild.onLoad({ filter: SOURCE }, async ({ path }) => {
@@ -276,7 +278,9 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     const installed = await esbuild.resolve(path, { ...imported, resolveDir: mirrored(resolveDir, !path.startsWith('.')) });
     if (installed.errors.length || installed.external) return standIn(name);
     // Generated code is often not under version control, and only there in the working tree. Both versions use that.
-    if (own({ ...tree, root: tree.installed }, installed.path)) return source(installed.path) ? installed : standIn(path);
+    const generated = own({ ...tree, root: tree.installed }, installed.path);
+    if (result.unfit.has(installed.path)) result.refused.set(generated ?? name, result.unfit.get(installed.path)!);
+    if (generated) return !source(installed.path) ? standIn(path) : isUsable(installed.path) ? installed : standIn(generated);
     return isUsable(installed.path) && (real.has(name) || BUILDERS.test(path)) ? installed : unused();
   }
 
@@ -354,8 +358,14 @@ function packageAt(path: string): string | undefined {
 }
 
 /** The name of that package. */
-export function packageName(path: string): string {
-  return packageAt(path)!.split(MODULES).at(-1)!.replace('\\', '/');
+export function packageName(path: string): string | undefined {
+  return packageAt(path)?.split(MODULES).at(-1)!.replace('\\', '/');
+}
+
+/** What to call a file that is none of the project's own. It is in a package, or somewhere else on this machine if there is a link to it. */
+function foreignName({ installed }: Tree, path: string): string {
+  // On Windows, a link may use the short name of a directory, as in RUNNER~1.
+  return (MODULES.test(path) ? path.split(MODULES).at(-1)! : relative(installed, realpathSync.native(path))).replaceAll('\\', '/');
 }
 
 const MODULES = /[\\/]node_modules[\\/]/;
