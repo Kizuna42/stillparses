@@ -24,9 +24,18 @@ export function breathe(): void {
   awaited = 0;
 }
 
-function touch(label: string): void {
+/** Notes that a stand-in is used, or something else that gives other answers here than it does elsewhere. */
+export function touch(label: string): void {
   touched.add(label);
   if (++count - since > PATIENCE.used) throw new Error('it does not come to an end');
+}
+
+const OUT_OF_REACH: Record<string, string> = { ChildProcess: 'node:child_process', WorkerThreads: 'node:worker_threads', Net: 'node:net', 'the network': 'node:net' };
+
+/** The same for an error that only says that something is out of reach here. */
+export function blame(error: unknown): void {
+  const { code, permission = '' } = (error ?? {}) as { code?: string; permission?: string };
+  if (code === 'ERR_ACCESS_DENIED') touch(OUT_OF_REACH[permission] ?? 'node:fs');
 }
 
 /** What a stand-in turns into where a text is needed. */

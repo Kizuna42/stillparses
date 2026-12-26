@@ -1,4 +1,4 @@
-import { standInLabel, uses } from './stand-in.ts';
+import { blame, standIn, standInLabel, touched, uses } from './stand-in.ts';
 
 /**
  * A rule that needs something that was not loaded can only guess. So its verdict does not count, and the rest of the
@@ -79,6 +79,7 @@ function watch(owner: Definition, name: string, isKnown: boolean, isCode: boolea
       const before = uses();
       const [run, settle] = trial(rule, ...input);
       const finish = (error?: unknown) => {
+        blame(error);
         const counts = uses() === before;
         if (!counts) doubt.last = look;
         else if (error) throw error;
@@ -105,14 +106,21 @@ export function watchTransform(owner: Definition): Doubt {
   doubts.set(owner, doubt);
   replace(owner, 'transform', (...input) => {
     const before = uses();
-    const finish = () => {
+    const finish = (result: unknown) => {
       if (uses() !== before) doubt.last = look;
+      return result;
+    };
+    const fail = (error: unknown) => {
+      blame(error);
+      if (uses() === before) throw error;
+      // Whether it would have failed is not known either. The rest of the payload can do without.
+      return finish(standIn([...touched].at(-1)!));
     };
     try {
       const result: unknown = make(...input);
-      return result instanceof Promise ? result.finally(finish) : result;
-    } finally {
-      finish();
+      return result instanceof Promise ? result.then(finish, fail) : finish(result);
+    } catch (error) {
+      return fail(error);
     }
   });
   return doubt;

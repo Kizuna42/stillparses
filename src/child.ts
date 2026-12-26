@@ -20,7 +20,7 @@ import { isSchema, zodOf, type Issue, type Schema } from './model.ts';
 import { originOf, start } from './modules.ts';
 import { isAsked, keyOf, pair, type Name, type Named } from './pair.ts';
 import { remade, show, showPath } from './show.ts';
-import { aside, explained, messages, standIn, standInLabel } from './stand-in.ts';
+import { aside, explained, messages, standIn, standInLabel, touch } from './stand-in.ts';
 import { isPlain } from './walk.ts';
 
 export interface Compiled {
@@ -123,12 +123,16 @@ process.once('message', async (job: Job) => {
   }
 });
 
+/** Whether all modules are loaded, so that only the rules are left to ask for something. */
+let loaded = false;
+
 async function work(job: Job): Promise<void> {
   isolate();
   const [failedBefore, failed, lost] = [new Map<string, string>(), new Map<string, string>(), new Map<string, string>()];
   const older = await load(job.older, job.avoid, failedBefore, lost);
   const newer = await load(job.newer, job.avoid, failed, lost);
   globalThis.__absent = standIn;
+  loaded = true;
   const unfit = [...[...older.unfit].map(([file, reason]) => ({ file, reason, older: true })), ...[...newer.unfit].map(([file, reason]) => ({ file, reason }))].filter(({ file }) => !job.hopeless.includes(file));
   const { pairs, gone, added } = pair(older.schemas, newer.schemas, job.renamed);
 
@@ -201,16 +205,30 @@ function isolate(): void {
   }
   // Workers talk to the process that started them. This one started for another reason.
   process.send = undefined;
-  // For Node.js, a permission for the network exists only since version 25.
-  const refuse = () => {
-    throw Object.assign(new Error('The network is out of reach'), { code: 'ERR_ACCESS_DENIED', permission: 'the network' });
+  const refuse = (permission: string) => {
+    throw Object.assign(new Error('There is no access to ' + permission), { code: 'ERR_ACCESS_DENIED', permission });
   };
+  // For Node.js, a permission for the network exists only since version 25.
+  const unplugged = () => refuse('the network');
   for (const one of [net.Socket.prototype, net.Server.prototype, dgram.Socket.prototype, dns, dns.promises, dns.Resolver.prototype, dns.promises.Resolver.prototype]) {
-    for (const name of Object.getOwnPropertyNames(one)) if (/^(?:connect|listen|bind|send|sendto|lookup|lookupService|reverse|resolve\w*)$/.test(name)) Object.defineProperty(one, name, { value: refuse });
+    for (const name of Object.getOwnPropertyNames(one)) if (/^(?:connect|listen|bind|send|sendto|lookup|lookupService|reverse|resolve\w*)$/.test(name)) Object.defineProperty(one, name, { value: unplugged });
+  }
+  // A rule that looks at a file finds something else here than elsewhere, even if it is prepared to find nothing. What it
+  // writes to the console makes no difference to it.
+  const { existsSync } = fs;
+  const apply = (fn: Function, self: unknown, input: unknown[]) => {
+    const [file] = input;
+    if (file !== 1 && file !== 2) touch('node:fs');
+    // This is a file that is open, such as the line to the parent. To read that would take for ever.
+    if (loaded && (file as number) > 2) refuse('open files');
+    return Reflect.apply(fn, self, input);
+  };
+  for (const files of [fs, fs.promises] as unknown as Record<string, unknown>[]) {
+    for (const [name, value] of Object.entries(files)) if (typeof value === 'function' && /^[a-z]/.test(name)) files[name] = new Proxy(value, { apply });
   }
   // This is the way to find out whether there is a file. It is not expected to fail, not even without the permission to know.
-  const { existsSync } = fs;
   fs.existsSync = (path) => {
+    touch('node:fs');
     try {
       return existsSync(path);
     } catch {

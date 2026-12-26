@@ -227,6 +227,9 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const code = (most: number, more: number) => z.string().max(most).transform((text: string) => (text.length > 1 && isCode(text) ? 'code' : text.length + more));
     await expect(code(9, 0), code(5, 0), ['rejected', '', '"aaaaaa"']);
     await expect(code(9, 0), code(9, 1), ['changed', '', '"a"', /^1 is now 2$/]);
+    // One that fails for this reason does not keep the rest from being compared.
+    const parsed = (most: number) => z.object({ a: z.string().transform((text: string) => JSON.parse(isCode(text))), n: z.number().max(most) });
+    await expect(parsed(9), parsed(5), ['rejected', 'n', '{"a":"a","n":6}']);
   });
 
   test(version + ': nor what a schema falls back to because of such a rule', async () => {

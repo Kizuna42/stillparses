@@ -3,7 +3,7 @@ import { begin, isRaised } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
-import { explained, standInLabel } from './stand-in.ts';
+import { blame, explained, standInLabel } from './stand-in.ts';
 import { isByChance, restart } from './steady.ts';
 import { accepts, along, at, CHOICE, choicesOf, isPlain, isWaiting, own, ranked, set, STRANGER, unwrap } from './walk.ts';
 
@@ -189,6 +189,7 @@ async function run(schema: Schema, payload: unknown, seed: number): Promise<Outc
 export const THREW = 'threw ';
 
 function threw(error: unknown): Outcome {
+  blame(error);
   return { ok: false, issues: [{ code: 'threw', path: [], message: THREW + String(error).split('\n')[0] }] };
 }
 
