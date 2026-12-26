@@ -191,42 +191,42 @@ This is the current version on all twenty:
 
 | Set | Modules | Did not load | Schemas | Compared | With all rules | Payloads | Seconds |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| First ten | 9,527 | 0 | 22,027 | 20,847 (94.6%) | 19,330 (87.7%) | 3,665,992 | 740 |
-| Second ten | 2,338 | 4 | 4,965 | 4,075 (82%) | 3,922 (78.9%) | 1,274,419 | 305 |
+| First ten | 9,527 | 0 | 22,027 | 20,847 (94.6%) | 19,331 (87.7%) | 3,211,634 | 866 |
+| Second ten | 2,338 | 4 | 4,965 | 4,075 (82%) | 3,922 (78.9%) | 1,048,100 | 439 |
 
 <details>
 <summary>The twenty repositories</summary>
 
 | Repository | Modules | Did not load | Schemas | Compared | With all rules | Payloads | Seconds |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| calcom/cal.diy | 545 | 0 | 807 | 778 (96.4%) | 721 (89.3%) | 19,176 | 19 |
-| documenso/documenso | 590 | 0 | 1,047 | 965 (92.1%) | 707 (67.5%) | 74,739 | 24 |
-| Infisical/infisical | 2,056 | 0 | 6,176 | 5,789 (93.7%) | 4,655 (75.3%) | 1,083,848 | 169 |
-| novuhq/novu | 741 | 0 | 1,255 | 1,193 (95%) | 1,191 (94.9%) | 859,600 | 103 |
-| lobehub/lobehub | 731 | 0 | 1,649 | 1,572 (95.3%) | 1,565 (94.9%) | 262,465 | 84 |
-| baptisteArno/typebot.io | 329 | 0 | 870 | 825 (94.8%) | 783 (90%) | 168,885 | 55 |
-| n8n-io/n8n | 1,337 | 0 | 2,557 | 2,370 (92.6%) | 2,360 (92.2%) | 513,624 | 125 |
-| cline/cline | 71 | 0 | 276 | 270 (97.8%) | 270 (97.8%) | 45,986 | 15 |
-| vercel/ai | 515 | 0 | 853 | 781 (91.5%) | 781 (91.5%) | 62,735 | 19 |
-| mastra-ai/mastra | 2,612 | 0 | 6,537 | 6,304 (96.4%) | 6,297 (96.3%) | 574,934 | 125 |
-| vercel/next.js | 60 | 4 | 517 | 0 (0%) | 0 (0%) | 0 | 48 |
-| withastro/astro | 48 | 0 | 65 | 44 (67.6%) | 41 (63%) | 13,047 | 4 |
-| google-gemini/gemini-cli | 47 | 0 | 127 | 100 (78.7%) | 100 (78.7%) | 32,716 | 8 |
-| LibreChat-AI/LibreChat | 273 | 0 | 425 | 341 (80.2%) | 331 (77.8%) | 418,313 | 64 |
-| promptfoo/promptfoo | 133 | 0 | 539 | 531 (98.5%) | 531 (98.5%) | 150,782 | 24 |
-| better-auth/better-auth | 145 | 0 | 593 | 557 (93.9%) | 547 (92.2%) | 46,372 | 9 |
-| continuedev/continue | 55 | 0 | 163 | 155 (95%) | 155 (95%) | 1,334 | 4 |
-| hoppscotch/hoppscotch | 120 | 0 | 256 | 248 (96.8%) | 192 (75%) | 17,538 | 7 |
-| twentyhq/twenty | 773 | 0 | 510 | 420 (82.3%) | 351 (68.8%) | 234,310 | 53 |
-| CherryHQ/cherry-studio | 684 | 0 | 1,770 | 1,679 (94.8%) | 1,674 (94.5%) | 360,007 | 84 |
+| calcom/cal.diy | 545 | 0 | 807 | 778 (96.4%) | 721 (89.3%) | 18,835 | 24 |
+| documenso/documenso | 590 | 0 | 1,047 | 965 (92.1%) | 707 (67.5%) | 74,342 | 31 |
+| Infisical/infisical | 2,056 | 0 | 6,176 | 5,789 (93.7%) | 4,656 (75.3%) | 991,460 | 199 |
+| novuhq/novu | 741 | 0 | 1,255 | 1,193 (95%) | 1,191 (94.9%) | 727,729 | 113 |
+| lobehub/lobehub | 731 | 0 | 1,649 | 1,572 (95.3%) | 1,565 (94.9%) | 240,599 | 103 |
+| baptisteArno/typebot.io | 329 | 0 | 870 | 825 (94.8%) | 783 (90%) | 138,648 | 59 |
+| n8n-io/n8n | 1,337 | 0 | 2,557 | 2,370 (92.6%) | 2,360 (92.2%) | 420,616 | 148 |
+| cline/cline | 71 | 0 | 276 | 270 (97.8%) | 270 (97.8%) | 41,084 | 18 |
+| vercel/ai | 515 | 0 | 853 | 781 (91.5%) | 781 (91.5%) | 60,866 | 24 |
+| mastra-ai/mastra | 2,612 | 0 | 6,537 | 6,304 (96.4%) | 6,297 (96.3%) | 497,455 | 148 |
+| vercel/next.js | 60 | 4 | 517 | 0 (0%) | 0 (0%) | 0 | 72 |
+| withastro/astro | 48 | 0 | 65 | 44 (67.6%) | 41 (63%) | 13,047 | 7 |
+| google-gemini/gemini-cli | 47 | 0 | 127 | 100 (78.7%) | 100 (78.7%) | 31,152 | 12 |
+| LibreChat-AI/LibreChat | 273 | 0 | 425 | 341 (80.2%) | 331 (77.8%) | 329,393 | 85 |
+| promptfoo/promptfoo | 133 | 0 | 539 | 531 (98.5%) | 531 (98.5%) | 123,116 | 32 |
+| better-auth/better-auth | 145 | 0 | 593 | 557 (93.9%) | 547 (92.2%) | 37,344 | 14 |
+| continuedev/continue | 55 | 0 | 163 | 155 (95%) | 155 (95%) | 1,334 | 6 |
+| hoppscotch/hoppscotch | 120 | 0 | 256 | 248 (96.8%) | 192 (75%) | 17,320 | 12 |
+| twentyhq/twenty | 773 | 0 | 510 | 420 (82.3%) | 351 (68.8%) | 214,616 | 82 |
+| CherryHQ/cherry-studio | 684 | 0 | 1,770 | 1,679 (94.8%) | 1,674 (94.5%) | 280,778 | 116 |
 
 </details>
 
 "Compared" means that both versions of a schema ran on the same payloads, or that they are defined the same way. "With all rules" leaves out those where a rule needs a package that is not installed. Most of the schemas that could not be compared sit inside a function and depend on its arguments.
 
-Of the 24,922 schemas that were compared, 1,703 no longer read old data the same way. Most of these changes were probably intended. They were not checked one by one.
+Of the 24,922 schemas that were compared, 1,701 no longer read old data the same way. Most of these changes were probably intended. They were not checked one by one.
 
-This took 17 minutes on a GitHub runner with 4 CPUs and 16 GB of memory. [`bench/unseen.txt`](bench/unseen.txt) and [`bench/unseen-2.txt`](bench/unseen-2.txt) have the commits, and `node bench/lab.ts clones bench/unseen.txt` repeats it.
+This took 22 minutes on a GitHub runner with 4 CPUs and 16 GB of memory. [`bench/unseen.txt`](bench/unseen.txt) and [`bench/unseen-2.txt`](bench/unseen-2.txt) have the commits, and `node bench/lab.ts clones bench/unseen.txt` repeats it.
 
 ## Development
 
