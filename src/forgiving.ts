@@ -1,5 +1,5 @@
 import { parse } from 'acorn';
-import { questions, targets, type Names, type Node } from './questions.ts';
+import { judgesIn, questions, targets, type Names, type Node } from './questions.ts';
 
 /** These cannot fail. */
 const HARMLESS = /^(?:Literal|FunctionExpression|ArrowFunctionExpression|FunctionDeclaration|ClassDeclaration|EmptyStatement|ReturnStatement)$/;
@@ -20,7 +20,7 @@ export function forgiving(code: string, labelOf: (path: string) => string | unde
   };
   const variables = (program.body as Node[]).filter(({ type }) => type === 'VariableDeclaration').map(({ declarations }) => declarations[0] as Node);
   const modules = modulesIn(program, labelOf);
-  const names = namesOf(modules);
+  const names = namesOf(modules, code);
   for (const { id, init } of variables) {
     const module = modules.get(init);
     if (module?.label !== undefined) {
@@ -73,11 +73,12 @@ function modulesIn(program: Node, labelOf: (path: string) => string | undefined)
 }
 
 /** Tells what the names in a module of the project stand for. */
-function namesOf(modules: Map<Node, Module>): (module: Module) => Names {
+function namesOf(modules: Map<Node, Module>, code: string): (module: Module) => Names {
   const own = [...modules.values()].filter(({ label }) => label !== undefined);
   const local = new Set(own.map(({ id }) => id));
   const native = new Set([...modules.values()].filter(({ isNative }) => isNative).map(({ id }) => id));
   const variables = new Set(own.flatMap(({ variables }) => variables));
+  const judges = new Set(own.flatMap(({ functions, statements }) => [...functions, ...statements].flatMap(({ start, end }) => judgesIn(code.slice(start, end)))));
   return ({ statements }) => {
     const [packages, natives, imported, inner] = [new Set<string>(), new Set<string>(), new Set<string>(), new Set<string>()];
     for (const { type, expression, declarations } of statements) {
@@ -90,7 +91,7 @@ function namesOf(modules: Map<Node, Module>): (module: Module) => Names {
         }
       }
     }
-    return { packages, natives, variables: { has: (name) => inner.has(name) || (variables.has(name) && !imported.has(name)) } };
+    return { packages, natives, judges, variables: { has: (name) => inner.has(name) || (variables.has(name) && !imported.has(name)) } };
   };
 }
 

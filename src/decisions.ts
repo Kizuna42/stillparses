@@ -77,7 +77,7 @@ function guess(label: string, value: any): unknown {
   const self: object = new Proxy(known, {
     get: (_, key) => {
       if (key === Symbol.toPrimitive || key === 'toString' || key === 'toJSON' || key === 'valueOf') return () => textOf(label, true);
-      if (key === Symbol.iterator && typeof value?.[key] === 'function') return () => Iterator.from(value).map(next);
+      if (key === Symbol.iterator && typeof value?.[key] === 'function') return () => each(value, next, known);
       if (key === 'then' && types.isPromise(value)) return (use: (item: unknown) => unknown, ...others: []) => value.then(use && ((item) => use(next(item))), ...others);
       if (key === 'prototype' && isFunction) return value.prototype;
       if (typeof key === 'symbol' || SPECIAL.test(key)) {
@@ -106,6 +106,16 @@ function guess(label: string, value: any): unknown {
   if (guesses.size === 10_000) guesses.clear();
   guesses.set(value, self);
   return self;
+}
+
+/** Goes through what is in a value. If that is nothing, a stand-in shows that there could be something. */
+function* each(value: Iterable<unknown>, next: (item: unknown) => unknown, other: unknown): Generator<unknown> {
+  let isEmpty = true;
+  for (const item of value) {
+    isEmpty = false;
+    yield next(item);
+  }
+  if (isEmpty) yield other;
 }
 
 /**

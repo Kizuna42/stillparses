@@ -477,6 +477,33 @@ export const pattern = z.string().regex(new RegExp(\`^v\${base}$\`));
   }
 });
 
+test('what a package may have added to a list of choices', () => {
+  const source = (zod: string, more: string) => `import { z } from '${zod}';
+import { flags } from 'choice-kit';
+const isNew = () => !flags.old, picked = flags.old ? [] : [${more}], pushed = [], given = ['a'];
+function isOpen() { return flags.open; }
+if (!flags.old) pushed.push(${more});
+flags.old || given.push(${more});
+export const chosen = z.enum(['a', ...(flags.old ? [] : [${more}])]);
+export const stored = z.enum(['a', ...picked]);
+export const added = z.enum(['a', ...pushed]);
+export const either = z.enum(given);
+export const filtered = z.enum(['a', ...[${more}].filter(() => !flags.old)]);
+export const named = z.enum(['a', ...[${more}].filter(isNew)]);
+export const open = z.enum(['a', ${more}].filter(isOpen));
+export const union = z.union([z.literal('a'), ...(flags.old ? [] : [z.enum([${more}])])]);
+`;
+  const names = ['chosen', 'stored', 'added', 'either', 'filtered', 'named', 'open', 'union'];
+  for (const zod of ['zod', 'zod/v3']) {
+    const root = repository({ 'a.js': source(zod, "'b', 'c'") }, { 'a.js': source(zod, "'b'") });
+    const missing = json(root, '--base', 'main');
+    assert.deepEqual([missing.findings, missing.notChecked], [[], ['Rules that use choice-kit, which is not installed: chosen, stored, added and 5 more']]);
+    put({ 'node_modules/choice-kit/index.js': 'exports.flags = { old: false, open: true };\n' }, root);
+    const { findings, notChecked } = json(root, '--base', 'main');
+    assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [names.map((name) => name + ' "c"'), []]);
+  }
+});
+
 test('a statement that fails after a package has decided something', () => {
   const source = (most: number) => `import { z } from 'zod';\nimport { flags } from 'choice-kit';\nif (flags.live) throw new Error('no database');\nexport const name = z.string().max(${most});\n`;
   const root = repository({ 'a.js': source(9) }, { 'a.js': source(5) });
