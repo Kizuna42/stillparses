@@ -77,7 +77,7 @@ function guess(label: string, value: any): unknown {
   const self: object = new Proxy(known, {
     get: (_, key) => {
       if (key === Symbol.toPrimitive || key === 'toString' || key === 'toJSON' || key === 'valueOf') return () => textOf(label, true);
-      if (key === Symbol.iterator && typeof value?.[key] === 'function') return () => each(value, next, known);
+      if (key === Symbol.iterator && typeof value?.[key] === 'function') return () => Iterator.from(value).map(next);
       if (key === 'then' && types.isPromise(value)) return (use: (item: unknown) => unknown, ...others: []) => value.then(use && ((item) => use(next(item))), ...others);
       if (key === 'prototype' && isFunction) return value.prototype;
       if (typeof key === 'symbol' || SPECIAL.test(key)) {
@@ -106,16 +106,6 @@ function guess(label: string, value: any): unknown {
   if (guesses.size === 10_000) guesses.clear();
   guesses.set(value, self);
   return self;
-}
-
-/** Goes through what is in a value. If that is nothing, a stand-in shows that there could be something. */
-function* each(value: Iterable<unknown>, next: (item: unknown) => unknown, other: unknown): Generator<unknown> {
-  let isEmpty = true;
-  for (const item of value) {
-    isEmpty = false;
-    yield next(item);
-  }
-  if (isEmpty) yield other;
 }
 
 /**
@@ -201,6 +191,18 @@ function ownKeys(value: unknown): unknown {
   return items.map((one) => (Array.isArray(one) ? [own(one[0]), ...one.slice(1)] : own(one)));
 }
 
+/**
+ * Takes a list that is about to become a part of a longer one. What is in it shows that a stand-in has decided about it. If
+ * that is nothing, there is a stand-in in it now. When Zod cannot do with any of that, it is because of the package.
+ */
+function items(value: unknown): unknown {
+  if (actual(value) === value) return value;
+  const label = labelOf(value)!;
+  statement.first ??= label;
+  const all = [...(value as Iterable<unknown>)];
+  return all.length ? all : [standIn(label)];
+}
+
 /** Takes a value after a variable has got it back. There is no other way to ask for what n++ is about to change. */
 const ready = () => same;
 const same = (value: unknown) => value;
@@ -246,4 +248,4 @@ function changed(value: unknown): unknown {
   return other !== value && typeof value === 'object' && value !== null && (types.isProxy(value) || !isSchema(value)) ? other : value;
 }
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __own: own, __ownKeys: ownKeys, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: changed });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __own: own, __ownKeys: ownKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: changed });

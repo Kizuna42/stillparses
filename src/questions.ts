@@ -96,6 +96,8 @@ export function questions(root: Node, code: string, { packages, natives, variabl
   const parts = new Set<Node>();
   /** Conditions within a condition, places that get a value, and lists and patterns of which Zod knows what to do. */
   const passed = new Set<Node>();
+  /** What is spread into a list that Zod gets. */
+  const spread = new Set<Node>();
   /** What stands behind "new". A call around a part of it would take its place. */
   const fixed = new Set<Node>();
   /** What comes of a statement. Nobody takes that, so in a || b it cannot show who decided whether b runs. */
@@ -186,7 +188,10 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     if (CONVERT.test(full)) return passed.has(node) ? undefined : given.forEach(askEach);
     if (isNative(callee)) given.forEach((one) => ask(one, OWN));
     if (name !== undefined && MASK.test(name)) given.forEach(askEach);
-    if (name === 'forEach') askOwner(callee.object);
+    if (name === 'forEach') {
+      askOwner(callee.object);
+      if (given[0]?.expression) dropped.add(given[0].body);
+    }
     if (!isOut && name !== undefined) {
       if (SEARCH.test(name)) given.slice(0, 1).forEach((one) => ask(one));
       if (FILTER.test(name)) given.slice(0, 1).forEach(askJudge);
@@ -278,8 +283,12 @@ export function questions(root: Node, code: string, { packages, natives, variabl
         return void (!owner && divide(node.init));
       case 'ArrayExpression':
         for (const one of node.elements as (Node | null)[]) {
-          if (one?.type === 'SpreadElement' && !passed.has(node)) ask(one.argument);
-          else if (one && !owner) divide(one.type === 'SpreadElement' ? one.argument : one);
+          if (one?.type !== 'SpreadElement') one && !owner && divide(one);
+          else if (!passed.has(node)) ask(one.argument);
+          else {
+            spread.add(one.argument);
+            if (!owner) divide(one.argument);
+          }
         }
         return;
       case 'ObjectExpression':
@@ -334,10 +343,11 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     // A variable that does not exist has a type, but it cannot be read.
     if (isType) ends.push({ at: end, text: ',()=>' + argument.name + ')' });
     if (asked.has(node) || isPart(index)) ends.push({ at: end, text: '))' });
+    if (spread.has(node)) ends.push({ at: end, text: '))' });
     if (parent >= 0 && isOpen[index] && !isPart(index) && !FUNCTION.test(type)) isOpen[parent] = true;
   }
   const starts = all.flatMap(({ node }, index): Edit[] => {
-    const text = (asked.has(node) ? asked.get(node) + '((' : isPart(index) ? '__part(__open(),(' : '') + (node.operator === 'typeof' && node.argument.type === 'Identifier' ? '__typeOf(' : '');
+    const text = (spread.has(node) ? '__items((' : '') + (asked.has(node) ? asked.get(node) + '((' : isPart(index) ? '__part(__open(),(' : '') + (node.operator === 'typeof' && node.argument.type === 'Identifier' ? '__typeOf(' : '');
     return text ? [{ at: node.start, text: (/[\w$]/.test(code[node.start - 1] ?? '') ? ' ' : '') + text }] : [];
   });
   // Where one ends and another one begins, the first one comes first. This keeps the order of those at the same place.
