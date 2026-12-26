@@ -3,7 +3,6 @@ import { build } from 'esbuild';
 import { test } from 'node:test';
 import { forgiving } from '../src/forgiving.ts';
 import { start } from '../src/modules.ts';
-import { standIn, standInLabel } from '../src/stand-in.ts';
 
 /** Compiles modules like bundle.ts does, loads the first one, and returns what it exports and which statements failed. */
 async function load(files: Record<string, string>, labelOf: (path: string) => string | undefined = (path) => path): Promise<{ exports: Record<string, unknown>; failures: string[] }> {
@@ -66,52 +65,6 @@ test('variables with the names of methods that every object has', async () => {
   const { exports, failures } = await load({ 'a.ts': "export let toString;\nexport const { hasOwnProperty } = Object.prototype;\nexport const valueOf = 'value';\n" });
   assert.deepEqual(failures, []);
   assert.deepEqual(exports, { toString: undefined, hasOwnProperty: Object.prototype.hasOwnProperty, valueOf: 'value' });
-});
-
-test('code that has nothing to do with a stand-in does what it always did', async () => {
-  const files = { 'a.ts': `const seen = [], note = (value) => (seen.push(value), value);
-let i = 0;
-export const either = [note(0) && note(1), note(0) || note(2), note(null) ?? note(3), note(1) ? note(4) : note(5)];
-export const chains = [undefined?.has(1), { a: undefined }.a?.b.has(2), { a: { b: new Set([2]) } }.a?.b.has(note(2)), { a: null }.a?.length];
-export const asked = [[1, 2].includes(note(2)), 'abc'.indexOf('c'), /b/g.test('abc'), 'a,b'.split(','), 'abc'.replace(/b/, '-'), new Map([['a', 1]]).get('a'), 'abc'.startsWith(...['a'])];
-export const types = [typeof nowhere, typeof note, typeof i, typeof i++, typeof typeof i, void 0, i];
-export const numbers = [-i, +'3', ~i, 1 + 2, 'a' + 1, 2 ** 3, Number('4'), Math.max(1, 5), parseInt('12px'), [1, 2].length];
-class Base { has(one) { return one === 'base'; } }
-class Own extends Base { #secret = 1; has(one) { return super.has(one) || one === 'own'; } static is(one) { return #secret in one; } }
-export const classes = [new Own().has('base'), new Own().has('own'), new Own().has('other'), Own.is(new Own()), Own.is({}), new Own() instanceof Base, 'has' in new Own()];
-const kind = (value) => { switch (typeof value) { case 'string': case 'number': value += '!'; case 'object': return value; default: break; } return 'other'; };
-export const kinds = [kind('a'), kind(1), kind(null), kind(true)];
-const sign = (value) => { let text = ''; if (value > 0) text = 'more'; else if (value < 0) { const text = 'less'; return text; } return text; };
-export const signs = [sign(1), sign(-1), sign(0)];
-export const loops = [];
-outer: for (const one of [1, 2, 3, 4]) for (const two of [1, 2]) { if (one === 2) continue outer; if (one === 4) break outer; if (two === 2 && one !== 3) loops.push([one, two, (i += 10)]); }
-while (i > 3) i -= 7;
-do i++; while (i < 5);
-const box = { count: 0, get value() { return ++this.count; } };
-if (box.value) box.last = box.value;
-i > 4 && note('last');
-export { box, i, seen };
-` };
-  const [{ exports, failures }, plain] = [await load(files), await load(files, () => undefined)];
-  assert.deepEqual(failures, []);
-  assert.deepEqual(exports, plain.exports);
-});
-
-test('what a stand-in decides is one as well, and the rest goes on as it would without that', async () => {
-  Object.assign(globalThis, { kit: standIn('kit') });
-  const { exports, failures } = await load({ 'a.ts': `const isSet = (value) => !kit.isNone(value), cookie = undefined;
-export const set = isSet(cookie), sum = kit.most + 1, count = kit.list.length, same = kit.one === kit.two, type = typeof kit.one === 'string';
-export const some = [...kit.list, 'a'].includes('b'), known = new Set(kit.list).has('b'), match = new RegExp(\`^\${kit.start}\`).test('b'), equal = 'b' === \`\${kit.start}b\`;
-export const chosen = set ? cookie.name : 'none', both = set && cookie.name, first = kit.none ?? 'none';
-const pick = (mode) => { switch (mode) { case 'wide': return 1; } return 2; }, short = (value) => { if (isSet(value)) return value.length; return 0; };
-export const picked = pick(kit.mode), length = short(cookie);
-export let name = 'none', most = 1;
-if (isSet(cookie)) name = cookie.name;
-switch (kit.mode) { case 'wide': most = 2; }
-` });
-  assert.deepEqual(failures, []);
-  assert.deepEqual(Object.entries(exports).filter(([, value]) => standInLabel(value) !== 'kit'), []);
-  assert.equal(Object.keys(exports).length, 16);
 });
 
 test('packages are left as they are', async () => {

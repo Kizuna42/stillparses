@@ -105,8 +105,6 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const [written, steps] = [along(writer, place, payload), along(reader, place, payload)];
       // The writer only accepted this if a guess was right, or the reader rejects what may have been a wrong one.
       if (isDoubtful(writer, written) || isAlong(writer, written, isJudged) || isAlong(reader, steps, isGuess)) continue;
-      // The name of a field may come from a package, and be this one.
-      if (issue.code === 'unrecognized_keys' && issue.there !== STRANGER && steps.at(-1)?.inner?.kind === 'unknown') continue;
       const path = general(place, steps);
       const there = issue.there ?? at(payload, place);
       const limit = issue.minimum ?? issue.maximum ?? issue.format ?? issue.validation ?? issue.expected ?? '';
