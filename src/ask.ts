@@ -2,6 +2,7 @@ import { hash } from 'node:crypto';
 import { cpuUsage } from 'node:process';
 import { Script } from 'node:vm';
 import type { ParseResult, Schema } from './model.ts';
+import { show } from './show.ts';
 
 /** Thrown instead of an answer that does not come in time. */
 export class TooSlow extends Error {}
@@ -29,7 +30,7 @@ const run = new Script('__ask()');
 /** The shortest text for which a schema was too slow. */
 const slow = new WeakMap<Schema, number>();
 
-/** The long texts for which a schema had an answer, in one hash for each payload. Thousands of them would fill the memory. */
+/** The payloads with a long text for which a schema had an answer, as hashes. Thousands of long texts would fill the memory. */
 const answered = new WeakMap<Schema, Set<string>>();
 
 let count = 0;
@@ -48,15 +49,14 @@ export function miss(): void {
  * Asks a schema about the value that a function makes, which is called again for every try. An expression that starts
  * over at every character takes a few milliseconds for a thousand of them, but half a minute for a hundred thousand. A
  * schema that has been too slow once is not asked about longer ones, nor about one that is a single character shorter,
- * unless it had an answer for the same one before.
+ * unless it had an answer for the same payload before.
  */
 export function ask(schema: Schema, make: () => unknown): ParseResult {
   let value = make();
-  const texts = longTexts(value);
-  if (!texts.size) return schema.safeParse(value);
-  const length = [...texts].reduce((most, text) => Math.max(most, text.length), 0);
+  const length = longest(value);
+  if (length <= LONG) return schema.safeParse(value);
   const known = answered.get(schema) ?? answered.set(schema, new Set()).get(schema)!;
-  const id = hash('sha1', [...texts].join('\n'));
+  const id = hash('sha1', show(value));
   const least = slow.get(schema) ?? Infinity;
   if (length >= least - 1 && !known.has(id)) throw tooSlow();
   const limit = LEAST + Math.ceil(length / SPEED);
@@ -87,11 +87,12 @@ function tooSlow(): TooSlow {
   return new TooSlow('No answer in time');
 }
 
-/** The texts in a payload that only get so much time, each of them once. */
-function longTexts(value: unknown, found = new Set<string>()): Set<string> {
-  if (typeof value === 'string' && value.length > LONG) found.add(value);
-  if (typeof value !== 'object' || value === null) return found;
+/** The length of the longest text in a payload. */
+function longest(value: unknown): number {
+  if (typeof value === 'string') return value.length;
+  if (typeof value !== 'object' || value === null) return 0;
   const items = value instanceof Map ? [...value].flat() : Array.isArray(value) || value instanceof Set ? value : Object.values(value);
-  for (const item of items) longTexts(item, found);
-  return found;
+  let most = 0;
+  for (const item of items) most = Math.max(most, longest(item));
+  return most;
 }

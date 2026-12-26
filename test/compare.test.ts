@@ -654,6 +654,14 @@ test('a text for which there was an answer before', () => {
   assert.throws(() => about(words + '!'), TooSlow);
 });
 
+test('a default that depends on chance, next to a text that is slow in another payload', async () => {
+  // The text cannot be made shorter, and whether it takes long depends on another field.
+  const post = (more: object) => z.object({ text: z.string().min(50_000), mode: z.string().default('x'), ...more, id: z.string().default(() => crypto.randomUUID()) })
+    .refine(({ text, mode }) => mode !== 'deep' || !/\w+@\w+/.test(text));
+  const { findings, stopped } = await run(post({}), post({ token: z.string().default(() => crypto.randomUUID()).transform(() => 't').optional() }));
+  assert.deepEqual([findings.map(({ path, short }) => path + ' ' + short), stopped], [[], true]);
+});
+
 test('one rule is one finding, whatever its message quotes', async () => {
   const id = z.string().superRefine((id, context) => {
     if (!/^[a-z]+$/.test(id)) context.addIssue({ code: 'custom', message: 'The id ' + id + ' can only have letters' });
