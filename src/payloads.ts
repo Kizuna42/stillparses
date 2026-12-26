@@ -1,4 +1,5 @@
 import { hash } from 'node:crypto';
+import { clock } from './ask.ts';
 import { constants } from './constants.ts';
 import { fileValues } from './files.ts';
 import { glance } from './look.ts';
@@ -147,8 +148,8 @@ export class Payloads {
     this.#constants = constants;
     this.#mentions = mentions;
     this.#most = most;
-    this.#until = performance.now() + time;
-    this.#ready = performance.now() + time * PREPARATION;
+    this.#until = clock() + time;
+    this.#ready = clock() + time * PREPARATION;
   }
 
   /** The payloads that are worth trying on the whole schema. */
@@ -161,7 +162,7 @@ export class Payloads {
     if (!part.waits) return;
     let left = this.#most;
     for (const value of takeTurns([this.values(older, newer), this.values(newer, older, true)])) {
-      if (left-- <= 0 || performance.now() > this.#until) {
+      if (left-- <= 0 || clock() > this.#until) {
         this.stopped = true;
         return;
       }
@@ -183,7 +184,7 @@ export class Payloads {
     if (!part) {
       // A part gets half of what is left, so that something remains for the ones after it. It gets less if only code from
       // elsewhere can make a difference.
-      const now = performance.now();
+      const now = clock();
       const until = outer ? Math.min((now + outer.until) / 2, equal(older, newer, 'same code') ? now + SAME_CODE : Infinity) : this.#until;
       const most = outer ? (this.tried + outer.most) / 2 : this.#most;
       part = { telling: new Map(), accepted: 0, waits: false, stopped: false, hollow: false, touched: [], beyond: new Set(), level, leaning: [], until, most };
@@ -219,7 +220,7 @@ export class Payloads {
     touched.clear();
     const seen = new Set<string>();
     for (const value of takeTurns([this.values(older, newer, false, mentioned), this.values(newer, older, true, mentioned)])) {
-      if (this.tried >= part.most || performance.now() > part.until) {
+      if (this.tried >= part.most || clock() > part.until) {
         part.stopped = true;
         break;
       }
@@ -269,11 +270,11 @@ export class Payloads {
       return makeshift[size];
     }
 
-    const [cuts, began] = [this.#cuts, performance.now()];
+    const [cuts, began] = [this.#cuts, clock()];
     makeshift[size] = undefined;
     const { value, good } = this.#search(model, other, size, place);
     // It may only be this deep inside a schema that contains itself, or out of time, that there is nothing better.
-    const now = performance.now();
+    const now = clock();
     if (good || (cuts === this.#cuts && (now < this.#ready || now - began > 1_000))) shared[size] = value;
     return (makeshift[size] = value);
   }
@@ -381,7 +382,7 @@ export class Payloads {
       // If a part is at fault on its own, there was no better value for it.
       if ([model, other].some((one) => one && this.#isAtFault(one, value, first!.path))) break;
       for (const candidate of this.#near(model, other, value, first!.path, place)) {
-        if (left-- <= 0 || performance.now() > this.#ready) break search;
+        if (left-- <= 0 || clock() > this.#ready) break search;
         if (!isNew(tried, show(candidate))) continue;
         const after = against(candidate);
         // A value of the wrong type is no progress: the rules come after the types, and would only keep quiet.

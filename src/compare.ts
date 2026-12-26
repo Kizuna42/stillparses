@@ -1,3 +1,4 @@
+import { clock } from './ask.ts';
 import { isRandom, isSame, look, THREW, type Kind, type Note } from './look.ts';
 import { Reader, type Schema } from './model.ts';
 import { isNew, isSimpler, Payloads, SAME_CODE, type Hints, type Limits } from './payloads.ts';
@@ -101,7 +102,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
   }
 
   let findings: Finding[] = [];
-  const until = performance.now() + 3_000;
+  const until = clock() + 3_000;
   for (const [signature, { payload: large, values, recorded }] of found) {
     const shows = async (payload: unknown, seed?: number) => (await look(...versions, payload, { seed, recorded })).notes.get(signature);
     const payload = await shrink(large, shows, until);
@@ -141,7 +142,7 @@ async function shrink(payload: unknown, shows: (payload: unknown) => Promise<unk
   for (let progress = true; progress && left > 0; ) {
     progress = false;
     for (const candidate of smaller(best)) {
-      if (left-- <= 0 || performance.now() > until) return best;
+      if (left-- <= 0 || clock() > until) return best;
       if (!(await shows(candidate))) continue;
       best = candidate;
       progress = true;
