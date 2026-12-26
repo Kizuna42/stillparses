@@ -12,6 +12,8 @@ export type Node = { type: string; start: number; end: number } & Record<string,
 export interface Names {
   /** Packages, and what comes from one. */
   packages: Pick<ReadonlySet<string>, 'has'>;
+  /** The same for what is a part of Node.js, which is always there. */
+  natives: Pick<ReadonlySet<string>, 'has'>;
   /** Variables of the project, which another value can be given to. */
   variables: Pick<ReadonlySet<string>, 'has'>;
 }
@@ -80,7 +82,7 @@ const CHOICES = /^(?:enum|nativeEnum|literal|union|discriminatedUnion)$/;
 const ZOD = /^z(?:od)?\d*$/i;
 
 /** Finds the questions in a statement, in a function or in an expression. In a function, a value is not divided into parts. */
-export function questions(root: Node, code: string, { packages, variables }: Names): Questions {
+export function questions(root: Node, code: string, { packages, natives, variables }: Names): Questions {
   const all: { node: Node; parent: number }[] = [];
   /** Which function to call with a value: __look() if a stand-in would not show in what comes of it, and otherwise __own(). */
   const asked = new Map<Node, string>();
@@ -107,11 +109,11 @@ export function questions(root: Node, code: string, { packages, variables }: Nam
     const { type, name } = rootOf(node);
     return type === 'Identifier' && (packages.has(name) || ZOD.test(name));
   };
-  /** What is there without an import, other than the console. That stays as it is. */
-  const isGlobal = (node: Node): boolean => {
+  /** What the language and Node.js have, other than the console. That stays as it is. */
+  const isNative = (node: Node): boolean => {
     const { type, name, callee } = rootOf(node);
-    if (type === 'NewExpression') return isGlobal(callee);
-    return type === 'Identifier' && name !== 'console' && name in globalThis && !variables.has(name) && !packages.has(name);
+    if (type === 'NewExpression') return isNative(callee);
+    return type === 'Identifier' && (natives.has(name) || (name !== 'console' && name in globalThis && !variables.has(name) && !packages.has(name)));
   };
   /** What is in front of a dot. In a?.b.c, that has to stay together. */
   const canAsk = (owner: Node) => {
@@ -172,7 +174,7 @@ export function questions(root: Node, code: string, { packages, variables }: Nam
     if (callee.object?.name !== 'console') for (const one of given) if (one.type === 'Identifier') changes(one);
     if (KEYED.test(full)) return given.slice(0, 1).forEach((one) => asked.set(one, '__ownKeys'));
     if (CONVERT.test(full)) return passed.has(node) ? undefined : given.forEach(askEach);
-    if (isGlobal(callee)) given.forEach((one) => ask(one, OWN));
+    if (isNative(callee)) given.forEach((one) => ask(one, OWN));
     if (name !== undefined && MASK.test(name)) given.forEach(askEach);
     if (name === 'forEach') askOwner(callee.object);
     if (!isOut && name !== undefined) {
@@ -196,12 +198,17 @@ export function questions(root: Node, code: string, { packages, variables }: Nam
 
   /** Takes a node and the function that it is in. */
   const visit = (node: Node, owner: Node | undefined) => {
-    /** For n++ and the like, which need the value that there was in a variable or a field. After the statement it becomes a guess again. */
-    const askSelf = (target: Node, by: string) => {
-      if (target.type === 'MemberExpression') askOwner(target.object, OWN);
-      if (!isPath(target) || (target.type === 'Identifier' && !variables.has(target.name))) return;
-      const [place, value] = [code.slice(target.start, target.end), by + '(' + code.slice(target.start, target.end) + ')'];
-      asked.set(node, '__ready(' + place + '===' + value + '||(' + place + '=' + value + '))');
+    /** For n++ and the like, which need the value that there was in a variable or in a field. After the statement it becomes a guess again. */
+    const askSelf = ({ type, name, object, property, computed }: Node, by: string) => {
+      if (type === 'Identifier' && variables.has(name)) asked.set(node, '__ready(' + name + '=' + by + '(' + name + '))');
+      if (type !== 'MemberExpression' || object.type === 'Super') return;
+      if (property.type === 'PrivateIdentifier') {
+        askOwner(object, OWN);
+        const place = (object.type === 'ThisExpression' ? 'this' : object.type === 'Identifier' ? '__own(' + object.name + ')' : '') + '.#' + property.name;
+        if (place[0] !== '.') asked.set(node, '__ready(' + place + '===' + by + '(' + place + ')||(' + place + '=' + by + '(' + place + ')))');
+      } else if (!computed || /^(?:Identifier|Literal)$/.test(property.type)) {
+        asked.set(object, '__field(' + (computed ? code.slice(property.start, property.end) : JSON.stringify(property.name)) + ',' + by + ')');
+      }
     };
 
     switch (node.type) {
@@ -214,8 +221,9 @@ export function questions(root: Node, code: string, { packages, variables }: Nam
         return;
       case 'LogicalExpression':
         if (passed.has(node)) return;
-        // What comes of the others is the stand-in itself.
-        return node.operator === '&&' ? condition(node.left) : ask(node.left, OWN);
+        if (node.operator === '&&') return condition(node.left);
+        // What comes of the others is one of the values itself. In a || b || c, there is no need for a call around a || b.
+        for (let left: Node = node.left; ; left = left.right) if (left.type !== 'LogicalExpression') return ask(left, OWN);
       case 'UnaryExpression':
         if (node.operator === '!') condition(node.argument);
         else if (node.operator === 'delete') writes(node.argument.expression ?? node.argument);
@@ -267,8 +275,9 @@ export function questions(root: Node, code: string, { packages, variables }: Nam
         return;
       case 'MemberExpression':
         if (node.computed) ask(node.property, passed.has(node) ? OWN : undefined);
+        if (node.optional) ask(node.object, OWN);
         // Nothing but the object itself has a private field.
-        if (node.optional || node.property.type === 'PrivateIdentifier') ask(node.object, OWN);
+        if (node.property.type === 'PrivateIdentifier') askOwner(node.object, OWN);
         return isLength(node) ? askOwner(node.object) : undefined;
       case 'ClassDeclaration':
       case 'ClassExpression':
@@ -333,12 +342,6 @@ export function questions(root: Node, code: string, { packages, variables }: Nam
 const OWN = '__own';
 
 const isLength = ({ type, computed, property }: Node): boolean => type === 'MemberExpression' && !computed && /^(?:length|size)$/.test(property.name);
-
-/** What can be read twice without anything else happening, such as this.count or counts[name]. */
-function isPath({ type, computed, optional, object, property }: Node): boolean {
-  if (type !== 'MemberExpression') return type === 'Identifier' || type === 'ThisExpression';
-  return !optional && (!computed || /^(?:Identifier|Literal)$/.test(property.type)) && isPath(object);
-}
 
 /** What takes a value apart. All that it finds there depends on whatever has decided about the value. */
 const isPattern = ({ type }: Node): boolean => type === 'ObjectPattern' || type === 'ArrayPattern';

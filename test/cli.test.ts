@@ -447,6 +447,7 @@ export const upper = z.object({ event: z.literal(\`\${prefix}_x\`.toUpperCase())
 test('schemas that the code gets out of what a package chooses', () => {
   const source = (zod: string, most: number) => `import { z } from '${zod}';
 import { flags } from 'choice-kit';
+import path from 'node:path';
 const text = (most) => z.string().max(most), make = (most) => z.object({ name: text(most) });
 const build = (most) => (flags.on ? { Team: make(most), list: [text(most)], Note: text(most), Memo: text(most) } : {});
 export const { Team, list: [first], ...others } = build(${most});
@@ -457,6 +458,7 @@ const Forms = flags.on ? class { constructor(most) { this.User = make(most); } }
 export const own = new Forms(${most}).User;
 const base = flags.on ? ${most} : 100;
 export const sum = text(base + 1);
+export const file = z.literal(path.join(flags.on ? 'a' : 'b', '${most}'));
 export const tag = z.literal('v' + base);
 export const pattern = z.string().regex(new RegExp(\`^v\${base}$\`));
 `;
@@ -465,12 +467,12 @@ export const pattern = z.string().regex(new RegExp(\`^v\${base}$\`));
     const root = repository({ 'a.js': source(zod, 9) }, { 'a.js': source(zod, 5) });
     const missing = json(root, '--base', 'main');
     assert.deepEqual([missing.findings, notesOf(missing)], [[], [
-      'Schemas from choice-kit, which is not installed: Team, first, others and 5 more', 'Rules that use choice-kit, which is not installed: tag, pattern',
+      'Schemas from choice-kit, which is not installed: Team, first, others and 5 more', 'Rules that use choice-kit, which is not installed: file, tag, pattern',
     ]]);
     put({ 'node_modules/choice-kit/index.js': 'exports.flags = { on: true };\n' }, root);
     const there = json(root, '--base', 'main');
     assert.deepEqual([there.findings.map(({ schema, code }) => schema + ' ' + code).sort(), notesOf(there)], [[
-      'Team {"name":"aaaaaa"}', 'added {"name":"aaaaaa"}', 'first "aaaaaa"', 'forms.a {"name":"aaaaaa"}', 'found "aaaaaa"', 'others.Memo "aaaaaa"', 'others.Note "aaaaaa"', 'own {"name":"aaaaaa"}', 'pattern "v9"', 'sum "aaaaaaa"', 'tag "v9"',
+      'Team {"name":"aaaaaa"}', 'added {"name":"aaaaaa"}', 'file "a/9"', 'first "aaaaaa"', 'forms.a {"name":"aaaaaa"}', 'found "aaaaaa"', 'others.Memo "aaaaaa"', 'others.Note "aaaaaa"', 'own {"name":"aaaaaa"}', 'pattern "v9"', 'sum "aaaaaaa"', 'tag "v9"',
     ].sort(), []]);
   }
 });

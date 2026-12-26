@@ -46,6 +46,8 @@ export function forgiving(code: string, labelOf: (path: string) => string | unde
 interface Module {
   /** The name of the function that runs it. */
   id: string;
+  /** Whether it is one of Node.js, which is always there. */
+  isNative: boolean;
   label: string | undefined;
   statements: Node[];
   /** The functions and the variables that it declares. esbuild puts them in front of it. */
@@ -64,7 +66,7 @@ function modulesIn(program: Node, labelOf: (path: string) => string | undefined)
     if (!init) variables.push(...statement.declarations.map((one: Node) => one.id.name));
     if (init?.type !== 'CallExpression' || !/^__(?:esm|commonJS)\d*$/.test(init.callee.name)) continue;
     const module: Node | undefined = init.arguments[0]?.properties?.[0];
-    if (module?.key.type === 'Literal') found.set(init, { id: id.name, label: labelOf(module.key.value), statements: module.value.body.body, functions, variables });
+    if (module?.key.type === 'Literal') found.set(init, { id: id.name, isNative: module.key.value.startsWith('builtin:'), label: labelOf(module.key.value), statements: module.value.body.body, functions, variables });
     [functions, variables] = [[], []];
   }
   return found;
@@ -74,20 +76,21 @@ function modulesIn(program: Node, labelOf: (path: string) => string | undefined)
 function namesOf(modules: Map<Node, Module>): (module: Module) => Names {
   const own = [...modules.values()].filter(({ label }) => label !== undefined);
   const local = new Set(own.map(({ id }) => id));
+  const native = new Set([...modules.values()].filter(({ isNative }) => isNative).map(({ id }) => id));
   const variables = new Set(own.flatMap(({ variables }) => variables));
   return ({ statements }) => {
-    const [packages, imported, inner] = [new Set<string>(), new Set<string>(), new Set<string>()];
+    const [packages, natives, imported, inner] = [new Set<string>(), new Set<string>(), new Set<string>(), new Set<string>()];
     for (const { type, expression, declarations } of statements) {
       const defined: [Node, Node | null][] = type === 'VariableDeclaration' ? declarations.map(({ id, init }: Node) => [id, init]) : expression?.type === 'AssignmentExpression' ? [[expression.left, expression.right]] : [];
       for (const [target, value] of defined) {
         const from = importIn(value);
         for (const name of targets(target)) {
           (from === undefined ? inner : imported).add(name);
-          if (from !== undefined && !local.has(from)) packages.add(name);
+          if (from !== undefined && !local.has(from)) (native.has(from) ? natives : packages).add(name);
         }
       }
     }
-    return { packages, variables: { has: (name) => inner.has(name) || (variables.has(name) && !imported.has(name)) } };
+    return { packages, natives, variables: { has: (name) => inner.has(name) || (variables.has(name) && !imported.has(name)) } };
   };
 }
 

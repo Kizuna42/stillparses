@@ -208,6 +208,25 @@ export { total };
   });
 });
 
+test('a question changes nothing about how the code runs', async () => {
+  Object.assign(globalThis, { kit: standIn('kit') });
+  const { exports, failures } = await load({ 'a.ts': `let id = 0, reads = 0;
+const ids = { get next() { return ++id; }, set next(value) {} }, held = new Proxy({ n: 1 }, { get: (target, key) => (reads++, target[key]) });
+ids.next += 0;
+held.n++;
+class Money {
+  #cents;
+  constructor(cents) { this.#cents = cents; }
+  static of(order) { return order?.price.#cents ?? 0; }
+  static more(price) { price.#cents++; price.#cents += 1; return price.#cents; }
+}
+export const next = ids.next, seen = reads, none = Money.of(null), some = Money.of({ price: new Money(5) }), more = Money.more(kit.on ? new Money(6) : null);
+export const first = undefined || null || 0 || 'first', second = undefined ?? (null ?? 'second'), both = (1 && 0) || (2 && 'both');
+` });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(Object.fromEntries(Object.entries(exports).map(([name, value]) => [name, actual(value)])), { next: 2, seen: 1, none: 0, some: 5, more: 8, first: 'first', second: 'second', both: 'both' });
+});
+
 test('packages are left as they are', async () => {
   const files = { 'a.ts': "import { b } from 'b.ts';\nexport const a = 1;\nexport const c = b;\n", 'b.ts': "export const b = 1;\nthrow new Error('b');\n" };
   const { exports, failures } = await load(files, (path) => (path === 'a.ts' ? 'of ' + path : undefined));

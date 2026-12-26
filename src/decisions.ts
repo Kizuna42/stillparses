@@ -195,6 +195,17 @@ function ownKeys(value: unknown): unknown {
 const ready = () => same;
 const same = (value: unknown) => value;
 
+/** Takes the owner of a field that is about to change in this way. A getter runs only when the code itself asks for it. */
+const field = (key: unknown, ask: (value: unknown) => unknown) => (value: unknown): unknown => {
+  const owner = own(value);
+  if (owner === null || (typeof owner !== 'object' && typeof owner !== 'function') || types.isProxy(owner)) return owner;
+  const name = own(key) as PropertyKey;
+  const known = Object.getOwnPropertyDescriptor(owner, name)?.value;
+  const real = ask(known);
+  if (real !== known) Reflect.set(owner, name, real);
+  return owner;
+};
+
 /** Takes the type of a variable, and a way to read it. A stand-in is a function, whatever it is in the place of. */
 function typeOf(type: string, get: () => unknown): string {
   return type === 'function' ? typeof look(get()) : type;
@@ -225,4 +236,4 @@ function changed(value: unknown): unknown {
   return other !== value && typeof value === 'object' && value !== null && (types.isProxy(value) || !isSchema(value)) ? other : value;
 }
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __own: own, __ownKeys: ownKeys, __ready: ready, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: changed });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __own: own, __ownKeys: ownKeys, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: changed });
