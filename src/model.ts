@@ -1,4 +1,4 @@
-import { accept, ALWAYS, isChoice, isStandIn, watchCheck, watchEffect, watchTransform, type Doubt } from './doubt.ts';
+import { accept, ALWAYS, isChoice, isStandIn, watchCheck, watchEffect, watchMaker, watchTransform, type Doubt } from './doubt.ts';
 import { fileValues } from './files.ts';
 import { LONGEST, stringValues, type StringRules } from './strings.ts';
 import { numberValues, type NumberRules } from './numbers.ts';
@@ -126,6 +126,11 @@ export class Reader {
     return known;
   }
 
+  /** Notes the functions that make a value. A default is asked for one as soon as it is described, so this has to come first. */
+  #makers(def: Def): Doubt[] {
+    return ['defaultValue', 'catchValue'].filter((name) => name in def).map((name) => watchMaker(def, name));
+  }
+
   /** Notes a function that makes the value. */
   #made(owner: Def, { functions, guesses }: Base): void {
     const guess = watchTransform(owner);
@@ -165,8 +170,9 @@ export class Reader {
     });
     const checks = known.map((check) => check.def);
     const own = pattern ? { pattern } : def;
+    const guesses = this.#makers(def);
     const { rules, code } = describe([own, { traits, version }, ...all.map((check) => check.def)]);
-    const base: Base = { schema, functions, rules, code: code || functions.length > 0, doubts, guesses: [] };
+    const base: Base = { schema, functions, rules, code: code || functions.length > 0, doubts, guesses };
     const child = (inner: Schema) => () => this.read(inner);
     const sizes = checks.flatMap((check) => limits(check.minimum ?? check.maximum ?? check.length ?? check.size));
 
@@ -253,7 +259,7 @@ export class Reader {
         this.#made(def, base);
         return { ...base, kind: 'anything' };
       case 'lazy':
-        return { ...base, kind: 'wrap', inner: this.#later(def.getter), extra: [] };
+        return { ...base, kind: 'wrap', inner: this.#later(def), extra: [] };
       case 'any':
       case 'unknown':
       case 'custom':
@@ -266,9 +272,10 @@ export class Reader {
   }
 
   /** z.lazy() may make a new schema every time it is asked, which would never come to an end. */
-  #later(getter: () => Schema): () => Model {
+  #later(def: Def): () => Model {
     let model: Model | undefined;
-    return () => (model ??= this.read(getter()));
+    watchMaker(def, 'getter');
+    return () => (model ??= this.read(def.getter()));
   }
 
   #others(catchall: Schema | undefined): 'dropped' | 'kept' | 'rejected' | (() => Model) {
@@ -293,8 +300,9 @@ export class Reader {
       for (const key of unknown) def[key] = null;
       doubts.push({ last: ALWAYS, rule: undefined });
     }
+    const guesses = this.#makers(def);
     const own = def.typeName === 'ZodDefault' ? { defaultValue: attempt(def.defaultValue) } : { ...def, type: 0, ...Object.fromEntries(SIZES.map((key) => [key, 0])) };
-    const base: Base = { schema, functions, doubts, guesses: [], ...describe([{ name: def.typeName, version: this.#version, sizesOf: sizes.map((size) => size?.value) }, own, ...all]) };
+    const base: Base = { schema, functions, doubts, guesses, ...describe([{ name: def.typeName, version: this.#version, sizesOf: sizes.map((size) => size?.value) }, own, ...all]) };
     const child = (inner: Schema) => () => this.read(inner);
     const values = checks.filter((check) => check.value !== undefined).map((check) => check.value);
 
@@ -375,7 +383,7 @@ export class Reader {
       case 'ZodBranded':
         return { ...base, kind: 'wrap', inner: child(def.type), extra: [] };
       case 'ZodLazy':
-        return { ...base, kind: 'wrap', inner: this.#later(def.getter), extra: [] };
+        return { ...base, kind: 'wrap', inner: this.#later(def), extra: [] };
       case 'ZodEffects':
         if (def.effect.type === 'refinement') {
           const doubt = watchEffect(def.effect, this.#isKnown(def.effect));

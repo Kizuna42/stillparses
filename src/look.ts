@@ -3,7 +3,7 @@ import { begin, isRaised } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
-import { explained, standInLabel } from './stand-in.ts';
+import { blame, explained, standInLabel } from './stand-in.ts';
 import { isByChance, restart } from './steady.ts';
 import { accepts, along, at, CHOICE, choicesOf, isPlain, isWaiting, own, ranked, set, STRANGER, unwrap } from './walk.ts';
 
@@ -37,7 +37,7 @@ export interface Look {
   rejected?: true;
   /** What differs, under a signature that is the same for every payload with the same trouble. */
   notes: Map<string, Note>;
-  /** One version took too long, so nothing is known. */
+  /** One version took too long or needs something that is out of reach, so nothing is known. */
   late?: true;
 }
 
@@ -191,6 +191,7 @@ async function run(schema: Schema, payload: unknown, seed: number): Promise<Outc
 export const THREW = 'threw ';
 
 function threw(error: unknown): Outcome {
+  if (blame(error)) return { ok: false, issues: [], late: true };
   return { ok: false, issues: [{ code: 'threw', path: [], message: THREW + String(error).split('\n')[0] }] };
 }
 

@@ -1,4 +1,4 @@
-import { standInLabel, uses } from './stand-in.ts';
+import { blame, caller, standIn, standInLabel, touch, within, type Call } from './stand-in.ts';
 
 /**
  * A rule that needs something that was not loaded can only guess. So its verdict does not count, and the rest of the
@@ -10,6 +10,12 @@ export interface Doubt {
   last: number;
   /** The function that decides, if the rule is one, or that makes the value. */
   rule: Function | undefined;
+  /** Whether it was called a second time, to see if it asks for the same things again. */
+  isTried?: boolean;
+  /** If it does not, what it has asked for the first time. */
+  remembers?: Set<string>;
+  /** Whether it has ever answered with a promise. */
+  waits?: boolean;
 }
 
 /** For a rule that is not known to begin with. */
@@ -76,21 +82,11 @@ function watch(owner: Definition, name: string, isKnown: boolean, isCode: boolea
   if (!isKnown) replace(owner, name, () => {});
   else if (isCode) {
     replace(owner, name, (...input) => {
-      const before = uses();
       const [run, settle] = trial(rule, ...input);
-      const finish = (error?: unknown) => {
-        const counts = uses() === before;
-        if (!counts) doubt.last = look;
-        else if (error) throw error;
-        settle(counts);
-      };
-      try {
-        const result = run();
-        if (result instanceof Promise) return result.then(() => finish(), finish);
-      } catch (error) {
-        return finish(error);
-      }
-      finish();
+      return observe(doubt, run, (missing, _, error) => {
+        if (missing === undefined && error) throw error[0];
+        settle(missing === undefined);
+      });
     });
   }
   return doubt;
@@ -98,24 +94,88 @@ function watch(owner: Definition, name: string, isKnown: boolean, isCode: boolea
 
 /** Takes what has a function that makes a value: the definition of a transform or of a codec, or an effect of Zod 3. */
 export function watchTransform(owner: Definition): Doubt {
+  return watchMaker(owner, 'transform');
+}
+
+/** The same for a definition with another one, such as a default. For Zod 4, that is a property which calls it. */
+export function watchMaker(owner: Definition, name: string): Doubt {
   const known = doubts.get(owner);
   if (known) return known;
-  const make: Function = owner.transform;
-  const doubt: Doubt = { last: -1, rule: make };
+  const { get, value } = Object.getOwnPropertyDescriptor(owner, name) ?? {};
+  const make: unknown = get ?? value;
+  const doubt: Doubt = { last: -1, rule: undefined };
   doubts.set(owner, doubt);
-  replace(owner, 'transform', (...input) => {
-    const before = uses();
-    const finish = () => {
-      if (uses() !== before) doubt.last = look;
-    };
-    try {
-      const result: unknown = make(...input);
-      return result instanceof Promise ? result.finally(finish) : result;
-    } finally {
-      finish();
-    }
-  });
+  // With a rule on top of it, the first versions of Zod 4 only keep what a default was.
+  if (typeof make !== 'function') return doubt;
+  doubt.rule = make;
+  // Which schema something is does not depend on the rules. They are called later.
+  const isSchema = name === 'getter';
+  const isPlain = !!owner.isPlain || PLAIN.test(Function.prototype.toString.call(make));
+  const by = (...input: unknown[]) => observe(doubt, () => make(...input), (missing, result, error) => {
+    if (missing === undefined && error) throw error[0];
+    // Whether it would have failed is not known either, nor which schema it would have been. The rest can do without.
+    return missing !== undefined && (error || isSchema) ? standIn(missing) : result;
+  }, isSchema || isPlain);
+  if (get) Object.defineProperty(owner, name, { get: by, enumerable: true, configurable: true });
+  else replace(owner, name, by);
   return doubt;
+}
+
+/** What Zod makes of a plain value where a function could be. */
+const PLAIN = /^\(\)=>[\w.]+$/;
+
+/** What the functions of a schema have asked for that remember what they got instead. The others may well make use of that. */
+export const remembered = new Set<string>();
+
+/** Says that another schema is looked at. */
+export function forget(): void {
+  remembered.clear();
+}
+
+/**
+ * Calls a function that belongs to a schema, and raises the doubt if it asks for something that is not there. Then it
+ * says what that is. What was thrown comes in a list, since that can be anything.
+ */
+function observe(doubt: Doubt, run: () => unknown, settle: (missing: string | undefined, result: unknown, error?: [unknown]) => unknown, isApart = false): unknown {
+  const at = look;
+  return follow(doubt, run, (call, result, error) => {
+    if (doubt.remembers) for (const label of doubt.remembers) remembered.add(label);
+    // It may go by what was asked for earlier, and then that has to be listed for this schema as well.
+    const earlier = isApart ? doubt.remembers : remembered;
+    if (!call.used && earlier) for (const label of earlier) within(call, false, () => touch(label));
+    if (!call.used) return settle(undefined, result, error);
+    const [missing] = call.used;
+    doubt.last = Math.max(doubt.last, at);
+    if (!call.denied || doubt.isTried) return settle(missing, result, error);
+    // One that remembers what it got instead does not ask for that again. Then all that it says from now on is a guess.
+    doubt.isTried = true;
+    return follow(doubt, run, ({ denied }) => {
+      if (denied < call.denied) for (const label of (doubt.remembers = call.used!)) remembered.add(label);
+      return settle(missing, result, error);
+    });
+  });
+}
+
+/** Calls a function, waits for it if need be, and then says what it has used. */
+function follow(doubt: Doubt, run: () => unknown, then: (call: Call, result: unknown, error?: [unknown]) => unknown): unknown {
+  const call: Call = { denied: 0, outer: caller() };
+  const fail = (error: unknown) => {
+    within(call, false, () => blame(error));
+    return then(call, undefined, [error]);
+  };
+  const { waits = true } = doubt;
+  let result: unknown;
+  try {
+    result = within(call, waits, run);
+  } catch (error) {
+    return fail(error);
+  }
+  doubt.waits = result instanceof Promise || !!doubt.waits;
+  if (!(result instanceof Promise)) return then(call, result);
+  if (waits) return result.then((value) => then(call, value), fail);
+  // This is the first time that it waits, and nobody has kept track of it.
+  result.catch(() => {});
+  return follow(doubt, run, then);
 }
 
 type Condition = (value: unknown) => boolean;

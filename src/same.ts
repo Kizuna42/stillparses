@@ -7,7 +7,7 @@ import { standInLabel } from './stand-in.ts';
 /** Parts of a definition that hold other schemas, or that have no influence on what is accepted. */
 const NOT_OWN = new Set((
   'error errorMap message description typeName checks shape catchall element innerType schema keyType valueType items rest options optionsMap ' +
-  'left right in out getter cachedInner parts when'
+  'left right in out getter cachedInner parts when isPlain'
 ).split(' '));
 
 /** Writes down a definition without the schemas in it, and says whether some of it is code rather than data. */

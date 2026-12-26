@@ -227,6 +227,18 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const code = (most: number, more: number) => z.string().max(most).transform((text: string) => (text.length > 1 && isCode(text) ? 'code' : text.length + more));
     await expect(code(9, 0), code(5, 0), ['rejected', '', '"aaaaaa"']);
     await expect(code(9, 0), code(9, 1), ['changed', '', '"a"', /^1 is now 2$/]);
+    // One that fails for this reason does not keep the rest from being compared.
+    const parsed = (most: number) => z.object({ a: z.string().transform((text: string) => JSON.parse(isCode(text))), n: z.number().max(most) });
+    await expect(parsed(9), parsed(5), ['rejected', 'n', '{"a":"a","n":6}']);
+  });
+
+  test(version + ': what a rule uses while another one waits', async () => {
+    const { isFree }: any = standIn('a-package');
+    const next = (name: unknown) => z.object({ host: z.string().refine(async (text: string) => (await null, isFree(text))), name });
+    const rule = (isFit: (text: string) => boolean) => next(z.string().refine(async (text: string) => (await null, await null, await null, isFit(text))));
+    await expect(rule(() => true), rule((text) => text !== 'a'), ['rejected', 'name', '{"host":"a","name":"a"}']);
+    const made = (more: string) => next(z.string().transform(async (text: string) => (await null, await null, await null, text + more)));
+    await expect(made(''), made('!'), ['changed', 'name', '{"host":"a","name":"a"}', /^"a" is now "a!"$/]);
   });
 
   test(version + ': nor what a schema falls back to because of such a rule', async () => {
