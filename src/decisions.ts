@@ -1,6 +1,6 @@
 import { types } from 'node:util';
 import { isSchema } from './model.ts';
-import { labelIn, labels, standIn, textOf, touch } from './stand-in.ts';
+import { isGuessed, labelIn, labels, standIn, textOf, touch } from './stand-in.ts';
 
 /**
  * Takes note of what the code of the project asks of stand-ins while its modules load. See questions.ts for where these
@@ -130,7 +130,7 @@ let [list, length]: [unknown, number] = [undefined, 0];
 const labelOf = (value: unknown): string | undefined => (typeof value === 'function' ? labels.get(value) : typeof value === 'string' ? labelIn(value) : undefined);
 
 /** What was in a list, in a set or in the names of a map when it had this size, and how many more of them to look at. */
-const held = new WeakMap<object, { size: number; label: string | undefined; left: number }>();
+const held = new WeakMap<object, { size: number; label: string | undefined; guess: string | undefined; left: number }>();
 
 /** To go through all of it takes too long if that is done over and over again, while it grows or shrinks. */
 const MOST = 100_000;
@@ -139,28 +139,41 @@ const MOST = 100_000;
  * Takes what is about to be asked whether it has something in it. The answer does not show that a stand-in is one of these.
  * If all of it is a stand-in, then so is the answer.
  */
-function lookIn(value: unknown): unknown {
+function lookIn(value: unknown, isCounted = false): unknown {
   if (typeof value === 'string') return look(value);
   if (actual(value) !== value) return lookIn(look(value));
   const size = sizeOf(value);
   if (size === undefined || (value === list && size === length)) return value;
   let known = held.get(value as object);
-  if (!known) held.set(value as object, (known = { size: -1, label: undefined, left: MOST }));
+  if (!known) held.set(value as object, (known = { size: -1, label: undefined, guess: undefined, left: MOST }));
   if (known.size !== size) {
     known.size = size;
     if ((known.left -= size) >= 0) {
-      known.label = undefined;
-      for (const one of itemsOf(value)) if ((known.label = labelOf(one)) !== undefined) break;
+      known.label = known.guess = undefined;
+      for (const one of itemsOf(value)) {
+        const label = labelOf(one);
+        known.label ??= label;
+        if (label === undefined || (actual(one) === one && !isGuessed(one))) continue;
+        known.guess = label;
+        break;
+      }
     }
   }
   if (known.label === undefined) {
     [list, length] = [value, size];
     return value;
   }
+  if (isCounted) {
+    if (known.guess !== undefined) note(known.guess, true);
+    return value;
+  }
   note(known.label, false);
   // Nothing is found by a guess either.
   return Array.isArray(value) && (known.left -= size) >= 0 ? value.map(actual) : value;
 }
+
+/** Takes what is about to be counted. Only a guess can be there in the place of more, or of nothing. */
+const count = (value: unknown): unknown => lookIn(look(value), true);
 
 /** A class of the project that is a set or a map can have methods of its own under these names, and those do as they like. */
 const [sizeOfSet, sizeOfMap] = [Set, Map].map(({ prototype }) => Object.getOwnPropertyDescriptor(prototype, 'size')!.get!);
@@ -189,6 +202,18 @@ function ownKeys(value: unknown): unknown {
   const isGuess = (one: unknown) => actual(one) !== one;
   if (!Array.isArray(items) || !items.some((one) => isGuess(one) || (Array.isArray(one) && isGuess(one[0])))) return items;
   return items.map((one) => (Array.isArray(one) ? [own(one[0]), ...one.slice(1)] : own(one)));
+}
+
+/**
+ * Takes a list that is about to become a part of a longer one. What is in it shows that a stand-in has decided about it. If
+ * that is nothing, there is a guess in it now. When Zod cannot do with any of that, it is because of the package.
+ */
+function items(value: unknown): unknown {
+  if (actual(value) === value) return value;
+  const label = labelOf(value)!;
+  statement.first ??= label;
+  const all = [...(value as Iterable<unknown>)];
+  return all.length ? all : [guess(label, undefined)];
 }
 
 /** Takes a value after a variable has got it back. There is no other way to ask for what n++ is about to change. */
@@ -236,4 +261,4 @@ function changed(value: unknown): unknown {
   return other !== value && typeof value === 'object' && value !== null && (types.isProxy(value) || !isSchema(value)) ? other : value;
 }
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __own: own, __ownKeys: ownKeys, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: changed });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: changed });

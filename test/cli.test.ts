@@ -477,6 +477,57 @@ export const pattern = z.string().regex(new RegExp(\`^v\${base}$\`));
   }
 });
 
+test('what a package may have added to a list of choices', () => {
+  const source = (zod: string, more: string) => `import { z } from '${zod}';
+import { flags } from 'choice-kit';
+const isNew = () => !flags.old, picked = flags.old ? [] : [${more}], pushed = [], given = ['a'], handed = ['a'];
+function isOpen() { return flags.open; }
+if (!flags.old) pushed.push(${more});
+flags.old || given.push(${more});
+[${more}].forEach((kind) => flags.old || handed.push(kind));
+export const chosen = z.enum(['a', ...(flags.old ? [] : [${more}])]);
+export const stored = z.enum(['a', ...picked]);
+export const added = z.enum(['a', ...pushed]);
+export const either = z.enum(given);
+export const each = z.enum(handed);
+export const filtered = z.enum(['a', ...[${more}].filter(() => !flags.old)]);
+export const named = z.enum(['a', ...[${more}].filter(isNew)]);
+export const open = z.enum(['a', ${more}].filter(isOpen));
+export const union = z.union([z.literal('a'), ...(flags.old ? [] : [z.enum([${more}])])]);
+export const few = z.array(z.string()).max(stored.options.length);
+export const keys = z.array(z.string()).max(Object.keys(stored.enum).length);
+`;
+  const names = ['chosen', 'stored', 'added', 'either', 'each', 'filtered', 'named', 'open', 'union'];
+  for (const zod of ['zod', 'zod/v3']) {
+    const root = repository({ 'a.js': source(zod, "'b', 'c'") }, { 'a.js': source(zod, "'b'") });
+    const missing = json(root, '--base', 'main');
+    assert.deepEqual([missing.findings, missing.notChecked], [[], ['Rules that use choice-kit, which is not installed: chosen, stored, added and 8 more']]);
+    put({ 'node_modules/choice-kit/index.js': 'exports.flags = { old: false, open: true };\n' }, root);
+    const { findings, notChecked } = json(root, '--base', 'main');
+    assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [[...names.map((name) => name + ' "c"'), 'few ["a","a","a"]', 'keys ["a","a","a"]'], []]);
+  }
+});
+
+test('a list of choices that Zod can only do with once a package is loaded', () => {
+  const source = (most: number) => `import { z } from 'zod/v3';
+import { flags } from 'choice-kit';
+const more = flags.on ? [z.object({ type: z.literal('b') })] : [], none = flags.on ? [] : more;
+const first = z.object({ type: z.literal('a'), name: z.string().max(${most}) });
+export const event = z.discriminatedUnion('type', [first, ...more]);
+export const other = z.discriminatedUnion('type', [first, ...none]);
+`;
+  const root = repository({ 'a.js': source(9) }, { 'a.js': source(5) });
+  assert.deepEqual(json(root, '--base', 'main').notChecked, ['Schemas from choice-kit, which is not installed: event, other']);
+  put({ 'node_modules/choice-kit/index.js': 'exports.flags = { on: true };\n' }, root);
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [['first', 'event', 'other'].map((name) => name + ' {"type":"a","name":"aaaaaa"}'), []]);
+});
+
+test('something in a list of choices that is not a list', () => {
+  const root = repository({ 'a.js': "import { z } from 'zod';\nimport { more } from './more.js';\nexport const kind = z.enum(['a', ...more]);\n", 'more.js': "export const more = ['b'];\n" }, { 'more.js': 'export const more = undefined;\n' });
+  assert.deepEqual(json(root, '--base', 'main').notChecked, ['Schemas from a.js, where something failed (it is not iterable): kind']);
+});
+
 test('a statement that fails after a package has decided something', () => {
   const source = (most: number) => `import { z } from 'zod';\nimport { flags } from 'choice-kit';\nif (flags.live) throw new Error('no database');\nexport const name = z.string().max(${most});\n`;
   const root = repository({ 'a.js': source(9) }, { 'a.js': source(5) });

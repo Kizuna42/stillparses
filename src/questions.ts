@@ -16,6 +16,8 @@ export interface Names {
   natives: Pick<ReadonlySet<string>, 'has'>;
   /** Variables of the project, which another value can be given to. */
   variables: Pick<ReadonlySet<string>, 'has'>;
+  /** Functions whose answer is a condition somewhere. */
+  judges: Pick<ReadonlySet<string>, 'has'>;
 }
 
 interface Edit {
@@ -61,7 +63,12 @@ const COUNT = /^(?:at|charAt|charCodeAt|codePointAt|slice|splice|substring|subst
 const CASE = /^to(?:Locale)?(?:Upper|Lower)Case$/;
 
 /** Methods that are given a function to ask about each item. */
-const FILTER = /^(?:filter|some|every|find(?:Last)?(?:Index)?)$/;
+const FILTERS = 'filter|some|every|find(?:Last)?(?:Index)?';
+const FILTER = new RegExp(`^(?:${FILTERS})$`);
+
+/** What one of these is given by name, as in roles.filter(isKnown). */
+const NAMED = new RegExp(`\\.(?:${FILTERS})\\(([\\w$]+)[,)]`, 'g');
+export const judgesIn = (code: string): string[] => Array.from(code.matchAll(NAMED), ([, name]) => name!);
 
 /** Methods of a schema that are given names of fields. */
 const MASK = /^(?:pick|omit|partial|required|deepPartial)$/;
@@ -82,15 +89,19 @@ const CHOICES = /^(?:enum|nativeEnum|literal|union|discriminatedUnion)$/;
 const ZOD = /^z(?:od)?\d*$/i;
 
 /** Finds the questions in a statement, in a function or in an expression. In a function, a value is not divided into parts. */
-export function questions(root: Node, code: string, { packages, natives, variables }: Names): Questions {
+export function questions(root: Node, code: string, { packages, natives, variables, judges: known }: Names): Questions {
   const all: { node: Node; parent: number }[] = [];
   /** Which function to call with a value: __look() if a stand-in would not show in what comes of it, and otherwise __own(). */
   const asked = new Map<Node, string>();
   const parts = new Set<Node>();
   /** Conditions within a condition, places that get a value, and lists and patterns of which Zod knows what to do. */
   const passed = new Set<Node>();
+  /** What is spread into a list that Zod gets. */
+  const spread = new Set<Node>();
   /** What stands behind "new". A call around a part of it would take its place. */
   const fixed = new Set<Node>();
+  /** What comes of a statement. Nobody takes that, so in a || b it cannot show who decided whether b runs. */
+  const dropped = new Set([root]);
   /** Functions whose answer is a condition. */
   const judges = new Set<Node>();
   const [assigned, changed] = [new Set<string>(), new Set<string>()];
@@ -150,6 +161,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     }
   };
   const askJudge = (one: Node) => void (!FUNCTION.test(one.type) ? ask(one) : one.expression ? condition(one.body) : judges.add(one));
+  const define = (target: Node | null, value: Node | null) => void (value && FUNCTION.test(value.type) && known.has(target?.name) && askJudge(value));
   // Nothing is asked in a function before somebody calls it. What a class is called comes from the variable, unless there is a call in between.
   const divide = (node: Node) => void (!FUNCTION.test(node.type) && node.type !== 'ClassExpression' && parts.add(node));
   const changes = (node: Node) => {
@@ -176,7 +188,10 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     if (CONVERT.test(full)) return passed.has(node) ? undefined : given.forEach(askEach);
     if (isNative(callee)) given.forEach((one) => ask(one, OWN));
     if (name !== undefined && MASK.test(name)) given.forEach(askEach);
-    if (name === 'forEach') askOwner(callee.object);
+    if (name === 'forEach') {
+      askOwner(callee.object);
+      if (given[0]?.expression) dropped.add(given[0].body);
+    }
     if (!isOut && name !== undefined) {
       if (SEARCH.test(name)) given.slice(0, 1).forEach((one) => ask(one));
       if (FILTER.test(name)) given.slice(0, 1).forEach(askJudge);
@@ -212,6 +227,8 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     };
 
     switch (node.type) {
+      case 'FunctionDeclaration':
+        return define(node.id, node);
       case 'IfStatement':
       case 'WhileStatement':
       case 'DoWhileStatement':
@@ -219,9 +236,12 @@ export function questions(root: Node, code: string, { packages, natives, variabl
       case 'ConditionalExpression':
         if (node.test) condition(node.test);
         return;
+      case 'ExpressionStatement':
+        return void dropped.add(node.expression);
       case 'LogicalExpression':
         if (passed.has(node)) return;
-        if (node.operator === '&&') return condition(node.left);
+        if (dropped.has(node)) dropped.add(node.right);
+        if (node.operator === '&&' || dropped.has(node)) return condition(node.left);
         // What comes of the others is one of the values itself. In a || b || c, there is no need for a call around a || b.
         for (let left: Node = node.left; ; left = left.right) if (left.type !== 'LogicalExpression') return ask(left, OWN);
       case 'UnaryExpression':
@@ -247,6 +267,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
         askSelf(node.argument, '__look');
         return writes(node.argument);
       case 'AssignmentExpression': {
+        define(node.left, node.right);
         writes(node.left);
         if (isPattern(node.left)) return ask(node.right, OWN);
         if (node.operator === '=') return void ((!owner || variables.has(rootOf(node.left).name)) && divide(node.right));
@@ -255,14 +276,19 @@ export function questions(root: Node, code: string, { packages, natives, variabl
         return /^(?:&&|\|\||\?\?)=$/.test(node.operator) ? undefined : ask(node.right, by);
       }
       case 'VariableDeclarator':
+        define(node.id, node.init);
         writes(node.id);
         if (!node.init) return;
         if (isPattern(node.id)) return ask(node.init, OWN);
         return void (!owner && divide(node.init));
       case 'ArrayExpression':
         for (const one of node.elements as (Node | null)[]) {
-          if (one?.type === 'SpreadElement' && !passed.has(node)) ask(one.argument);
-          else if (one && !owner) divide(one.type === 'SpreadElement' ? one.argument : one);
+          if (one?.type !== 'SpreadElement') one && !owner && divide(one);
+          else if (!passed.has(node)) ask(one.argument);
+          else {
+            spread.add(one.argument);
+            if (!owner) divide(one.argument);
+          }
         }
         return;
       case 'ObjectExpression':
@@ -278,7 +304,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
         if (node.optional) ask(node.object, OWN);
         // Nothing but the object itself has a private field.
         if (node.property.type === 'PrivateIdentifier') askOwner(node.object, OWN);
-        return isLength(node) ? askOwner(node.object) : undefined;
+        return isLength(node) ? askOwner(node.object, passed.has(node) ? undefined : '__count') : undefined;
       case 'ClassDeclaration':
       case 'ClassExpression':
         if (node === root && node.id) assigned.add(node.id.name);
@@ -317,10 +343,11 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     // A variable that does not exist has a type, but it cannot be read.
     if (isType) ends.push({ at: end, text: ',()=>' + argument.name + ')' });
     if (asked.has(node) || isPart(index)) ends.push({ at: end, text: '))' });
+    if (spread.has(node)) ends.push({ at: end, text: '))' });
     if (parent >= 0 && isOpen[index] && !isPart(index) && !FUNCTION.test(type)) isOpen[parent] = true;
   }
   const starts = all.flatMap(({ node }, index): Edit[] => {
-    const text = (asked.has(node) ? asked.get(node) + '((' : isPart(index) ? '__part(__open(),(' : '') + (node.operator === 'typeof' && node.argument.type === 'Identifier' ? '__typeOf(' : '');
+    const text = (spread.has(node) ? '__items((' : '') + (asked.has(node) ? asked.get(node) + '((' : isPart(index) ? '__part(__open(),(' : '') + (node.operator === 'typeof' && node.argument.type === 'Identifier' ? '__typeOf(' : '');
     return text ? [{ at: node.start, text: (/[\w$]/.test(code[node.start - 1] ?? '') ? ' ' : '') + text }] : [];
   });
   // Where one ends and another one begins, the first one comes first. This keeps the order of those at the same place.

@@ -438,7 +438,7 @@ function reasonOf(error: unknown): string {
   if (code === 'ERR_ACCESS_DENIED' || (code === 'MODULE_NOT_FOUND' && resource)) return 'it needs ' + (resource ? access + resource.replace(/^\\\\\?\\/, '') : permission);
   if (Array.isArray(issues) && issues[0]) return (issues[0].path.length ? showPath(issues[0].path) + ': ' : '') + issues[0].message;
   // An error can name the code that it comes from. The calls in there are from questions.ts.
-  return explained(String((error as Error)?.message ?? error).split('\n')[0]!).replace(/(')?\b__(?:look|lookIn|own|ownKeys|part)\(\.\.\.\)\1/g, 'it').slice(0, 200);
+  return explained(String((error as Error)?.message ?? error).split('\n')[0]!).replace(/(')?\b__(?:count|items|look|lookIn|own|ownKeys|part)(?:\(\.\.\.\)\1| is not a function or its return value(?= is not iterable))/g, 'it').slice(0, 200);
 }
 
 function settles(promise: Promise<void>, time: number): Promise<boolean> {
