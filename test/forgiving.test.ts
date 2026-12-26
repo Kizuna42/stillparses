@@ -141,6 +141,15 @@ switch (kit.mode) { case 'wide': most = 2; }
   assert.equal(Object.keys(exports).length, 17);
 });
 
+test('how many there are is only in doubt where a stand-in has decided about one of them', async () => {
+  Object.assign(globalThis, { kit: standIn('kit') });
+  const { exports, failures } = await load({ 'a.ts': `const kinds = ['a', kit.on ? 'b' : 'c'], tools = [kit.one, kit.two];
+export const any = kit.list.length, both = tools.length, open = kinds.length;
+` });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(Object.entries(exports).map(([name, value]) => [name, actual(value), standInLabel(value)]), [['any', 0, 'kit'], ['both', 2, undefined], ['open', 2, 'kit']]);
+});
+
 test('the code goes on with the value that there was after a stand-in has decided about it', async () => {
   Object.assign(globalThis, { kit: standIn('kit') });
   const { exports, failures } = await load({ 'a.ts': `const make = (most) => (kit.on ? { most, names: ['a', 'b'], more: { c: 1 } } : {});

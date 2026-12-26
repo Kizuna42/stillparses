@@ -494,15 +494,17 @@ export const filtered = z.enum(['a', ...[${more}].filter(() => !flags.old)]);
 export const named = z.enum(['a', ...[${more}].filter(isNew)]);
 export const open = z.enum(['a', ${more}].filter(isOpen));
 export const union = z.union([z.literal('a'), ...(flags.old ? [] : [z.enum([${more}])])]);
+export const few = z.array(z.string()).max(stored.options.length);
+export const keys = z.array(z.string()).max(Object.keys(stored.enum).length);
 `;
   const names = ['chosen', 'stored', 'added', 'either', 'each', 'filtered', 'named', 'open', 'union'];
   for (const zod of ['zod', 'zod/v3']) {
     const root = repository({ 'a.js': source(zod, "'b', 'c'") }, { 'a.js': source(zod, "'b'") });
     const missing = json(root, '--base', 'main');
-    assert.deepEqual([missing.findings, missing.notChecked], [[], ['Rules that use choice-kit, which is not installed: chosen, stored, added and 6 more']]);
+    assert.deepEqual([missing.findings, missing.notChecked], [[], ['Rules that use choice-kit, which is not installed: chosen, stored, added and 8 more']]);
     put({ 'node_modules/choice-kit/index.js': 'exports.flags = { old: false, open: true };\n' }, root);
     const { findings, notChecked } = json(root, '--base', 'main');
-    assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [names.map((name) => name + ' "c"'), []]);
+    assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [[...names.map((name) => name + ' "c"'), 'few ["a","a","a"]', 'keys ["a","a","a"]'], []]);
   }
 });
 
@@ -519,6 +521,11 @@ export const other = z.discriminatedUnion('type', [first, ...none]);
   put({ 'node_modules/choice-kit/index.js': 'exports.flags = { on: true };\n' }, root);
   const { findings, notChecked } = json(root, '--base', 'main');
   assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [['first', 'event', 'other'].map((name) => name + ' {"type":"a","name":"aaaaaa"}'), []]);
+});
+
+test('something in a list of choices that is not a list', () => {
+  const root = repository({ 'a.js': "import { z } from 'zod';\nimport { more } from './more.js';\nexport const kind = z.enum(['a', ...more]);\n", 'more.js': "export const more = ['b'];\n" }, { 'more.js': 'export const more = undefined;\n' });
+  assert.deepEqual(json(root, '--base', 'main').notChecked, ['Schemas from a.js, where something failed (it is not iterable): kind']);
 });
 
 test('a statement that fails after a package has decided something', () => {

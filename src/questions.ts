@@ -304,7 +304,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
         if (node.optional) ask(node.object, OWN);
         // Nothing but the object itself has a private field.
         if (node.property.type === 'PrivateIdentifier') askOwner(node.object, OWN);
-        return isLength(node) ? askOwner(node.object) : undefined;
+        return isLength(node) ? askOwner(node.object, passed.has(node) ? undefined : '__count') : undefined;
       case 'ClassDeclaration':
       case 'ClassExpression':
         if (node === root && node.id) assigned.add(node.id.name);
