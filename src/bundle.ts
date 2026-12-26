@@ -1,5 +1,5 @@
 import { build, transform, type BuildOptions, type Message, type OnResolveArgs, type OnResolveResult, type Plugin, type PluginBuild } from 'esbuild';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -89,7 +89,8 @@ export async function bundle(tree: Tree, entries: string[], outdir: string, real
     const news = errors.map((error) => isNews(tree, result, before, error));
     if (result.broken.size > before.broken.size || news.includes(true)) continue;
     if (!errors.length) return result;
-    throw new Error('esbuild could not compile the project: ' + errors[0]!.text);
+    const [{ text, location }] = errors as [Message];
+    throw new Error('esbuild could not compile the project: ' + (location ? location.file + ': ' : '') + text);
   }
 }
 
@@ -211,8 +212,10 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
             const text = await readFile(path, 'utf8');
             const source = isVague ? text.replace(VAGUE, 'globalThis.__standIn(') : text;
             const contents = isEntry ? await instrument(source, path, file) : source;
-            if (isDecorated) return { contents: (await transform(contents, { loader: loaderFor(path), jsx: 'automatic', logLevel: 'silent', tsconfigRaw: { compilerOptions: { experimentalDecorators: true } } })).code, loader: 'js' };
-            return { contents, loader: /\.[cm]?js$/.test(path) ? 'jsx' : 'default' };
+            // What a file imports is next to the file itself, and not next to a link that leads to it.
+            const resolveDir = dirname(realpathSync(path));
+            if (isDecorated) return { contents: (await transform(contents, { loader: loaderFor(path), jsx: 'automatic', logLevel: 'silent', tsconfigRaw: { compilerOptions: { experimentalDecorators: true } } })).code, loader: 'js', resolveDir };
+            return { contents, loader: /\.[cm]?js$/.test(path) ? 'jsx' : 'default', resolveDir };
           } catch (error) {
             result.broken.set(file, problemOf(error as Error & { errors?: Message[] }));
           }
@@ -233,7 +236,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
       // Of a broken file it still matters what it imports, because that tells whether a change concerns it.
       esbuild.onLoad({ filter: /.*/, namespace: 'broken' }, async ({ path }) => {
         const file = shown(path);
-        const source = await readFile(join(tree.root, file), 'utf8');
+        const source = await readFile(join(tree.root, file), 'utf8').catch(() => '');
         const imports = [...source.matchAll(IMPORT)].map(([, , from]) => '() => require(' + JSON.stringify(from) + ');\n');
         return { contents: 'module.exports = globalThis.__broken(' + JSON.stringify(file) + ', ' + JSON.stringify(result.broken.get(file)) + ');\n' + imports.join(''), loader: 'js', resolveDir: dirname(join(tree.root, file)) };
       });
@@ -249,7 +252,8 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     const imported = { resolveDir, kind, pluginData: PASS };
     // A module that is to be compared is asked for by its path. Nothing takes its place, whatever that looks like and wherever a link leads.
     if (importer === '<stdin>') {
-      const file = own(tree, path);
+      const file = own(tree, path)!;
+      if (!existsSync(path)) result.broken.set(file, 'it is a link to a file that is not there');
       const found = await esbuild.resolve(path, imported);
       return special(importer, file) ?? (!found.errors.length && own(tree, found.path) === file ? undefined : { path });
     }
@@ -314,8 +318,8 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
       // Without an installed Zod, a project that asks for version 3 gets the copy that version 4 carries.
       const three = place === HERE && path === 'zod' && workspace.wantsZod3(resolveDir);
       const found = await esbuild.resolve(three ? 'zod/v3' : path, { ...options, resolveDir: place });
-      if (!found.path) continue;
-      const name = version(found.path, three);
+      const name = found.path && version(found.path, three);
+      if (!name) continue;
       if (place !== HERE || !result.zod.has(name)) result.zod.set(name, { version: name, installed: place !== HERE });
       if (!libraries.has(found.path)) libraries.set(found.path, 'zod' + libraries.size);
       return { path: libraries.get(found.path)!, namespace: 'zod' };
@@ -346,9 +350,14 @@ const PASS = Symbol('Leave this one to esbuild');
 const HIDDEN = '?';
 const shown = (path: string) => (path.endsWith(HIDDEN) ? path.slice(0, -HIDDEN.length) : path);
 
-function version(path: string, three: boolean): string {
+/** Undefined if the installed one is damaged. */
+function version(path: string, three: boolean): string | undefined {
   const root = path.slice(0, path.lastIndexOf(join('node_modules', 'zod')) + join('node_modules', 'zod').length);
-  return three ? '3' : (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string }).version;
+  try {
+    return three ? '3' : (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string }).version;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The name of the package that an import asks for. Aliases such as @/lib/db and relative paths stay as they are. */

@@ -322,13 +322,34 @@ test('modules with a path, or a file next to them, that esbuild does not get alo
   put({ 'b/one/user.ts': 'export const User = z.string(;\n' }, root);
   assert.equal(run(root, 'a', 'b', '--only', 'one/').code, 2);
   assert.deepEqual(json(root, 'a', 'b', '--only', 'one/').notChecked, ['one/user.ts did not load: Unexpected ";" in line 1']);
-  if (!posix) return;
-  // Nor is one that is somewhere else, where a link leads.
-  const user = (most: number) => "import { z } from 'zod';\nexport const Linked = z.string().max(" + most + ');\n';
-  put({ 'shared/one.ts': user(9), 'shared/two.ts': user(5) }, root);
-  symlinkSync('../shared/one.ts', join(root, 'a/linked.ts'));
-  symlinkSync('../shared/two.ts', join(root, 'b/linked.ts'));
-  assert.deepEqual(brief(json(root, 'a', 'b', '--only', 'Linked')), ['rejected Linked linked.ts:2  "aaaaaa"']);
+  // If it is Zod that is damaged, the copy that comes with stillparses takes its place.
+  const user = (most: number) => "import { z } from 'zod';\nexport const User = z.string().max(" + most + ');\n';
+  const damaged = json(put({ 'old.ts': user(9), 'new.ts': user(5), 'node_modules/zod/package.json': '{"name":"zod",\n', 'node_modules/zod/index.js': '' }), 'old.ts', 'new.ts');
+  assert.deepEqual(brief(damaged), ['rejected User new.ts:2  "aaaaaa"']);
+  assert.match(damaged.notChecked.join(), /^Zod is not installed here/);
+  // Without its own settings, a project cannot be compiled at all.
+  const { code, err } = run(put({ 'a/tsconfig.json': '{', 'a/user.ts': user(9), 'b/user.ts': user(5) }), 'a', 'b');
+  assert.deepEqual([code, /tsconfig\.json: Expected/.test(err)], [2, true], err);
+});
+
+test('a module that a link leads to, outside of the project', { skip: process.platform === 'win32' && 'git makes files out of links' }, () => {
+  const limits = (most: number) => 'export const MAX = ' + most + ';\n';
+  const files = { 'linked.ts': "import { z } from 'zod';\nimport { MAX } from './limits';\nexport const Linked = z.string().max(MAX);\n" };
+  const root = installZod(put({ ...prefixed('one', { ...files, 'limits.ts': limits(9) }), ...prefixed('two', { ...files, 'limits.ts': limits(5) }), 'a/limits.ts': limits(4), 'b/limits.ts': limits(4) }));
+  symlinkSync('../one/linked.ts', join(root, 'a/linked.ts'));
+  symlinkSync('../two/linked.ts', join(root, 'b/linked.ts'));
+  assert.deepEqual(brief(json(root, 'a', 'b')), ['rejected Linked linked.ts:3  "aaaaaa"']);
+  // From the place where an older commit is put, there may be nothing at the end of it.
+  const app = join(root, 'a');
+  const user = (most: number) => "import { z } from 'zod';\nexport const User = z.string().max(" + most + ');\n';
+  put({ 'user.ts': user(9) }, app);
+  git(app, 'init', '-q');
+  git(app, 'add', '-A');
+  git(app, 'commit', '-qm', 'one');
+  put({ 'linked.ts': null }, app);
+  put({ 'linked.ts': user(9).replace('User', 'Linked'), 'user.ts': user(5) }, app);
+  const found = json(app, '--base', 'HEAD');
+  assert.deepEqual([brief(found), found.notChecked], [['rejected User user.ts:2  "aaaaaa"'], ['linked.ts did not load in the old version: it is a link to a file that is not there']]);
 });
 
 test('several schemas in one place', () => {
