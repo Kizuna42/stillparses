@@ -151,9 +151,11 @@ function lookIn(value: unknown, isCounted = false): unknown {
     if ((known.left -= size) >= 0) {
       known.label = known.guess = undefined;
       for (const one of itemsOf(value)) {
-        known.label ??= labelOf(one);
-        if (actual(one) !== one || isGuessed(one)) known.guess = labelOf(one);
-        if (known.guess !== undefined) break;
+        const label = labelOf(one);
+        known.label ??= label;
+        if (label === undefined || (actual(one) === one && !isGuessed(one))) continue;
+        known.guess = label;
+        break;
       }
     }
   }
