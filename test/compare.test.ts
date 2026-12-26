@@ -582,6 +582,15 @@ test('a rule that takes ever longer for a longer text', async () => {
   assert.ok(performance.now() - began < 10_000);
 });
 
+test('a rule that does nothing but wait when a text is long', async () => {
+  const text = (most: number) => z.string().max(100_000).refine((text) => {
+    if (text.length > 1_000) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
+    return text.length <= most;
+  });
+  const { findings, stopped } = await run(z.object({ name: text(9) }), z.object({ name: text(5) }), { constants: [9, 5] });
+  assert.deepEqual([findings.map(({ path, payload }) => path + ' ' + payload), stopped], [['name {"name":"aaaaaa"}'], true]);
+});
+
 test('a machine that is busy with something else for a moment', async () => {
   const text = (most: number) => {
     let paused = false;
