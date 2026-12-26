@@ -69,14 +69,14 @@ function protect(statement: Node, code: string, file: string): string | undefine
     const { expression } = statement;
     const parts: Node[] = expression.type === 'SequenceExpression' ? expression.expressions : [expression];
     return parts.map((part) => {
-      const defines = part.type === 'AssignmentExpression' && part.operator === '=' ? targets(part.left) : [];
+      const defines = part.type === 'AssignmentExpression' && part.operator === '=' ? variables(part.left) : [];
       return defines.length && HARMLESS.test(part.right.type) ? source(part) + ';' : attempt('(' + source(part) + ');', defines);
     }).join('\n');
   }
   // The modules that esbuild leaves as they are, because they use require().
   if (statement.type === 'VariableDeclaration') {
     return (statement.declarations as Node[]).map(({ id, init }) => {
-      const names = targets(id);
+      const names = variables(id);
       if (!init || HARMLESS.test(init.type)) return (statement.kind === 'const' ? 'let' : statement.kind) + ' ' + source(id) + (init ? ' = ' + source(init) : '') + ';';
       return (statement.kind === 'var' ? 'var ' : 'let ') + names.join(', ') + '; ' + attempt('(' + source(id) + ' = (' + source(init, 'kept') + '));', names);
     }).join('\n');
@@ -99,6 +99,15 @@ function careful(node: Node, code: string, part?: Part): string {
     return outcome(test, '?(' + one + '):(' + other + ')');
   }
   if (node.type === 'LogicalExpression' && part !== 'looked at') return outcome(careful(node.left, code), node.operator + '(' + careful(node.right, code, part) + ')');
+  if (node.type === 'IfStatement') {
+    const { places, returns } = decided(node, code);
+    if (returns || places.length) {
+      const [test, one, other] = [careful(node.test, code, node.test.type === 'LogicalExpression' ? 'looked at' : undefined), careful(node.consequent, code), node.alternate ? ' else ' + careful(node.alternate, code) : ''];
+      const guess = places.map((place) => place + '=__it;').join('') + (returns ? 'return __it' : '');
+      const branches = 'if(__it)' + one + other + ';';
+      return '{const __known=__isKnown(__uses(),(' + test + ')),__it=__outcome();' + (returns ? 'if(!__known){' + guess + '}' + branches : branches + 'if(!__known){' + guess + '}') + '}';
+    }
+  }
 
   let [text, done] = ['', node.start];
   for (const child of children(node)) {
@@ -108,12 +117,13 @@ function careful(node: Node, code: string, part?: Part): string {
     done = child.end;
   }
   text += code.slice(done, node.end);
-  if (part === 'looked at' && !SIMPLE.test(node.type) && node.name !== 'undefined') return '__look(' + text + ')';
+  // Without the space, it can end up next to a word such as "in".
+  if (part === 'looked at' && !SIMPLE.test(node.type) && node.name !== 'undefined') return ' __look(' + text + ')';
   return part === 'kept' && isOperation(node) ? '(__isKnown(__uses(),(' + text + ')),__outcome())' : text;
 }
 
 /** What is no stand-in, or what has been looked at further in. */
-const SIMPLE = /^(?:Literal|TemplateLiteral|(?:Array|Object|New|Class|Function|ArrowFunction|Unary|Binary|Update|Logical|Sequence)Expression)$/;
+const SIMPLE = /^(?:Literal|TemplateLiteral|PrivateIdentifier|(?:Array|Object|New|Class|Function|ArrowFunction|Unary|Binary|Update|Logical|Sequence)Expression)$/;
 
 /** Operators that do not tell a stand-in that it is an operand. */
 const SILENT = /^(?:[!=]==?|in|instanceof)$/;
@@ -127,6 +137,8 @@ function partOf(child: Node, parent: Node, part: Part | undefined): Part | undef
       return child === parent.test ? 'looked at' : undefined;
     case 'SwitchStatement':
       return child === parent.discriminant ? 'looked at' : undefined;
+    case 'SwitchCase':
+      return child === parent.test ? 'looked at' : undefined;
     case 'UnaryExpression':
       return parent.operator === '!' ? 'looked at' : undefined;
     case 'BinaryExpression':
@@ -160,6 +172,8 @@ function isOperation(node: Node): boolean {
       return !/^(?:typeof|void|delete)$/.test(node.operator) && !isConstant(node);
     case 'MemberExpression':
       return !node.computed && /^(?:length|size)$/.test(node.property.name);
+    case 'ChainExpression':
+      return isOperation(node.expression);
     default:
       return false;
   }
@@ -169,16 +183,47 @@ function isConstant(node: Node): boolean {
   return node.type === 'Literal' || (node.type === 'UnaryExpression' && isConstant(node.argument)) || (node.type === 'BinaryExpression' && isConstant(node.left) && isConstant(node.right));
 }
 
+/** What depends on the condition of an if statement: the variables and fields that it sets, and what the function returns. */
+function decided({ consequent, alternate }: Node, code: string): { places: string[]; returns: boolean } {
+  const [places, own] = [[] as Node[], new Set<string>()];
+  let returns = false;
+  const visit = (node: Node) => {
+    if (/^(?:Function|Class)Declaration$/.test(node.type)) own.add(node.id.name);
+    if (/Function|Class/.test(node.type)) return;
+    if (node.type === 'ReturnStatement') returns ||= !!node.argument;
+    else if (node.type === 'AssignmentExpression') places.push(...targets(node.left));
+    else if (node.type === 'UpdateExpression') places.push(...targets(node.argument));
+    else if (node.type === 'VariableDeclaration') {
+      const all = (node.declarations as Node[]).map(({ id }) => id);
+      if (node.kind === 'var') places.push(...all.flatMap(targets));
+      else for (const name of all.flatMap(variables)) own.add(name);
+    }
+    children(node).forEach(visit);
+  };
+  for (const node of [consequent, alternate]) if (node) visit(node);
+  // The others mean something else outside of the statement, or have to be computed first.
+  const isPlace = ({ type, name, object, property, computed }: Node): boolean => {
+    if (type === 'MemberExpression') return isPlace(object) && (!computed || isPlace(property));
+    return type === 'Identifier' ? !own.has(name) : type === 'ThisExpression' || type === 'Literal';
+  };
+  return { places: [...new Set(places.filter(isPlace).map(({ start, end }) => code.slice(start, end)))], returns };
+}
+
 /** The nodes in a node, in the order of the code. */
 function children(node: Node): Node[] {
   return Object.values(node).flat().filter((value) => typeof value?.type === 'string').sort((a: Node, b: Node) => a.start - b.start);
 }
 
-/** The variables that an assignment sets. */
-function targets(pattern: Node | null): string[] {
+function variables(pattern: Node): string[] {
+  return targets(pattern).flatMap(({ type, name }) => (type === 'Identifier' ? [name as string] : []));
+}
+
+/** The variables and fields that an assignment sets. */
+function targets(pattern: Node | null): Node[] {
   switch (pattern?.type) {
     case 'Identifier':
-      return [pattern.name];
+    case 'MemberExpression':
+      return [pattern];
     case 'ObjectPattern':
       return pattern.properties.flatMap((property: Node) => targets(property.type === 'RestElement' ? property.argument : property.value));
     case 'ArrayPattern':

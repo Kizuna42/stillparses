@@ -133,12 +133,8 @@ export class Reader {
     guesses.push(guess);
   }
 
-  /** The fields of an object. One with the name of a stand-in is as good as one itself, whatever has been made of it. */
   #fields(shape: Record<string, Schema>): Map<string, () => Model> {
-    return new Map(Object.entries(shape).map(([key, inner]) => {
-      const label = standInLabel(key);
-      return [key, () => this.read(label === undefined ? inner : (standIn(label) as Schema))];
-    }));
+    return new Map(Object.entries(shape).map(([key, inner]) => [key, () => this.read(inner)]));
   }
 
   /** A list of choices. If one of them is a stand-in, nobody knows what the others are, and any text has to do. */
@@ -210,9 +206,9 @@ export class Reader {
         return this.#choices(schema, base, enumValues(def.entries));
       case 'template_literal':
         return { ...base, kind: 'leaf', values: stringValues({ formats: [], patterns: [pattern], limits: [], parts: [], coerce: false }) };
-      case 'object': {
+      case 'object':
+        nameless(def.shape);
         return { ...base, kind: 'object', keys: this.#fields(def.shape), others: this.#others(def.catchall) };
-      }
       case 'array':
         return { ...base, kind: 'array', item: child(def.element), sizes };
       case 'set':
@@ -337,7 +333,12 @@ export class Reader {
         const catchall = def.catchall?._def.typeName;
         const others = catchall && catchall !== 'ZodNever' ? (catchall === 'ZodUnknown' || catchall === 'ZodAny' ? 'kept' : child(def.catchall))
           : def.unknownKeys === 'strict' ? 'rejected' : def.unknownKeys === 'passthrough' ? 'kept' : 'dropped';
-        return { ...base, kind: 'object', keys: this.#fields(def.shape()), others };
+        const shape = { ...def.shape() };
+        if (nameless(shape)) {
+          def.shape = () => shape;
+          (schema as Def)._cached = null;
+        }
+        return { ...base, kind: 'object', keys: this.#fields(shape), others };
       }
       case 'ZodArray':
         return { ...base, kind: 'array', item: child(def.type), sizes: [def.minLength, def.maxLength, def.exactLength].flatMap((size) => limits(size?.value)) };
@@ -395,6 +396,13 @@ export class Reader {
         return { ...base, kind: 'unknown', what: String(def.typeName) };
     }
   }
+}
+
+/** Makes a stand-in of each field that has the name of one, whatever it has been. Otherwise every payload would need that name. */
+function nameless(shape: Record<string, unknown>): boolean {
+  const names = Object.keys(shape).filter((key) => standInLabel(key) !== undefined);
+  for (const name of names) shape[name] = standIn(standInLabel(name)!);
+  return names.length > 0;
 }
 
 export function isZod4(value: unknown): boolean {
