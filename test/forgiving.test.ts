@@ -61,6 +61,15 @@ test('a module that uses require() for one that uses export', async () => {
   assert.deepEqual(exports, { default: [1, 2] });
 });
 
+test('names that are taken out of a text', async () => {
+  const { exports, failures } = await load({
+    'a.ts': "export { d } from 'd.ts';\nexport const { length } = 'one';\nexport const { b: { c } } = 'two';\n",
+    'd.ts': "const { length } = 'three';\nconst { e: { f } } = 'four';\nconst {} = 'five';\nmodule.exports = { d: [length, f] };\n",
+  });
+  assert.deepEqual(failures, ["d.ts: Cannot read properties of undefined (reading 'f')", "a.ts: Cannot read properties of undefined (reading 'c')"]);
+  assert.deepEqual(exports, { d: [5, 'stand-in'], length: 3, c: 'stand-in' });
+});
+
 test('variables with the names of methods that every object has', async () => {
   const { exports, failures } = await load({ 'a.ts': "export let toString;\nexport const { hasOwnProperty } = Object.prototype;\nexport const valueOf = 'value';\n" });
   assert.deepEqual(failures, []);

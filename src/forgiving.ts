@@ -60,18 +60,24 @@ function protect(statement: Node, code: string, file: string): string | undefine
     const parts: Node[] = expression.type === 'SequenceExpression' ? expression.expressions : [expression];
     return parts.map((part) => {
       const defines = part.type === 'AssignmentExpression' && part.operator === '=' ? targets(part.left) : [];
-      return defines.length && HARMLESS.test(part.right.type) ? source(part) + ';' : attempt('(' + source(part) + ');', defines);
+      return defines.length && isPlain(part.left, part.right) ? source(part) + ';' : attempt('(' + source(part) + ');', defines);
     }).join('\n');
   }
   // The modules that esbuild leaves as they are, because they use require().
   if (statement.type === 'VariableDeclaration') {
     return (statement.declarations as Node[]).map(({ id, init }) => {
       const names = targets(id);
-      if (!init || HARMLESS.test(init.type)) return (statement.kind === 'const' ? 'let' : statement.kind) + ' ' + source(id) + (init ? ' = ' + source(init) : '') + ';';
-      return (statement.kind === 'var' ? 'var ' : 'let ') + names.join(', ') + '; ' + attempt('(' + source(id) + ' = (' + source(init) + '));', names);
+      const kind = statement.kind === 'var' ? 'var ' : 'let ';
+      if (!init || isPlain(id, init)) return kind + source(id) + (init ? ' = ' + source(init) : '') + ';';
+      return (names.length ? kind + names.join(', ') + '; ' : '') + attempt('(' + source(id) + ' = (' + source(init) + '));', names);
     }).join('\n');
   }
   return attempt(source(statement));
+}
+
+/** Whether a variable gets a value that cannot fail. To take names out of one, as in const { a: { b } } = '', can. */
+function isPlain(target: Node, value: Node): boolean {
+  return target.type === 'Identifier' && HARMLESS.test(value.type);
 }
 
 /** The variables that an assignment sets. */
