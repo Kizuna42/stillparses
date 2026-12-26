@@ -235,6 +235,7 @@ test('a package that fails in a top-level await, or that never gets past it', ()
   assert.deepEqual(outcome({ table: reads, outer: "export { check } from 'table';\n" }), [[], ['outer', 'table'].map((name) => 'Rules that use ' + name + ', where something failed (it needs to read /table.txt): ' + name)]);
   assert.deepEqual(outcome({ odd: "await null;\nthrow 'no table';\nexport const check = (text) => text.length < 5;\n" }), [[], ['Rules that use odd, where something failed (no table): odd']]);
   assert.deepEqual(outcome({ stuck: 'await new Promise(() => {});\nexport const check = (text) => text.length < 5;\n' }), [[], ['Rules that use stuck, which was not loaded: stuck']]);
+  assert.deepEqual(outcome({ busy: 'for (;;);\nexport const check = (text) => text.length < 5;\n' }), [[], ['Rules that use busy, where something failed (it did not end within 20 seconds): busy']]);
 });
 
 test('a part of a package that is of no use does not keep the rest from being loaded', () => {
@@ -309,6 +310,211 @@ export const cart = z.object({ items: z.array(item), slug: z.string().max(${most
     ['cart', 'items[].name', '{"items":[{"name":"aaaaaa","price":"a"}],"slug":"a"}', ['money']],
   ]);
   assert.deepEqual(notChecked, ['Schemas with a part that accepts nothing that was tried: item, cart']);
+});
+
+test('constants that move to a package', () => {
+  const constants = "{ ROLES: ['admin', 'user'], PREFIX: 'acme:', CONFIG: { most: 10, mode: 'narrow' }, MASK: { a: true }, isSet: (value) => value !== undefined }";
+  const source = (zod: string, from: string) => `import { z } from '${zod}';
+${from}
+const set = new Set(ROLES), map = new Map(ROLES.map((role) => [role, 1])), list = [...ROLES, 'guest'], joined = ['guest'].concat(ROLES);
+const start = \`\${PREFIX}x\`, pattern = new RegExp('^' + PREFIX), most = Number(CONFIG.most), longest = Math.max(...ROLES.map((role) => role.length), 3);
+const shape = {};
+ROLES.forEach((role) => { shape[role] = z.string().max(9).optional(); });
+const isWide = () => CONFIG.mode === 'wide', wide = isWide();
+const keyOf = ({ cookie }) => { let key = 'none'; if (!isSet(cookie)) return key; key = cookie.key; return key; };
+const nameOf = ({ cookie }) => { const found = {}; if (isSet(cookie)) found.name = cookie.name; return found.name ?? 'none'; };
+export const inSet = z.string().refine((text) => set.has(text));
+export const inMap = z.string().refine((text) => map.get(text) === 1);
+export const inList = z.string().refine((text) => list.includes(text));
+export const inJoined = z.string().refine((text) => joined.indexOf(text) >= 0);
+export const prefixed = z.string().refine((text) => text.startsWith(start));
+export const equal = z.string().refine((text) => text !== start);
+export const matched = z.string().refine((text) => pattern.test(text));
+export const replaced = z.string().transform((text) => text.replace(pattern, ''));
+export const some = z.string().refine((text) => ROLES.some((role) => role === text));
+export const short = z.string().max(most);
+export const long = z.string().refine((text) => text.length <= longest);
+export const typed = z.string().max(typeof CONFIG.most === 'number' ? CONFIG.most : 5);
+export const called = z.string().max(wide ? 100 : 20);
+export const choice = z.enum(['guest'].concat(ROLES));
+export const literal = z.literal(start);
+export const named = z.object({ [keyOf({})]: z.string().max(5), key: z.literal(nameOf({})) });
+export const fields = z.object(shape);
+export const strict = z.object({ [ROLES[0]]: z.string().max(7) }).strict();
+export const masked = z.object({ a: z.string(), b: z.string() }).pick(MASK).strict();
+export const keyed = z.record(z.enum([...ROLES, 'guest']), z.string());
+export const rest = z.object({ [PREFIX]: z.number() }).catchall(z.string());
+export const both = z.intersection(z.object({ [PREFIX]: z.string() }), z.object({ n: z.number() }));
+`;
+  const files = (from: string) => ({ 'four.js': source('zod', from), 'three.js': source('zod/v3', from) });
+  const [here, there] = [files('const { ROLES, PREFIX, CONFIG, MASK, isSet } = ' + constants + ';'), files("import { ROLES, PREFIX, CONFIG, MASK, isSet } from 'constants-kit';")];
+  for (const [older, newer] of [[here, there], [there, here]] as const) {
+    const root = repository(older, newer);
+    const missing = json(root, '--base', 'main', '--forward');
+    assert.deepEqual(brief(missing), []);
+    assert.match(missing.notChecked.join('\n'), /^Rules that use constants-kit, which is not installed: /m);
+    put({ 'node_modules/constants-kit/index.js': 'module.exports = ' + constants + ';\n' }, root);
+    const { findings, notChecked, compared } = json(root, '--base', 'main', '--forward');
+    assert.deepEqual([findings, notChecked, compared], [[], [], 46]);
+  }
+});
+
+test('what a package decides while a module loads', () => {
+  const source = (most: number, more = '') => `import { z } from 'zod';
+import { limits, ROLES } from 'limits-kit';
+const isNarrow = !limits.wide;
+const lengthOf = (mode) => { switch (mode) { case 'wide': return 100; default: return ${most}; } };
+const longest = (isWide) => { if (isWide) return 100; return ${most}; };
+let length = ${most};
+if (limits.mode === 'wide') length = 100;
+export const role = z.enum([...ROLES, ${more}'guest']);
+export const chosen = z.object({ name: z.string().max(limits.wide ? 100 : ${most}) });
+export const stored = z.object({ name: z.string().max(isNarrow ? ${most} : 100) });
+export const either = z.object({ name: z.string().max((limits.wide && 100) || ${most}) });
+export const switched = z.object({ name: z.string().max(lengthOf(limits.mode)) });
+export const returned = z.object({ name: z.string().max(longest(limits.wide)) });
+export const assigned = z.object({ name: z.string().max(length) });
+export const spread = z.object({ ...(limits.wide ? {} : { name: z.string().max(${most}) }) });
+`;
+  const root = repository({ 'a.js': source(9, "'admin', ") }, { 'a.js': source(5) });
+  const names = ['role', 'chosen', 'stored', 'either', 'switched', 'returned', 'assigned', 'spread'];
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual([findings, notChecked], [[], ['Rules that use limits-kit, which is not installed: role, chosen, stored and 5 more']]);
+
+  put({ 'node_modules/limits-kit/index.js': "exports.limits = { wide: false, mode: 'narrow' };\nexports.ROLES = ['admin', 'user'];\n" }, root);
+  const result = json(root, '--base', 'main');
+  assert.deepEqual(result.findings.map(({ schema, code }) => schema + ' ' + code), names.slice(1).map((name) => name + ' {"name":"aaaaaa"}'));
+  assert.deepEqual(result.notChecked, []);
+});
+
+test('two packages that decide together are both loaded', () => {
+  const source = (most: number) => `import { z } from 'zod';
+import { one } from 'one-kit';
+import { two } from 'two-kit';
+export const name = z.string().max(one.flag && two.flag ? 100 : ${most});
+export const item = z.object({ id: z.string().refine((text) => one.isId(text)), name: z.string().max(one.flag && two.flag ? 100 : 50), key: z.string().max(${most}) });
+`;
+  const root = repository({ 'a.js': source(9) }, { 'a.js': source(5) });
+  put({ 'node_modules/one-kit/index.js': 'exports.one = { flag: true, isId: () => false };\n', 'node_modules/two-kit/index.js': 'exports.two = { flag: false };\n' }, root);
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing]), [['name', '"aaaaaa"', []], ['item', '{"id":"a","name":"a","key":"aaaaaa"}', ['one-kit', 'two-kit']]]);
+  assert.deepEqual(notChecked, ['Schemas with a part that accepts nothing that was tried: item']);
+});
+
+test('schemas that a package chooses, and what is made out of them', () => {
+  const source = (zod: string, most: number) => `import { z } from '${zod}';
+import { flags, KINDS, MASK, columns, prefix, isAllowed } from 'choice-kit';
+const LIMITS = { most: ${most} };
+const text = (most) => z.string().max(most), make = (most) => z.object({ name: text(most), hash: z.string().optional() });
+const forms = { User: make(LIMITS.most) }, chosen = flags.wide ? { User: make(100) } : { User: make(LIMITS.most) };
+if (flags.debug) { forms.Debug = make(100); console.log(LIMITS); }
+export const User = z.object({ name: text(LIMITS.most), hash: z.string().optional() });
+export const derived = forms.User.partial();
+export const member = chosen.User.partial();
+export const shown = User.pick(MASK);
+export const fields = { a: z.string() };
+if (!flags.wide) fields.b = text(LIMITS.most);
+export const form = z.object(fields);
+export const kinds = {};
+for (const kind of KINDS) kinds[kind] = make(LIMITS.most);
+export const mixed = z.union([z.number(), ...(flags.on ? [text(LIMITS.most)] : [])]);
+export const event = z.discriminatedUnion('type', KINDS.map((kind) => z.object({ type: z.literal(kind), name: text(LIMITS.most) })));
+export const extra = z.object({ a: z.number() }).catchall(flags.wide ? z.string() : text(LIMITS.most));
+export const filtered = text(['a', 'c'].every((kind) => isAllowed(kind)) ? 100 : LIMITS.most);
+export const row = z.array(z.number()).max(Array.from({ length: columns }, (_, index) => index).length + LIMITS.most);
+export const upper = z.object({ event: z.literal(\`\${prefix}_x\`.toUpperCase()), name: text(LIMITS.most) });
+`;
+  const local = 'Schemas inside functions that depend on their local values: a.js:4, a.js:4';
+  for (const zod of ['zod', 'zod/v3']) {
+    const root = repository({ 'a.js': source(zod, 9) }, { 'a.js': source(zod, 5) });
+    const missing = json(root, '--base', 'main');
+    assert.deepEqual(missing.findings.map(({ schema, code, missing }) => [schema, code, missing]), [['User', '{"name":"aaaaaa"}', []], ['upper', '{"event":"a","name":"aaaaaa"}', ['choice-kit']]]);
+    assert.equal(missing.notChecked[0], 'Schemas from choice-kit, which is not installed: forms, chosen, derived and 5 more');
+    // An object like this counts as one, whatever is in it.
+    assert.deepEqual(json(root, '--base', 'main', '--only', 'chosen.User').notChecked[0], 'Schemas from choice-kit, which is not installed: chosen');
+
+    put({ 'node_modules/choice-kit/index.js': "exports.flags = { wide: false, debug: false, on: true };\nexports.KINDS = ['a', 'b'];\nexports.MASK = { name: true };\nexports.columns = 3;\nexports.prefix = 'crm';\nexports.isAllowed = (kind) => kind !== 'c';\n" }, root);
+    const { findings, notChecked } = json(root, '--base', 'main');
+    assert.deepEqual(findings.map(({ schema, code }) => schema + ' ' + code).sort(), [
+      ...['User', 'chosen.User', 'derived', 'forms.User', 'kinds.a', 'kinds.b', 'member', 'shown'].map((name) => name + ' {"name":"aaaaaa"}'),
+      'event {"type":"a","name":"aaaaaa"}', 'extra {"a":1,"undeclaredKey":"aaaaaa"}', 'fields.b "aaaaaa"', 'filtered "aaaaaa"', 'form {"a":"a","b":"aaaaaa"}',
+      'mixed "aaaaaa"', 'row Array(9).fill(1)', 'upper {"event":"CRM_X","name":"aaaaaa"}',
+    ].sort());
+    assert.deepEqual(notChecked, [local]);
+  }
+});
+
+test('schemas that the code gets out of what a package chooses', () => {
+  const source = (zod: string, most: number) => `import { z } from '${zod}';
+import { flags } from 'choice-kit';
+import path from 'node:path';
+const text = (most) => z.string().max(most), make = (most) => z.object({ name: text(most) });
+const build = (most) => (flags.on ? { Team: make(most), list: [text(most)], Note: text(most), Memo: text(most) } : {});
+export const { Team, list: [first], ...others } = build(${most});
+const key = flags.on ? 'a' : 'b', registry = new Map(flags.on ? [['a', text(${most})]] : []), forms = { [key]: make(${most}) };
+registry.set(key + 'b', forms[key].partial());
+export const found = registry.get('a'), added = registry.get('ab');
+const Forms = flags.on ? class { constructor(most) { this.User = make(most); } } : class {};
+export const own = new Forms(${most}).User;
+const base = flags.on ? ${most} : 100;
+export const sum = text(base + 1);
+export const file = z.literal(path.posix.join(flags.on ? 'a' : 'b', '${most}'));
+export const tag = z.literal('v' + base);
+export const pattern = z.string().regex(new RegExp(\`^v\${base}$\`));
+`;
+  const notesOf = ({ notChecked }: Json) => notChecked.filter((note) => !note.startsWith('Schemas inside functions'));
+  for (const zod of ['zod', 'zod/v3']) {
+    const root = repository({ 'a.js': source(zod, 9) }, { 'a.js': source(zod, 5) });
+    const missing = json(root, '--base', 'main');
+    assert.deepEqual([missing.findings, notesOf(missing)], [[], [
+      'Schemas from choice-kit, which is not installed: Team, first, others and 5 more', 'Rules that use choice-kit, which is not installed: file, tag, pattern',
+    ]]);
+    put({ 'node_modules/choice-kit/index.js': 'exports.flags = { on: true };\n' }, root);
+    const there = json(root, '--base', 'main');
+    assert.deepEqual([there.findings.map(({ schema, code }) => schema + ' ' + code).sort(), notesOf(there)], [[
+      'Team {"name":"aaaaaa"}', 'added {"name":"aaaaaa"}', 'file "a/9"', 'first "aaaaaa"', 'forms.a {"name":"aaaaaa"}', 'found "aaaaaa"', 'others.Memo "aaaaaa"', 'others.Note "aaaaaa"', 'own {"name":"aaaaaa"}', 'pattern "v9"', 'sum "aaaaaaa"', 'tag "v9"',
+    ].sort(), []]);
+  }
+});
+
+test('a statement that fails after a package has decided something', () => {
+  const source = (most: number) => `import { z } from 'zod';\nimport { flags } from 'choice-kit';\nif (flags.live) throw new Error('no database');\nexport const name = z.string().max(${most});\n`;
+  const root = repository({ 'a.js': source(9) }, { 'a.js': source(5) });
+  const isTold = () => {
+    const result = json(root, '--base', 'main');
+    assert.deepEqual([brief(result), result.notChecked], [['rejected name a.js:4  "aaaaaa"'], ['Statements that failed, as there are no environment variables and no network here, but that no schema seems to need: a.js (no database)']]);
+  };
+  isTold();
+  put({ 'node_modules/choice-kit/index.js': 'exports.flags = { live: true };\n' }, root);
+  isTold();
+});
+
+test('a variable that has something to choose from now', () => {
+  const source = (value: string) => `import { z } from 'zod';\nimport { flags } from 'choice-kit';\nexport const name = ${value};\n`;
+  const [one, two] = [source('z.string().max(9)'), source('flags.wide ? z.string().max(9) : z.string().max(5)')];
+  for (const [older, newer, expected] of [[one, two, ['rejected name a.js:3  "aaaaaa"']], [two, one, ['accepted name a.js:3  "aaaaaa"']]] as const) {
+    const root = repository({ 'a.js': older }, { 'a.js': newer });
+    const { code, out } = run(root, '--base', 'main', '--json');
+    assert.deepEqual([code, brief(JSON.parse(out)), JSON.parse(out).notChecked], [2, [], ['Schemas from choice-kit, which is not installed: name']]);
+    put({ 'node_modules/choice-kit/index.js': 'exports.flags = { wide: false };\n' }, root);
+    assert.deepEqual(brief(json(root, '--base', 'main', '--forward')), expected);
+  }
+});
+
+test('a schema does not depend on what it is handed to', () => {
+  const source = (most: number) => `import { z } from 'zod';
+import { Hono } from 'routes-kit';
+import { check } from './check.js';
+const app = new Hono();
+export const User = z.object({ name: z.string().max(${most}) });
+export const Schemas = { Id: z.object({ id: z.string().max(${most}) }) };
+app.get('/users', check(User), (context) => Schemas.Id.parse(context.req)).get('/teams', check(User), () => {});
+if (app.isOpen) app.post('/users', check(User), (context) => Schemas.Id.parse(context.req));
+`;
+  const check = "import { middleware } from 'routes-kit';\nexport const check = (schema) => { if (middleware.isOff) return schema; return middleware((value) => schema.parse(value)); };\n";
+  const root = repository({ 'a.js': source(9), 'check.js': check }, { 'a.js': source(5) });
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [['User {"name":"aaaaaa"}', 'Schemas.Id {"id":"aaaaaa"}'], []]);
 });
 
 test('what a package makes is only a schema if it turns out to be one', () => {
@@ -463,9 +669,10 @@ test('nothing to report', () => {
   assert.match(out, /not a proof/);
 });
 
-test('modules run without the network, the disk, other programs or the environment of the shell', async () => {
+test('modules run without the network, the disk, other programs or the environment of the shell', async (context) => {
   let calls = 0;
   const server = createServer((socket) => (calls++, socket.destroy())).listen(0, '127.0.0.1');
+  context.after(() => server.close());
   await once(server, 'listening');
   const source = (rule: string) => `import { z } from 'zod';
 import { execSync } from 'node:child_process';
@@ -479,7 +686,7 @@ attempt('read', () => readFileSync('/etc/hosts'));
 attempt('exit', () => process.exit(3));
 attempt('kill', () => process.kill(process.ppid, 0));
 attempt('send', () => process.send!({ type: 'done' }));
-if (typeof execSync('touch MARKER') === 'string' || process.env.SECRET_TOKEN) outcomes.push('leak');
+execSync('touch MARKER'); if (process.env.SECRET_TOKEN) outcomes.push('leak');
 http.createServer().listen(1);
 void fetch('http://127.0.0.1:PORT');
 // Other ways to the same modules.
@@ -497,7 +704,6 @@ export const found = z.object({ outcomes: z.literal(outcomes.join() || 'none'), 
   assert.ok(!existsSync(marker));
   await sleep(100);
   assert.equal(calls, 0);
-  server.close();
 });
 
 test('rules that need a file, or something else that is out of reach', () => {
@@ -730,7 +936,7 @@ test('modules that wait for an answer until they get one, or that do not come to
   assert.deepEqual(found.notChecked, [
     'stop.ts did not load: its process ended with code 3',
     'Schemas from server.ts, where something failed (it did not finish loading): afterSchema',
-    'Rules that use ask.ts, where something failed (it does not come to an end): b',
+    'Rules that use prompt-sync, which is not installed: b',
   ]);
 });
 

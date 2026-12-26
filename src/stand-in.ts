@@ -3,6 +3,9 @@ import { isBuiltin } from 'node:module';
 
 const LABEL = Symbol.for('stillparses.stand-in');
 
+/** The labels of all stand-ins. Whatever else answers to any name, as they do, is not in here. */
+export const labels = new WeakMap<object, string>();
+
 /** Labels of the stand-ins that have been used since the set was last cleared. */
 export const touched = new Set<string>();
 
@@ -58,10 +61,11 @@ export function breathe(): void {
   awaited = 0;
 }
 
-export function touch(label: string): void {
+/** Takes note that a stand-in has been used. Where there is a real value behind it, no loop waits for another one in vain. */
+export function touch(label: string, isReal = false): void {
   touched.add(label);
   for (let call = caller(); call; call = call.outer) (call.used ??= new Set()).add(label);
-  if (++count - since > PATIENCE.used) throw new Error('it does not come to an end');
+  if (!isReal && ++count - since > PATIENCE.used) throw new Error('it does not come to an end');
 }
 
 /** Notes something that gives other answers here than it does elsewhere. */
@@ -88,7 +92,13 @@ export function blame(error: unknown): boolean {
 
 /** What a stand-in turns into where a text is needed. */
 const TEXT = 'stand-in:';
-const IN_TEXT = /stand-in:([^\s"'`|,]+)/;
+const IN_TEXT = /stand-in:([^\s"'`|,;]+);?(?:=;)?/;
+
+/** What comes after it for a value that a stand-in has decided about. See guess() in decisions.ts. */
+const GUESSED = '=;';
+
+/** More text can follow, so it has an end. */
+export const textOf = (label: string, isGuess = false): string => TEXT + label + ';' + (isGuess ? GUESSED : '');
 
 /** What Zod 4 asks of a schema. In the place of one, a stand-in accepts everything, so that the rest can be checked. */
 const ANY = { def: { type: 'any' }, traits: new Set(['$ZodType', '$ZodAny']), optin: 'optional', optout: 'optional', run: (payload: unknown) => payload, parse: (payload: unknown) => payload };
@@ -96,10 +106,10 @@ const ANY = { def: { type: 'any' }, traits: new Set(['$ZodType', '$ZodAny']), op
 /**
  * Takes the place of a package that is not loaded. It can be called, constructed and read without end, and does
  * nothing. Most packages a schema module imports have no influence on its schemas; `touched` and `standInLabel`
- * reveal the ones that do.
+ * reveal the ones that do. What it gives for everything that is asked of it is another one, or else itself.
  */
 export function standIn(label: string): unknown {
-  const text = TEXT + label;
+  const text = textOf(label);
   const answer = (key: PropertyKey): unknown => {
     if (key === LABEL) return label;
     // These mark things that a stand-in is not. Whoever awaits it goes on at once, until it looks like an endless loop.
@@ -110,7 +120,9 @@ export function standIn(label: string): unknown {
     if (key === '_zod') return ANY;
     touch(label);
     if (key === Symbol.toPrimitive || key === 'toString' || key === 'toJSON' || key === 'valueOf') return () => text;
-    if (key === Symbol.iterator) return function* () {};
+    // Nobody knows how many there are. The first ones have names in a pattern such as [value, setValue].
+    if (key === Symbol.iterator) return () => [self, self, self].values();
+    if (key === Symbol.isConcatSpreadable) return false;
     if (key === 'length' || key === 'size') return 0;
     return self;
   };
@@ -133,7 +145,14 @@ export function standIn(label: string): unknown {
     defineProperty: () => true,
     deleteProperty: () => true,
   });
+  labels.set(self, label);
   return self;
+}
+
+/** Whether a text or a regular expression has such a value in it. In another version, the same text can stand for another one. */
+export function isGuessed(value: unknown): boolean {
+  const text = value instanceof RegExp ? value.source : value;
+  return typeof text === 'string' && text.includes(TEXT) && text.includes(';' + GUESSED);
 }
 
 /** The options under which one version of Zod or the other takes a message. */
@@ -146,7 +165,7 @@ const MESSAGES = ['message', 'error', 'errorMap', 'required_error', 'invalid_typ
 export function messages(given: unknown): unknown {
   if (typeof given === 'function') {
     const label = standInLabel(given);
-    return label === undefined ? quietly(given) : { message: TEXT + label };
+    return label === undefined ? quietly(given) : { message: textOf(label) };
   }
   if (typeof given !== 'object' || given === null) return given;
   const options = given as Record<string, unknown>;
@@ -158,7 +177,7 @@ export function messages(given: unknown): unknown {
 function option(key: string, value: Function): unknown {
   const label = standInLabel(value);
   if (label === undefined) return quietly(value);
-  return key === 'errorMap' ? () => ({ message: TEXT + label }) : TEXT + label;
+  return key === 'errorMap' ? () => ({ message: textOf(label) }) : textOf(label);
 }
 
 const quietly = (make: Function) => (...input: unknown[]) => aside(() => messages(make(...input)));
@@ -183,6 +202,11 @@ export function explained(message: string): string {
 /** The packages that such a message has in it. */
 export function mentioned(message: string): string[] {
   return Array.from(message.matchAll(/\(something from (.+?)\)/g), ([, label]) => label!);
+}
+
+/** The one in a text that code may have written. A longer one takes too long to look at each time. */
+export function labelIn(text: string): string | undefined {
+  return text.length > TEXT.length && text.length < 10_000 && text.includes(TEXT) ? standInLabel(text) : undefined;
 }
 
 /** The package a stand-in replaces, also if it ended up in a text or in a regular expression. Undefined for every other value. */

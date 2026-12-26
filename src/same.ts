@@ -2,7 +2,7 @@ import { hash } from 'node:crypto';
 import { originalOf } from './doubt.ts';
 import type { Model } from './model.ts';
 import { show } from './show.ts';
-import { standInLabel } from './stand-in.ts';
+import { isGuessed, standInLabel } from './stand-in.ts';
 
 /** Parts of a definition that hold other schemas, or that have no influence on what is accepted. */
 const NOT_OWN = new Set((
@@ -20,6 +20,7 @@ export function describe(definitions: Record<string, unknown>[]): { rules: strin
       const own = originalOf(value);
       return standInLabel(own) ?? Function.prototype.toString.call(own);
     }
+    if (isGuessed(value)) code = true;
     if (typeof value !== 'object' || value === null || value instanceof RegExp || value instanceof Date) return value;
     if (around.includes(value) || '_zod' in value || '_def' in value) {
       // Something that this function does not know about. That is no reason to call two schemas equal.

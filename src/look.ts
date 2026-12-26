@@ -108,6 +108,8 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const [written, steps] = [along(writer, place, payload), along(reader, place, payload)];
       // The writer only accepted this if a guess was right, or the reader rejects what may have been a wrong one.
       if (isDoubtful(writer, written) || isAlong(writer, written, isJudged) || isAlong(reader, steps, isGuess)) continue;
+      // The name of a field may come from a package, and be this one.
+      if (steps.some(({ inner }, index) => inner && isMissing(inner) && place[index] !== STRANGER) || isUncertain(place.at(-1), at(payload, place), issue, written.at(-1), steps.at(-1))) continue;
       const path = general(place, steps);
       const there = issue.there ?? at(payload, place);
       const limit = issue.minimum ?? issue.maximum ?? issue.format ?? issue.validation ?? issue.expected ?? '';
@@ -299,6 +301,20 @@ function isDoubtful(model: Model, steps: Steps): boolean {
 }
 
 type Steps = ReturnType<typeof along>;
+
+/**
+ * The same for a key of a record or of a map, and the value that it has there. An issue does not say which of the two it is
+ * about. Without a value, the key is one that the reader wants, and that the writer may want as well.
+ */
+function isUncertain(key: unknown, value: unknown, { code, there }: Issue, written: Steps[number] | undefined, step: Steps[number] | undefined): boolean {
+  // This one is about something in the value.
+  if (there === STRANGER) return false;
+  const [ours, theirs] = [written, step].map((one) => (one?.outer?.kind === 'record' || one?.outer?.kind === 'map' ? one.outer.key() : undefined));
+  const isOpen = (model: Model | undefined) => !!model && isAny(model, (one) => one.doubts.some(isRaised));
+  // The schema for the keys takes any if a stand-in is one of them. But then Zod still looks for the others in a list.
+  if (code === 'unrecognized_keys') return isOpen(ours) || isOpen(theirs);
+  return isOpen(ours) && (value === undefined || (!!theirs && !accepts(theirs, key)));
+}
 
 function isMissing(model: Model): boolean {
   return model.kind === 'unknown' && model.doubts.some(isRaised);

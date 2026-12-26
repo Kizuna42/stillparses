@@ -242,7 +242,7 @@ export function unchecked(report: Report, recorded = 0): string[] {
     for (const [from, some] of Map.groupBy(all, ({ from }) => from)) gaps.push(what + from + ', ' + why(from) + ': ' + list(some.map(({ schema }) => schema.name), 3));
   }
   const used = new Set([...report.foreign, ...rules].map(({ from }) => from));
-  const partly = report.lost.filter((one) => !used.has(one.file) && matters(one)).map(({ file, reason }) => file + ' (' + reason + ')');
+  const partly = report.lost.filter((one) => !used.has(one.by ?? one.file) && matters(one)).map(({ file, reason }) => file + ' (' + reason + ')');
   if (partly.length) gaps.push('Statements that failed, as there are no environment variables and no network here, but that no schema seems to need: ' + list(partly, 3));
 
   const barren = checked.filter((one) => !isCompared(one));

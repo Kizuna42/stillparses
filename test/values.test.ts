@@ -92,9 +92,10 @@ test('a stand-in takes part in anything, and leaves its name', () => {
   new Child();
   const { a, b: [c] = db } = db.connect({ a: 1 })`select 1`;
   assert.equal(standInLabel(a), 'pg');
-  assert.equal(c, undefined);
-  assert.equal(`${db}`, 'stand-in:pg');
-  assert.deepEqual([...db.rows], []);
+  assert.equal(standInLabel(c), 'pg');
+  assert.equal(standInLabel(`${db}-pool`), 'pg');
+  // Nobody knows how many there are, but a list that has them in it should show it.
+  assert.deepEqual([...db.rows, ...[1].concat(db.rows).slice(1)].map(standInLabel), ['pg', 'pg', 'pg', 'pg']);
   // An enum or a shape that is made from one has to show it.
   assert.deepEqual([Object.values(db), { ...db }, Object.keys(db)].map((one) => standInLabel(Object.values(one)[0])), ['pg', 'pg', 'pg']);
   assert.deepEqual([...touched], ['pg']);

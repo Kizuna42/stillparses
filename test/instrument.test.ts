@@ -10,7 +10,7 @@ async function read(source: string, file = 'src/module.ts'): Promise<{ entries: 
   const added = result.slice(0, -source.length);
   assert.doesNotMatch(added, /\n/);
   new Function('globalThis', added.replace(/^import .*?;/, ''))({ __stillparses: (_: string, entries: Entry[], local: number[]) => (handed = { entries, local }) });
-  return { entries: handed.entries.map(([name, line, , , get]) => [name, line, String(get).replace(/^\(\) => \(?|\)?$/g, '')]), local: handed.local };
+  return { entries: handed.entries.map(([name, line, , , , get]) => [name, line, String(get).replace(/^\(\) => \(?|\)?$/g, '')]), local: handed.local };
 }
 
 const names = async (source: string, file?: string) => (await read(source, file)).entries.map(([name]) => name);
