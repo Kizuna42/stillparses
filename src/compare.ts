@@ -42,7 +42,7 @@ export interface Comparison {
   stopped: boolean;
   /** No value was found for a part of the schema that is not the same in both versions. */
   hollow: boolean;
-  /** Which of the payloads to begin with both versions reject. */
+  /** Which of the payloads to begin with both versions reject, or one of them does not answer in time. */
   rejected: string[];
   /** Limits in the schema that are too large to try. */
   beyond: number[];
@@ -97,7 +97,10 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
   for (const payload of recorded) await attempt(payload, true);
   const [extra, given] = [seen.size, accepted];
   const rejected: string[] = [];
-  for (const payload of first) if ((await attempt(payload))?.rejected) rejected.push(visible(show(payload)));
+  for (const payload of first) {
+    const result = await attempt(payload);
+    if (result?.rejected || result?.late) rejected.push(visible(show(payload)));
+  }
   const payloads = new Payloads({ ...options, time: equal(...versions, 'same code') ? Math.min(time, SAME_CODE) : time });
   for (const payload of payloads.all(...versions)) await attempt(payload);
 

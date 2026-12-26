@@ -1,4 +1,4 @@
-import { ask, TooSlow } from './ask.ts';
+import { ask, askLater, TooSlow } from './ask.ts';
 import { begin, isRaised } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
@@ -53,7 +53,10 @@ export interface Conditions {
 /** Runs one payload through both versions and says what differs. */
 export async function look(older: Model, newer: Model, payload: unknown, { seed = 1, recorded = false }: Conditions = {}): Promise<Look> {
   begin();
-  return judge(older, newer, payload, await run(older.schema, payload, seed), await run(newer.schema, payload, seed), recorded);
+  const before = await run(older.schema, payload, seed);
+  // Without an answer from one of them, there is no need to wait for the other.
+  const after = !before.ok && before.late ? before : await run(newer.schema, payload, seed);
+  return judge(older, newer, payload, before, after, recorded);
 }
 
 /** The same for schemas that answer at once. For the others the result is undefined. */
@@ -169,7 +172,6 @@ function runNow(schema: Schema, payload: unknown, seed: number): Outcome | undef
   try {
     return outcome(ask(schema, make));
   } catch (error) {
-    if (error instanceof TooSlow) return { ok: false, issues: [], late: true };
     if (!isWaiting(error)) return threw(error);
     waits.add(schema);
     return undefined;
@@ -181,7 +183,7 @@ async function run(schema: Schema, payload: unknown, seed: number): Promise<Outc
   if (now) return now;
   restart(seed);
   try {
-    return outcome(await schema.safeParseAsync(copy(payload)));
+    return outcome(await askLater(schema, copy(payload)));
   } catch (error) {
     return threw(error);
   }
@@ -191,7 +193,7 @@ async function run(schema: Schema, payload: unknown, seed: number): Promise<Outc
 export const THREW = 'threw ';
 
 function threw(error: unknown): Outcome {
-  if (blame(error)) return { ok: false, issues: [], late: true };
+  if (error instanceof TooSlow || blame(error)) return { ok: false, issues: [], late: true };
   return { ok: false, issues: [{ code: 'threw', path: [], message: THREW + String(error).split('\n')[0] }] };
 }
 
