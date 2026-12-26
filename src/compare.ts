@@ -1,4 +1,5 @@
 import { clock, misses } from './ask.ts';
+import { forget } from './doubt.ts';
 import { isRandom, isSame, look, THREW, type Kind, type Note } from './look.ts';
 import { Reader, type Schema } from './model.ts';
 import { isNew, isSimpler, Payloads, SAME_CODE, type Hints, type Limits } from './payloads.ts';
@@ -69,6 +70,7 @@ interface Found extends Confirmed {
 }
 
 export async function compare(older: Schema, newer: Schema, { recorded = [], first = [], zod = ['', ''], time = 8_000, ...options }: Options = {}): Promise<Comparison> {
+  forget();
   const readers = zod.map((version) => new Reader(version)) as [Reader, Reader];
   const versions = [readers[0].read(older), readers[1].read(newer)] as const;
   if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [] };

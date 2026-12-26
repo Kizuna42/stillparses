@@ -9,7 +9,7 @@ install();
 import dgram from 'node:dgram';
 import dns from 'node:dns';
 import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import module, { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import type { Comparison } from './compare.ts';
@@ -20,7 +20,7 @@ import { isSchema, zodOf, type Issue, type Schema } from './model.ts';
 import { start } from './modules.ts';
 import { isAsked, keyOf, pair, type Name, type Named } from './pair.ts';
 import { remade, show, showPath } from './show.ts';
-import { aside, deny, explained, messages, origins, standIn, standInLabel } from './stand-in.ts';
+import { aside, blame, deny, explained, messages, origins, standIn, standInLabel } from './stand-in.ts';
 import { isPlain } from './walk.ts';
 
 export interface Compiled {
@@ -240,6 +240,23 @@ function isolate(): void {
       return false;
     }
   };
+  // These read files without node:fs.
+  Object.assign(process, { loadEnvFile: new Proxy(process.loadEnvFile as Function, { apply }) });
+  const attempt = (fn: Function, self: unknown, input: unknown[]) => {
+    try {
+      return Reflect.apply(fn, self, input);
+    } catch (error) {
+      blame(error);
+      throw error;
+    }
+  };
+  const { createRequire } = module;
+  Object.assign(module, {
+    createRequire(from: string) {
+      const require = createRequire(from);
+      return new Proxy(Object.assign(require, { resolve: new Proxy(require.resolve as Function, { apply: attempt }) }) as Function, { apply: attempt });
+    },
+  });
   syncBuiltinESMExports();
   // This is import.meta.glob() as well, which can be given a list.
   globalThis.__standIn = (label) => standIn(String(label));

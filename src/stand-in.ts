@@ -13,7 +13,7 @@ let count = 0;
 
 /** One call of a function, and what it has used. While it waits, others go on, and what they use is not its doing. */
 export interface Call {
-  used: boolean;
+  used: Set<string>;
   denied: boolean;
   /** The call that this one is a part of. */
   outer: Call | undefined;
@@ -33,9 +33,9 @@ export function breathe(): void {
   awaited = 0;
 }
 
-function touch(label: string): void {
+export function touch(label: string): void {
   touched.add(label);
-  for (let call = calls.getStore(); call; call = call.outer) call.used = true;
+  for (let call = calls.getStore(); call; call = call.outer) call.used.add(label);
   if (++count - since > PATIENCE.used) throw new Error('it does not come to an end');
 }
 

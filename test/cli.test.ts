@@ -429,6 +429,9 @@ test('rules that need a file, or something else that is out of reach', () => {
     makes: 'z.string().transform((text) => readFileSync(text))',
     follows: 'z.string().refine((text) => { try { return !!realpathSync.native(text); } catch { return false; } })',
     requires: "z.string().refine((text) => createRequire(import.meta.url)('./allowed.json').includes(text))",
+    finds: 'z.string().refine((text) => { try { return !!createRequire(import.meta.url).resolve(text); } catch { return false; } })',
+    tries: "z.string().refine((text) => { try { return createRequire(import.meta.url)('./allowed.json').includes(text); } catch { return false; } })",
+    sets: 'z.string().refine((text) => { try { process.loadEnvFile(text); return true; } catch { return false; } })',
     // This package only fails when it is asked for.
     loads: "z.string().refine(async (text) => (await import('torn')).isFit(text))",
     // This one goes on with what it got the first time.
@@ -447,18 +450,44 @@ test('rules that need a file, or something else that is out of reach', () => {
     'node_modules/list/index.js': "import { readFileSync } from 'node:fs';\nlet list;\nexport const isListed = (text) => (list ??= readFileSync(new URL('./list.json', import.meta.url), 'utf8')).includes(text);\n",
   }));
   const { findings, notChecked } = json(root, 'old.ts', 'new.ts');
-  const needs: Record<string, string> = { throws: '', runs: 'node:child_process', requires: 'node:module', loads: 'torn' };
+  const needs: Record<string, string> = { throws: '', runs: 'node:child_process', requires: 'node:module', finds: 'node:module', tries: 'node:module', loads: 'torn' };
   assert.deepEqual(findings.map(({ schema, path, code, missing }) => [schema, path, code, missing.join()].join(' ')).sort(), [
     ...Object.keys(rules).map((name) => name + ' n {"n":6,"text":"' + (name === 'parses' ? '0' : 'a') + '"} ' + (needs[name] ?? 'node:fs')),
     'parses  {"n":1,"text":"a"} node:fs',
     'throws  {"n":1,"text":"b"} ',
   ].sort());
   assert.deepEqual(notChecked, [
-    'Rules that use node:fs, which is out of reach here: reads, listed, exists and 6 more',
+    'Rules that use node:fs, which is out of reach here: reads, listed, exists and 7 more',
     'Rules that use node:child_process, which is out of reach here: runs',
-    'Rules that use node:module, which is out of reach here: requires',
+    'Rules that use node:module, which is out of reach here: requires, finds, tries',
     'Rules that use torn, which was not loaded: loads',
   ]);
+});
+
+test('what a rule remembers instead of a file, and what others make of it', () => {
+  const source = (from: string, [has, waits, changed, most]: string[]) => `import { z } from '${from}';
+import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+const keep = (codes?: string[]) => () => { if (!codes) { try { codes = JSON.parse(readFileSync('codes.json', 'utf8')) as string[]; } catch { codes = []; } } return codes; };
+const wait = (codes?: Promise<string[]>) => () => (codes ??= readFile('codes.json', 'utf8').then((text) => JSON.parse(text) as string[]).catch(() => []));
+const [one, two, three, four, five] = [keep(), keep(), keep(), wait(), wait()];
+export const fields = z.object({ from: z.string().refine((text) => one().includes(text)), to: z.string()${has} });
+export const whole = z.object({ from: z.string().refine((text) => two().includes(text)), n: z.number() }).refine(({ n }) => n < 9${changed && ' || two().length > 9'});
+export const code = z.string().refine((text) => three().includes(text)${changed});
+export const item = z.object({ code, n: z.number() });
+export const list = z.array(code)${most};
+export const waiting = z.object({ from: z.string().refine(async (text) => (await four()).includes(text)), to: z.string()${waits} });
+export const alone = z.object({ from: z.string().refine(async (text) => (await five()).includes(text)${changed}), n: z.number() });
+`;
+  for (const from of ['zod', 'zod/v3']) {
+    const root = installZod(put({
+      'old.ts': source(from, ['', '', '', '']),
+      'new.ts': source(from, ['.refine((text) => one().includes(text))', '.refine(async (text) => (await four()).includes(text))', ' && text.length < 4', '.max(1)']),
+    }));
+    const { findings, notChecked } = json(root, 'old.ts', 'new.ts');
+    assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing.join()].join(' ')), ['list ["a","a"] node:fs']);
+    assert.deepEqual(notChecked, ['Rules that use node:fs, which is out of reach here: fields, whole, code and 4 more']);
+  }
 });
 
 test('a value or a schema that depends on a file', () => {

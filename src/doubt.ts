@@ -1,4 +1,4 @@
-import { blame, calls, standIn, standInLabel, touched, type Call } from './stand-in.ts';
+import { blame, calls, standIn, standInLabel, touch, type Call } from './stand-in.ts';
 
 /**
  * A rule that needs something that was not loaded can only guess. So its verdict does not count, and the rest of the
@@ -12,6 +12,8 @@ export interface Doubt {
   rule: Function | undefined;
   /** Whether it was called a second time, to see if it asks for the same thing again. */
   isTried?: boolean;
+  /** If it does not, what it has asked for the first time. */
+  remembers?: Set<string>;
 }
 
 /** For a rule that is not known to begin with. */
@@ -79,9 +81,9 @@ function watch(owner: Definition, name: string, isKnown: boolean, isCode: boolea
   else if (isCode) {
     replace(owner, name, (...input) => {
       const [run, settle] = trial(rule, ...input);
-      return observe(doubt, run, (counts, _, error) => {
-        if (counts && error) throw error[0];
-        settle(counts);
+      return observe(doubt, run, (missing, _, error) => {
+        if (missing === undefined && error) throw error[0];
+        settle(missing === undefined);
       });
     });
   }
@@ -101,42 +103,64 @@ export function watchMaker(owner: Definition, name: string): Doubt {
   const make: Function = get ?? owner[name];
   const doubt: Doubt = { last: -1, rule: make };
   doubts.set(owner, doubt);
-  const by = (...input: unknown[]) => observe(doubt, () => make(...input), (isSure, result, error) => {
-    if (isSure && error) throw error[0];
+  // Which schema something is does not depend on the rules. They are called later.
+  const isSchema = name === 'getter';
+  const by = (...input: unknown[]) => observe(doubt, () => make(...input), (missing, result, error) => {
+    if (missing === undefined && error) throw error[0];
     // Whether it would have failed is not known either, nor which schema it would have been. The rest can do without.
-    return isSure || !(error || name === 'getter') ? result : standIn([...touched].at(-1)!);
-  });
+    return missing !== undefined && (error || isSchema) ? standIn(missing) : result;
+  }, isSchema);
   if (get) Object.defineProperty(owner, name, { get: by, enumerable: true, configurable: true });
   else replace(owner, name, by);
   return doubt;
 }
 
+/** What the functions of a schema have asked for that remember what they got instead. The others may well make use of that. */
+const remembered = new Set<string>();
+
+/** Says that another schema is looked at. */
+export function forget(): void {
+  remembered.clear();
+}
+
 /**
- * Calls a function that belongs to a schema, and raises the doubt if it asks for something that is not there. What was
- * thrown comes in a list, since that can be anything.
+ * Calls a function that belongs to a schema, and raises the doubt if it asks for something that is not there. Then it
+ * says what that is. What was thrown comes in a list, since that can be anything.
  */
-function observe(doubt: Doubt, run: () => unknown, settle: (isSure: boolean, result: unknown, error?: [unknown]) => unknown): unknown {
+function observe(doubt: Doubt, run: () => unknown, settle: (missing: string | undefined, result: unknown, error?: [unknown]) => unknown, isApart = false): unknown {
   const at = look;
-  const call: Call = { used: false, denied: false, outer: calls.getStore() };
-  const finish = (result: unknown, error?: [unknown]): unknown => {
-    if (error && blame(error[0])) call.used = call.denied = true;
-    if (!call.used && doubt.last !== ALWAYS) return settle(true, result, error);
+  return follow(run, (call, result, error) => {
+    for (const label of doubt.remembers ?? []) remembered.add(label);
+    // It may go by what was asked for earlier, and then that has to be listed for this schema as well.
+    const earlier = isApart ? doubt.remembers ?? [] : remembered;
+    if (!call.used.size) for (const label of earlier) calls.run(call, touch, label);
+    const [missing] = call.used;
+    if (missing === undefined) return settle(undefined, result, error);
     doubt.last = Math.max(doubt.last, at);
-    if (!call.denied || doubt.isTried) return settle(false, result, error);
+    if (!call.denied || doubt.isTried) return settle(missing, result, error);
     // One that remembers what it got instead does not ask again. Then all that it says from now on is a guess.
     doubt.isTried = true;
-    return observe(doubt, run, (isSure) => {
-      if (isSure) doubt.last = ALWAYS;
-      return settle(false, result, error);
+    return follow(run, ({ used }) => {
+      if (!used.size) for (const label of (doubt.remembers = call.used)) remembered.add(label);
+      return settle(missing, result, error);
     });
+  });
+}
+
+/** Calls a function, waits for it if need be, and then says what it has used. */
+function follow(run: () => unknown, then: (call: Call, result: unknown, error?: [unknown]) => unknown): unknown {
+  const call: Call = { used: new Set(), denied: false, outer: calls.getStore() };
+  const fail = (error: unknown) => {
+    calls.run(call, blame, error);
+    return then(call, undefined, [error]);
   };
   let result: unknown;
   try {
     result = calls.run(call, run);
   } catch (error) {
-    return finish(undefined, [error]);
+    return fail(error);
   }
-  return result instanceof Promise ? result.then((value) => finish(value), (error) => finish(undefined, [error])) : finish(result);
+  return result instanceof Promise ? result.then((value) => then(call, value), fail) : then(call, result);
 }
 
 type Condition = (value: unknown) => boolean;
