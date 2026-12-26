@@ -429,11 +429,13 @@ export class Payloads {
 
     switch (model.kind) {
       case 'leaf': {
-        const values = [...model.values, ...this.#fitting([...place.constants, ...written(place), ...(place.searching ? REALISTIC : [])], model, other)];
+        const others = [...place.constants, ...written(place), ...(place.searching ? REALISTIC : [])];
         // A rule can take its time for a long text, so what the short ones show is found first.
-        yield* values.filter((value) => !isLong(value));
-        this.#skipped(model.beyond ?? []);
-        yield* values.filter(isLong);
+        for (const long of [false, true]) {
+          yield* model.values.filter((value) => isLong(value) === long);
+          if (long) this.#skipped(model.beyond ?? []);
+          yield* this.#fitting(others.filter((value) => isLong(value) === long), model, other);
+        }
         break;
       }
       case 'object': {
