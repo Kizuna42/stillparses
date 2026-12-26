@@ -16,6 +16,8 @@ export interface Named extends Name {
   code?: () => unknown[];
   /** The package that has decided that it is this one. With that loaded, it could be another one. */
   from?: string;
+  /** Whether it stands in an object, or in one that is in there. */
+  isPart?: boolean;
 }
 
 export function keyOf({ file, name, line, id = '' }: Name): string {

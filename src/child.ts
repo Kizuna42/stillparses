@@ -295,8 +295,10 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
   globalThis.__lost = (file, error) => {
     const origin = origins.get(error as object);
     if (origin) unfit.set(origin, reasonOf(error));
-    if (!lost.has(file)) lost.set(file, reasonOf(error));
-    return standIn(decider() ?? file);
+    // After another answer it may well not have failed.
+    const label = decider();
+    if (label === undefined && !lost.has(file)) lost.set(file, reasonOf(error));
+    return standIn(label ?? file);
   };
   // Files that esbuild could not compile.
   globalThis.__broken = (file, reason) => {
@@ -360,10 +362,10 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
   }
   // Two on one line can have the same name, and even the same source. What they were before can still differ.
   for (const some of Map.groupBy(schemas, (one) => keyOf({ ...one, id: one.hash })).values()) some.forEach((one, index) => (one.id = one.hash + (index ? '-' + index : '')));
-  const [known, listed] = [schemas.filter(({ from }) => from === undefined), new Set<Schema>()];
-  const names = new Set(known.map(({ file, name }) => file + '#' + name));
-  for (const { file, name, line, id, schema, from } of schemas) {
-    if (from === undefined || listed.has(schema) || names.has(file + '#' + name)) continue;
+  const known = schemas.filter(({ from }) => from === undefined);
+  const [names, listed] = [new Set(known.map(({ file, name }) => file + '#' + name)), new Set<Schema>()];
+  for (const { file, name, line, id, schema, from, isPart } of schemas) {
+    if (from === undefined || listed.has(schema) || (isPart && names.has(file + '#' + name))) continue;
     listed.add(schema);
     foreign.push({ schema: { file, name, line, id }, from });
   }
@@ -374,7 +376,7 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
 function collect(entry: Omit<Named, 'schema'>, get: () => unknown, schemas: Named[]): string | undefined {
   const add = (value: unknown, name: string, depth: number, from = standInLabel(value)) => {
     const item = actual(value);
-    if (isSchema(item)) schemas.push({ ...entry, name, schema: item, from });
+    if (isSchema(item)) schemas.push({ ...entry, name, schema: item, from, isPart: depth > 0 });
     else if (depth < 3 && isPlain(item)) {
       for (const key of Object.keys(item)) {
         try {

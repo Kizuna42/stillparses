@@ -1,3 +1,4 @@
+import { types } from 'node:util';
 import { actual, guess, labelIn, labels, touch } from './stand-in.ts';
 
 /**
@@ -48,11 +49,16 @@ function note(label: string): void {
  * on with the value that there was, as with !limits.wide, so that it does not read a field of something that is not there.
  */
 function look(value: unknown): unknown {
+  // Most values are neither, and a loop can come here a million times.
+  if ((typeof value !== 'string' || value === plain) && typeof value !== 'function') return value;
   const label = labelOf(value);
-  if (label === undefined) return value;
-  note(label);
+  if (label !== undefined) note(label);
+  else if (typeof value === 'string') plain = value;
   return actual(value);
 }
+
+/** The last text that had no stand-in in it. A loop often asks for the same one. */
+let plain = '';
 
 const labelOf = (value: unknown): string | undefined => (typeof value === 'function' ? labels.get(value) : typeof value === 'string' ? labelIn(value) : undefined);
 
@@ -65,7 +71,7 @@ const MOST = 1_000;
 /** Takes what is about to be asked whether it has something in it. That does not show that a stand-in is one of these. */
 function lookIn(value: unknown): unknown {
   if (typeof value !== 'object' || value === null) return look(value);
-  const all = Array.isArray(value) ? value : value instanceof Set || value instanceof Map ? value.keys() : undefined;
+  const all = Array.isArray(value) ? value : types.isSet(value) || types.isMap(value) ? value.keys() : undefined;
   if (!all) return value;
   const { size = (value as unknown[]).length } = value as Set<unknown>;
   let known = held.get(value);
