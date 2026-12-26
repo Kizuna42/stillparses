@@ -14,6 +14,8 @@ export interface Named extends Name {
   hash: string;
   /** The functions in it, and the values that these use. */
   code?: () => unknown[];
+  /** The package that has decided that it is this one. With that loaded, it could be another one. */
+  from?: string;
 }
 
 export function keyOf({ file, name, line, id = '' }: Name): string {

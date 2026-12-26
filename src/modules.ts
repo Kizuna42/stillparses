@@ -1,4 +1,5 @@
 import { runInThisContext } from 'node:vm';
+import { apart, begin } from './decisions.ts';
 import { breathe, origins } from './stand-in.ts';
 
 /**
@@ -40,7 +41,7 @@ function lazily(definition: Record<string, () => unknown>): () => unknown {
     begun = true;
     running.push({ step: 0, endless, reset: () => (begun = false) });
     try {
-      result = run();
+      result = apart(run);
       // One with a top-level await can still fail later.
       if (result instanceof Promise) result = result.catch(fail);
       return result;
@@ -64,6 +65,7 @@ function lazilyCommon(definition: Record<string, (exports: unknown, module: { ex
 /** Every statement of a module that may fail begins with this. */
 function step(): void {
   breathe();
+  begin();
   const module = running.at(-1);
   if (module?.endless.has(++module.step)) throw new Error('it did not end within ' + PATIENCE / 1000 + ' seconds');
 }

@@ -1,0 +1,289 @@
+/**
+ * A package that is not loaded can still decide something while a module loads, as in "limits.wide ? 100 : 50". Its
+ * stand-in does not notice that it is a condition, or that it is compared with something. So this finds the places where
+ * code asks something of a value, and puts a call around each. The code goes on as it would without that. But the part of a
+ * statement that has such a place in it, for example a field of an object, gets a call as well, and if a stand-in was asked
+ * in there, then another stand-in takes the place of what came of it. See decisions.ts for these calls.
+ */
+
+export type Node = { type: string; start: number; end: number } & Record<string, any>;
+
+/** What a module knows by which name. */
+export interface Names {
+  /** Packages, and what comes from one. */
+  packages: Pick<ReadonlySet<string>, 'has'>;
+  /** Variables of the project, which another value can be given to. */
+  variables: Pick<ReadonlySet<string>, 'has'>;
+}
+
+interface Edit {
+  at: number;
+  text: string;
+}
+
+export interface Questions {
+  /** The code of the whole or of a part of it, with the calls. */
+  source(node: Node): string;
+  /** Variables that a statement may give another value to, or change the value of, and that no part of it speaks for. */
+  assigned: string[];
+  changed: string[];
+}
+
+const FUNCTION = /^(?:FunctionDeclaration|FunctionExpression|ArrowFunctionExpression)$/;
+
+/** What comes of these is no stand-in, whatever is in them. */
+const CERTAIN = /^(?:Literal|FunctionExpression|ArrowFunctionExpression|ClassExpression|ObjectExpression|ArrayExpression|UnaryExpression|UpdateExpression|ThisExpression|MetaProperty|PrivateIdentifier|Super)$/;
+
+/** Functions of the language that make something else out of a value, or go through it. */
+const CONVERT = /^(?:Boolean|Number|BigInt|parseInt|parseFloat|isNaN|isFinite|Date|RegExp|Set|Map|WeakSet|WeakMap|Math\.\w+|Number\.\w+|Date\.\w+|BigInt\.\w+|Array\.(?:isArray|from)|Object\.(?:is|hasOwn|fromEntries))$/;
+
+/** Methods that look for what they are given. */
+const SEARCH = /^(?:has|get|includes|indexOf|lastIndexOf|startsWith|endsWith|test|exec|match|matchAll|search|replace|replaceAll|split)$/;
+
+/** The ones among them that look for it in a list or in a set. */
+const INSIDE = /^(?:has|get|includes|indexOf|lastIndexOf)$/;
+
+/** Methods that are given numbers. */
+const COUNT = /^(?:at|charAt|charCodeAt|codePointAt|slice|splice|substring|substr|repeat|padStart|padEnd|toFixed|toPrecision)$/;
+
+/** Methods of a schema that take an object with fields as it is written. */
+const FIELDS = /^(?:object|strictObject|looseObject|interface|extend|safeExtend|merge)$/;
+
+/** Those that cannot do with a stand-in instead of an object. */
+const WHOLE = /^(?:extend|safeExtend|merge|pick|omit|partial|required|deepPartial)$/;
+
+/** Those for which a list may be longer than it looks. */
+const CHOICES = /^(?:enum|nativeEnum|literal|union|discriminatedUnion)$/;
+
+/** Variables with this name are Zod, also if another module passes it on. The number is from esbuild. */
+const ZOD = /^z(?:od)?\d*$/i;
+
+/** Finds the questions in a statement, in a function or in an expression. In a function, a value is not divided into parts. */
+export function questions(root: Node, code: string, { packages, variables }: Names): Questions {
+  const all: { node: Node; parent: number; isInside: boolean }[] = [];
+  /** Which function to call with a value. */
+  const asked = new Map<Node, string>();
+  const parts = new Set<Node>();
+  /** Conditions within a condition, places that get a value, and lists and patterns of which Zod knows what to do. */
+  const passed = new Set<Node>();
+  const [assigned, changed] = [new Set<string>(), new Set<string>()];
+  const roots = new Map<Node, Node>();
+
+  /** What a chain such as a.b().c begins with. */
+  const rootOf = (node: Node): Node => {
+    const path: Node[] = [];
+    let here = node;
+    for (let next: Node | undefined = here; next && !roots.has(here); next = innerOf(here)) path.push((here = next));
+    const found = roots.get(here) ?? here;
+    for (const one of path) roots.set(one, found);
+    return found;
+  };
+  const isForeign = (node: Node) => {
+    const { type, name } = rootOf(node);
+    return type === 'Identifier' && (packages.has(name) || ZOD.test(name));
+  };
+  /** What is in front of a dot. In a?.b.c, that has to stay together. */
+  const canAsk = (owner: Node) => {
+    for (let here: Node | undefined = owner; here && here.type !== 'ChainExpression'; here = innerOf(here)) if (here.optional) return false;
+    return true;
+  };
+  const ask = (node: Node, by = '__look') => {
+    const { type, operator, expressions, name, object } = node;
+    if (CERTAIN.test(type) || (type === 'BinaryExpression' && operator !== '+') || (type === 'TemplateLiteral' && !expressions.length) || name === 'undefined' || (isLength(node) && canAsk(object))) return;
+    asked.set(node, by);
+  };
+  const askOwner = (owner: Node, by?: string) => void (canAsk(owner) && ask(owner, by));
+  const condition = (test: Node) => {
+    const waiting = [test];
+    for (const one of waiting) {
+      if (one.type === 'LogicalExpression') {
+        passed.add(one);
+        waiting.push(one.left, one.right);
+      } else if (one.type === 'ConditionalExpression') waiting.push(one.consequent, one.alternate);
+      else ask(one);
+    }
+  };
+  // Nothing is asked in a function before somebody calls it. What a class is called comes from the variable, unless there is a call in between.
+  const divide = (node: Node) => void (!FUNCTION.test(node.type) && node.type !== 'ClassExpression' && parts.add(node));
+  const changes = (node: Node) => {
+    const { type, name } = rootOf(node);
+    if (type === 'Identifier' && variables.has(name)) changed.add(name);
+  };
+  const writes = (target: Node) => {
+    for (const name of targets(target)) if (variables.has(name)) assigned.add(name);
+    if (target.type !== 'MemberExpression') return;
+    passed.add(target);
+    changes(target);
+  };
+
+  const call = (node: Node, isInside: boolean) => {
+    const callee: Node = node.callee.type === 'SequenceExpression' ? node.callee.expressions.at(-1) : node.callee;
+    const name: string | undefined = callee.type === 'MemberExpression' && !callee.computed ? callee.property.name : undefined;
+    const [isOut, given] = [isForeign(callee), (node.arguments as Node[]).filter(({ type }) => type !== 'SpreadElement')];
+    if (callee.type === 'MemberExpression') changes(callee.object);
+    for (const one of given) if (one.type === 'Identifier') changes(one);
+    if (CONVERT.test(callee.type === 'Identifier' ? callee.name : callee.object?.name + '.' + name)) {
+      if (!passed.has(node)) given.forEach((one) => ask(one));
+      return;
+    }
+    if (name === 'forEach') askOwner(callee.object);
+    if (!isOut && name !== undefined && SEARCH.test(name)) given.slice(0, 1).forEach((one) => ask(one));
+    if (!isOut && name !== undefined && INSIDE.test(name)) askOwner(callee.object, '__lookIn');
+    if (!isOut && name !== undefined && COUNT.test(name)) given.forEach((one) => ask(one));
+    for (const one of given) {
+      // The rule that uses a pattern shows what is in it.
+      if (name === 'regex' && one.type === 'NewExpression') passed.add(one);
+      if (one.type === 'ObjectExpression' && FIELDS.test(name ?? '')) passed.add(one);
+      if (one.type === 'ArrayExpression' && isOut && CHOICES.test(name ?? '')) passed.add(one);
+      if (isOut && !isInside && !WHOLE.test(name ?? '')) divide(one);
+    }
+  };
+
+  const visit = (node: Node, isInside: boolean) => {
+    switch (node.type) {
+      case 'IfStatement':
+      case 'WhileStatement':
+      case 'DoWhileStatement':
+      case 'ForStatement':
+      case 'ConditionalExpression':
+        if (node.test) condition(node.test);
+        return;
+      case 'LogicalExpression':
+        // What comes of the others is the stand-in itself.
+        if (node.operator === '&&' && !passed.has(node)) condition(node.left);
+        return;
+      case 'UnaryExpression':
+        if (node.operator === '!') condition(node.argument);
+        else if (node.operator === 'delete') writes(node.argument.expression ?? node.argument);
+        else if (node.operator !== 'void' && !(node.operator === 'typeof' && node.argument.type === 'Identifier')) ask(node.argument);
+        return;
+      case 'BinaryExpression':
+        // A text shows what has become a part of it.
+        if (node.operator !== '+') [node.left, node.right].forEach((one) => ask(one));
+        return;
+      case 'SwitchStatement':
+        return ask(node.discriminant);
+      case 'SwitchCase':
+        return void (node.test && ask(node.test));
+      case 'ForInStatement':
+      case 'ForOfStatement':
+        if (node.left.type !== 'VariableDeclaration') writes(node.left);
+        return void (node.type === 'ForOfStatement' && ask(node.right));
+      case 'UpdateExpression':
+        return writes(node.argument);
+      case 'AssignmentExpression': {
+        writes(node.left);
+        const target = rootOf(node.left);
+        if (node.operator === '=') return void ((!isInside || variables.has(target.name)) && divide(node.right));
+        return void (/^(?:[-*/%&|^]|\*\*|<<|>>>?)=$/.test(node.operator) && ask(node.right));
+      }
+      case 'VariableDeclarator':
+        writes(node.id);
+        return void (node.init && !isInside && divide(node.init));
+      case 'ArrayExpression':
+        for (const one of node.elements as (Node | null)[]) {
+          if (one?.type === 'SpreadElement') passed.has(node) || ask(one.argument);
+          else if (one && !isInside) divide(one);
+        }
+        return;
+      case 'ObjectExpression':
+        for (const one of node.properties as Node[]) {
+          if (one.type === 'SpreadElement') passed.has(node) && !isInside ? divide(one.argument) : ask(one.argument);
+          else if (one.kind === 'init' && !one.method && !isInside) divide(one.value);
+        }
+        return;
+      case 'MemberExpression':
+        if (node.computed && !passed.has(node)) ask(node.property);
+        if (isLength(node)) askOwner(node.object);
+        return;
+      case 'NewExpression':
+      case 'CallExpression':
+        for (const one of node.arguments as Node[]) if (one.type === 'SpreadElement') ask(one.argument);
+        return call(node, isInside);
+    }
+  };
+
+  const waiting = [{ node: root, parent: -1, isInside: FUNCTION.test(root.type) }];
+  while (waiting.length) {
+    const one = waiting.pop()!;
+    const parent = all.push(one) - 1;
+    visit(one.node, one.isInside);
+    const isInside = one.isInside || FUNCTION.test(one.node.type);
+    for (const node of [...children(one.node)].reverse()) waiting.push({ node, parent, isInside });
+  }
+
+  // From the inside out: where there is a question that no smaller part has around it.
+  const isOpen = new Array<boolean>(all.length).fill(false);
+  const isPart = (index: number) => isOpen[index]! && parts.has(all[index]!.node);
+  const ends: Edit[] = [];
+  for (let index = all.length; index--; ) {
+    const { node: { type, end, callee, tag, operator, argument }, node, parent } = all[index]!;
+    const isType = operator === 'typeof' && argument.type === 'Identifier';
+    if (isType || asked.has(node) || ((callee ?? tag) && !isForeign(callee ?? tag))) isOpen[index] = true;
+    // A variable that does not exist has a type, but it cannot be read.
+    if (isType) ends.push({ at: end, text: ',()=>' + argument.name + ')' });
+    if (asked.has(node) || isPart(index)) ends.push({ at: end, text: '))' });
+    if (parent >= 0 && isOpen[index] && !isPart(index) && !FUNCTION.test(type)) isOpen[parent] = true;
+  }
+  const starts = all.flatMap(({ node }, index): Edit[] => {
+    const text = (asked.has(node) ? asked.get(node) + '((' : isPart(index) ? '__part(__open(),(' : '') + (node.operator === 'typeof' && node.argument.type === 'Identifier' ? '__typeOf(' : '');
+    return text ? [{ at: node.start, text: (/[\w$]/.test(code[node.start - 1] ?? '') ? ' ' : '') + text }] : [];
+  });
+  // Where one ends and another one begins, the first one comes first. This keeps the order of those at the same place.
+  const edits = [...ends, ...starts].sort((a, b) => a.at - b.at);
+  const isEnd = new Set(ends);
+
+  const source = ({ start, end }: Node) => {
+    let [text, done] = ['', start];
+    for (const edit of edits) {
+      if (edit.at < start || edit.at > end || edit.at === (isEnd.has(edit) ? start : end)) continue;
+      text += code.slice(done, edit.at) + edit.text;
+      done = edit.at;
+    }
+    return text + code.slice(done, end);
+  };
+  return isOpen[0] ? { source, assigned: [...assigned], changed: [...changed].filter((name) => !assigned.has(name)) } : { source, assigned: [], changed: [] };
+}
+
+const isLength = ({ type, computed, property }: Node): boolean => type === 'MemberExpression' && !computed && /^(?:length|size)$/.test(property.name);
+
+/** What comes right before the last step of a chain. */
+function innerOf(node: Node): Node | undefined {
+  switch (node.type) {
+    case 'MemberExpression':
+      return node.object;
+    case 'CallExpression':
+      return node.callee;
+    case 'ChainExpression':
+      return node.expression;
+    // This is how esbuild calls a function of a package: (0, import_kit.one)()
+    case 'SequenceExpression':
+      return node.expressions.at(-1);
+  }
+  return undefined;
+}
+
+/** The variables that an assignment sets. */
+export function targets(pattern: Node | null): string[] {
+  switch (pattern?.type) {
+    case 'Identifier':
+      return [pattern.name];
+    case 'ObjectPattern':
+      return pattern.properties.flatMap((property: Node) => targets(property.type === 'RestElement' ? property.argument : property.value));
+    case 'ArrayPattern':
+      return pattern.elements.flatMap(targets);
+    case 'AssignmentPattern':
+      return targets(pattern.left);
+    case 'RestElement':
+      return targets(pattern.argument);
+    default:
+      return [];
+  }
+}
+
+function* children(node: Node): Generator<Node> {
+  for (const value of Object.values(node)) {
+    if (Array.isArray(value)) for (const item of value) if (item && typeof item.type === 'string') yield item;
+    if (value && typeof value.type === 'string') yield value;
+  }
+}

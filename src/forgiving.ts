@@ -1,6 +1,5 @@
 import { parse } from 'acorn';
-
-type Node = { type: string; start: number; end: number } & Record<string, any>;
+import { questions, targets, type Names, type Node } from './questions.ts';
 
 /** These cannot fail. */
 const HARMLESS = /^(?:Literal|FunctionExpression|ArrowFunctionExpression|FunctionDeclaration|ClassDeclaration|EmptyStatement|ReturnStatement)$/;
@@ -8,7 +7,8 @@ const HARMLESS = /^(?:Literal|FunctionExpression|ArrowFunctionExpression|Functio
 /**
  * Lets the modules of a compiled program go on where they would give up. Many projects look for their environment as soon
  * as they are loaded, and stop if it is not there. Most schemas do not care, so each statement of a module fails alone, and
- * a stand-in takes the place of what it should have defined. Modules without a label are left as they are.
+ * a stand-in takes the place of what it should have defined. The same goes for what a stand-in has decided about. Modules
+ * without a label are left as they are.
  */
 export function forgiving(code: string, labelOf: (path: string) => string | undefined): string {
   const program = parse(code, { ecmaVersion: 'latest', sourceType: 'module' }) as unknown as Node;
@@ -19,7 +19,19 @@ export function forgiving(code: string, labelOf: (path: string) => string | unde
     done = end;
   };
   const variables = (program.body as Node[]).filter(({ type }) => type === 'VariableDeclaration').map(({ declarations }) => declarations[0] as Node);
+  const modules = modulesIn(program, labelOf);
+  const names = namesOf(modules);
   for (const { id, init } of variables) {
+    const module = modules.get(init);
+    if (module?.label !== undefined) {
+      const [file, known] = [JSON.stringify(module.label), names(module)];
+      for (const one of module.functions) replace(one, questions(one, code, known).source(one));
+      for (const statement of module.statements) {
+        const text = protect(statement, code, file, known);
+        if (text !== undefined) replace(statement, text);
+      }
+      continue;
+    }
     const helper = HELPERS.get(id.name);
     if (helper) replace(init, helper(code.slice(init.start, init.end)));
     // The functions that load a module, which come last. One that has nothing to wait for can do that at once.
@@ -27,17 +39,62 @@ export function forgiving(code: string, labelOf: (path: string) => string | unde
       const { callee, arguments: [then] } = value.body;
       if (callee.object.callee?.object?.name === 'Promise') replace(value.body, '(' + code.slice(then.body.start, then.body.end) + ')');
     }
-    // var init_schemas = __esm({ "src/schemas.ts"() { ... } });
-    if (init?.type !== 'CallExpression' || !/^__(?:esm|commonJS)\d*$/.test(init.callee.name)) continue;
-    const module: Node | undefined = init.arguments[0]?.properties?.[0];
-    const label = module?.key.type === 'Literal' ? labelOf(module.key.value) : undefined;
-    if (label === undefined) continue;
-    for (const statement of module!.value.body.body as Node[]) {
-      const text = protect(statement, code, JSON.stringify(label));
-      if (text !== undefined) replace(statement, text);
-    }
   }
   return pieces.join('') + code.slice(done);
+}
+
+interface Module {
+  /** The name of the function that runs it. */
+  id: string;
+  label: string | undefined;
+  statements: Node[];
+  /** The functions and the variables that it declares. esbuild puts them in front of it. */
+  functions: Node[];
+  variables: string[];
+}
+
+/** Finds the modules in a program, by what is assigned: var init_schemas = __esm({ "src/schemas.ts"() { ... } }); */
+function modulesIn(program: Node, labelOf: (path: string) => string | undefined): Map<Node, Module> {
+  const found = new Map<Node, Module>();
+  let [functions, variables]: [Node[], string[]] = [[], []];
+  for (const statement of program.body as Node[]) {
+    if (statement.type === 'FunctionDeclaration') functions.push(statement);
+    if (statement.type !== 'VariableDeclaration') continue;
+    const [{ id, init }] = statement.declarations;
+    if (!init) variables.push(...statement.declarations.map((one: Node) => one.id.name));
+    if (init?.type !== 'CallExpression' || !/^__(?:esm|commonJS)\d*$/.test(init.callee.name)) continue;
+    const module: Node | undefined = init.arguments[0]?.properties?.[0];
+    if (module?.key.type === 'Literal') found.set(init, { id: id.name, label: labelOf(module.key.value), statements: module.value.body.body, functions, variables });
+    [functions, variables] = [[], []];
+  }
+  return found;
+}
+
+/** Tells what the names in a module of the project stand for. */
+function namesOf(modules: Map<Node, Module>): (module: Module) => Names {
+  const own = [...modules.values()].filter(({ label }) => label !== undefined);
+  const local = new Set(own.map(({ id }) => id));
+  const variables = new Set(own.flatMap(({ variables }) => variables));
+  return ({ statements }) => {
+    const [packages, imported, inner] = [new Set<string>(), new Set<string>(), new Set<string>()];
+    for (const { type, expression, declarations } of statements) {
+      const defined: [Node, Node | null][] = type === 'VariableDeclaration' ? declarations.map(({ id, init }: Node) => [id, init]) : expression?.type === 'AssignmentExpression' ? [[expression.left, expression.right]] : [];
+      for (const [target, value] of defined) {
+        const from = importIn(value);
+        for (const name of targets(target)) {
+          (from === undefined ? inner : imported).add(name);
+          if (from !== undefined && !local.has(from)) packages.add(name);
+        }
+      }
+    }
+    return { packages, variables: { has: (name) => inner.has(name) || (variables.has(name) && !imported.has(name)) } };
+  };
+}
+
+/** The name of the function that loads a CommonJS module, if that is all that an expression does: __toESM(require_kit()) */
+function importIn(node: Node | null): string | undefined {
+  const call = /^__toESM\d*$/.test(node?.callee?.name) ? node!.arguments[0] : node;
+  return call?.type === 'CallExpression' && !call.arguments.length && /^require_/.test(call.callee.name) ? call.callee.name : undefined;
 }
 
 /** What takes the place of functions that esbuild adds to a program. */
@@ -50,44 +107,44 @@ const HELPERS = new Map<string, (code: string) => string>([
   ['__reExport', (code) => '(target, module, other) => (globalThis.__inherit(target, module), (' + code + ')(target, module, other))'],
 ]);
 
-function protect(statement: Node, code: string, file: string): string | undefined {
-  if (HARMLESS.test(statement.type) || statement.directive) return undefined;
-  const source = ({ start, end }: Node) => code.slice(start, end);
+function protect(statement: Node, code: string, file: string, names: Names): string | undefined {
+  if (statement.directive) return undefined;
   const attempt = (text: string, names: string[] = []) => 'try { globalThis.__step(); ' + text + ' } catch (__error) { ' + names.map((name) => name + ' = ').join('') + 'globalThis.__lost(' + file + ', __error); }';
+  // See instrument.ts. Each schema is worked out later, like a statement of its own. The code after it is only read.
+  if (code.startsWith('globalThis.__stillparses?.(', statement.start)) {
+    let [text, done] = ['', statement.start];
+    for (const { elements: [, , , , { body }] } of statement.expression.expression.arguments[1].elements as Node[]) {
+      text += code.slice(done, body.start) + questions(body, code, names).source(body);
+      done = body.end;
+    }
+    return attempt(text + code.slice(done, statement.end));
+  }
+  /** The code of a statement, and what has to follow it. */
+  const asked = (node: Node) => {
+    const { source, assigned, changed } = questions(node, code, names);
+    return { source, after: assigned.map((name) => ' ' + name + ' = __made(' + name + ');').join('') + changed.map((name) => ' ' + name + ' = __changed(' + name + ');').join('') };
+  };
 
   if (statement.type === 'ExpressionStatement') {
     const { expression } = statement;
     const parts: Node[] = expression.type === 'SequenceExpression' ? expression.expressions : [expression];
     return parts.map((part) => {
       const defines = part.type === 'AssignmentExpression' && part.operator === '=' ? targets(part.left) : [];
-      return defines.length && HARMLESS.test(part.right.type) ? source(part) + ';' : attempt('(' + source(part) + ');', defines);
+      if (importIn(part.right) !== undefined) return attempt('(' + code.slice(part.start, part.end) + ');', defines);
+      const { source, after } = asked(part);
+      return defines.length && HARMLESS.test(part.right.type) ? source(part) + ';' : attempt('(' + source(part) + ');' + after, defines);
     }).join('\n');
   }
   // The modules that esbuild leaves as they are, because they use require().
   if (statement.type === 'VariableDeclaration') {
-    return (statement.declarations as Node[]).map(({ id, init }) => {
+    return (statement.declarations as Node[]).map((one) => {
+      const { id, init } = one;
       const names = targets(id);
+      const { source, after } = importIn(init) === undefined ? asked(one) : { source: ({ start, end }: Node) => code.slice(start, end), after: '' };
       if (!init || HARMLESS.test(init.type)) return (statement.kind === 'const' ? 'let' : statement.kind) + ' ' + source(id) + (init ? ' = ' + source(init) : '') + ';';
-      return (statement.kind === 'var' ? 'var ' : 'let ') + names.join(', ') + '; ' + attempt('(' + source(id) + ' = (' + source(init) + '));', names);
+      return (statement.kind === 'var' ? 'var ' : 'let ') + names.join(', ') + '; ' + attempt('(' + source(id) + ' = (' + source(init) + '));' + after, names);
     }).join('\n');
   }
-  return attempt(source(statement));
-}
-
-/** The variables that an assignment sets. */
-function targets(pattern: Node | null): string[] {
-  switch (pattern?.type) {
-    case 'Identifier':
-      return [pattern.name];
-    case 'ObjectPattern':
-      return pattern.properties.flatMap((property: Node) => targets(property.type === 'RestElement' ? property.argument : property.value));
-    case 'ArrayPattern':
-      return pattern.elements.flatMap(targets);
-    case 'AssignmentPattern':
-      return targets(pattern.left);
-    case 'RestElement':
-      return targets(pattern.argument);
-    default:
-      return [];
-  }
+  const { source, after } = asked(statement);
+  return HARMLESS.test(statement.type) ? source(statement) : attempt(source(statement) + after);
 }
