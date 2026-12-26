@@ -258,6 +258,21 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(all(9), all(9, '.'), ['changed', 'made', '{"n":1,"made":"a","before":"a"}', /^"a" is now "a\."$/]);
     // An error is still an error.
     await expect(z.object({ text: z.string() }), z.object({ text: z.string().transform((text: any) => text.missing.length) }), ['rejected', '', '{"text":"a"}', /^threw TypeError: /]);
+    // On its own, and with a value that a function further out has changed.
+    const split = (value: any) => ((value.tags = value.tags.split(',')), value);
+    const tags = (later: boolean) => z.preprocess(split, z.object({ tags: z.array(z.string()), text: z.preprocess(later ? async (text: unknown) => text : (text: unknown) => text, z.string()) }));
+    const { recorded, findings } = await run(tags(false), tags(true), { recorded: [{ tags: 'a,b', text: 'a' }] });
+    assert.deepEqual([recorded, findings], [1, []]);
+    // The other parts still have to accept something.
+    const order = (most: number) => z.object({ code: z.string().refine((text: string) => text === 'x1-y2-z3'.toUpperCase()), amount: z.number().max(most), note: z.string().transform(async (text: string) => text) });
+    assert.equal((await run(order(9), order(5))).hollow, true);
+    assert.equal((await run(z.object({ orders: z.array(order(9)) }), z.object({ orders: z.array(order(5)) }))).hollow, true);
+  });
+
+  test(version + ': a function that never answers', async () => {
+    const all = (most: number) => z.object({ n: z.number().max(most), text: z.string().transform(() => new Promise(() => {})).optional() });
+    const { findings, stopped, rejected } = await run(all(9), all(5), { first: [{ n: 1, text: 'a' }] });
+    assert.deepEqual([findings.map(({ payload }) => payload), stopped, rejected], [['{"n":6}'], true, ['{"n":1,"text":"a"}']]);
   });
 
   test(version + ': a record with many keys', async () => {

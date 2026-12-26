@@ -11,15 +11,37 @@ export function accepts(model: Model, value: unknown): boolean {
 }
 
 /**
- * What a schema has to say against a value. One that cannot answer without waiting is given the benefit of the doubt. One
- * that takes too long is not, so the value may not be tried any further, but misses() goes up.
+ * What a schema has to say against a value. One that cannot answer without waiting is given the benefit of the doubt, as
+ * long as none of its parts has something to say. One that takes too long is not, so the value may not be tried any
+ * further, but misses() goes up.
  */
 export function complaints(model: Model, value: unknown): Issue[] {
   try {
     const result = ask(model.schema, () => value);
     return result.success ? [] : result.error.issues;
   } catch (error) {
-    return isWaiting(error) ? [] : [{ code: 'custom', path: [], message: String(error) }];
+    return isWaiting(error) ? partial(model, value) : [{ code: 'custom', path: [], message: String(error) }];
+  }
+}
+
+/** What the parts of a schema have to say against theirs of a value. */
+function partial(model: Model, value: unknown): Issue[] {
+  const from = (inner: () => Model, item: unknown, ...path: PropertyKey[]) => complaints(inner(), item).map((issue) => ({ ...issue, path: [...path, ...issue.path] }));
+  switch (model.kind) {
+    case 'object':
+      return isPlain(value) ? [...model.keys].flatMap(([key, inner]) => from(inner, own(value, key), key)) : [];
+    case 'record':
+      return isPlain(value) ? Object.entries(value).flatMap(([key, item]) => from(model.value, item, key)) : [];
+    case 'array':
+      return Array.isArray(value) ? value.flatMap((item, index) => from(model.item, item, index)) : [];
+    case 'both':
+      return model.sides.flatMap((side) => from(side, value));
+    case 'wrap':
+      return model.catches || value === undefined || value === null ? [] : from(model.inner, value);
+    case 'pipe':
+      return model.from().kind === 'anything' ? [] : from(model.from, value);
+    default:
+      return [];
   }
 }
 

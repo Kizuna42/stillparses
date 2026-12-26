@@ -54,14 +54,14 @@ export function miss(): void {
 export function ask(schema: Schema, make: () => unknown): ParseResult {
   let value = make();
   const length = longest(value);
-  if (length <= LONG) return parse(schema, value);
+  if (length <= LONG) return parse(schema, value, make);
   const known = answered.get(schema) ?? answered.set(schema, new Set()).get(schema)!;
   const id = hash('sha1', show(value));
   const least = slow.get(schema) ?? Infinity;
   if (length >= least - 1 && !known.has(id)) throw tooSlow();
   const limit = LEAST + Math.ceil(length / SPEED);
   let result: ParseResult | undefined;
-  Object.assign(globalThis, { __ask: () => void (result = parse(schema, value)) });
+  Object.assign(globalThis, { __ask: () => void (result = parse(schema, value, make)) });
   for (let longer = 1; ; longer *= 2) {
     const [began, before] = [performance.now(), cpuUsage()];
     try {
@@ -82,13 +82,38 @@ export function ask(schema: Schema, make: () => unknown): ParseResult {
   throw tooSlow();
 }
 
-function parse(schema: Schema, value: unknown): ParseResult {
+function parse(schema: Schema, value: unknown, make: () => unknown): ParseResult {
+  let result: ParseResult;
   try {
-    return schema.safeParse(value);
+    result = schema.safeParse(value);
   } catch (error) {
     // The code that Zod 4 makes for an object trips over a promise, say of an asynchronous transform. Without that code it says what is wrong.
-    if (error instanceof TypeError) schema.safeParse(value, { jitless: true });
+    if (error instanceof TypeError) schema.safeParse(make(), { jitless: true });
     throw error;
+  }
+  // Zod 3 takes the promise of a z.preprocess() for the value.
+  if (!result.success && result.error.issues.some(({ received }) => received === 'promise')) throw new Error('There is a promise in the place of the value');
+  return result;
+}
+
+/** Milliseconds for a schema that does not answer at once. There is no network here, so all that it can wait for is a timer. */
+const WAIT = 1_000;
+
+/** The same once it has been too late. By then this is only about payloads for which it need not wait. */
+const REST = 50;
+
+const late = new WeakSet<Schema>();
+
+/** Asks a schema that has to be waited for. */
+export async function askLater(schema: Schema, value: unknown): Promise<ParseResult> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => (late.add(schema), reject(tooSlow())), late.has(schema) ? REST : WAIT);
+  });
+  try {
+    return await Promise.race([schema.safeParseAsync(value), limit]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
