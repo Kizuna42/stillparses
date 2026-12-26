@@ -140,8 +140,8 @@ This is a search and not a proof. "No difference found" means that none of the p
 - A schema that a function makes from its arguments, such as `(max) => z.string().max(max)`, is listed but not checked.
 - Schemas are paired by name. One that is renamed counts as removed, and so does one in a route whose path changes, since its name is `post("/users").validator("json")`.
 - A module matters if it uses Zod or derives something from a schema that it imports, as in `User.extend({ … })`. One that only passes a schema to a function, as in `paginated(User)`, is not looked at.
-- For some rules it finds no value that passes, for example if there is a checksum. The schema is listed then, and `--payloads file.jsonl` can add real payloads, one per line. The output may show values from them.
-- If a package is not installed, or if it needs a native addon, the rules that use it are left out, as in `.max(limits.wide ? 100 : 50)`, and so are schemas that come from it, such as those of `drizzle-zod`. The same goes for rules that read a file, start a program or use the network. A module that reads a file while it loads, and that goes on without, is compared with what it has then.
+- For some rules it finds no value that passes, for example if there is a checksum, or if a package wants an instance of its own class. The schema is listed then, and `--payloads file.jsonl` can add real payloads, one per line. The output may show values from them.
+- If a package is not installed, or does not load without a native addon, files or the network, the rules that use it are left out, as in `.max(limits.wide ? 100 : 50)`, and so are schemas that come from it, such as those of `drizzle-zod`. The same goes for rules that read a file, start a program or use the network. Nobody can tell what such a rule lets through, so another change to the same value is not shown either. A module that reads a file while it loads, and that goes on without, is compared with what it has then.
 - Generated code that git ignores, such as a Prisma client, is taken from the working tree for both versions. A change in it goes unnoticed.
 - Schemas in `.vue`, `.svelte` and `.astro` files are not read, and neither are those of other libraries than Zod 3 and 4. That includes a Zod under another name, such as `next/dist/compiled/zod`.
 - A submodule is a repository of its own. If it changed, it is listed but not looked at.
@@ -180,29 +180,53 @@ If you already have JSON Schemas, look at [jsoncompat](https://github.com/ostrow
 
 ## Does it read real code?
 
-These ten public repositories were picked before stillparses had run on any of them. Each was compared with itself about three months earlier (two for cal.diy), and nothing was installed.
+These are two sets of ten public repositories. Each set was picked before stillparses had run on any repository in it. Each repository was compared with itself about three months earlier (two for cal.diy), and nothing was installed.
+
+The first run on a set is the fair one, as whatever went wrong was fixed afterwards:
+
+- Of the first ten, two did not finish. The other eight compared about 95% of the schemas. Infisical has a script that asks a question again and again until it gets an answer, and mastra a loop that reads from Redis until something arrives. Neither ends when a stand-in answers.
+- All of the second ten finished, and 4,057 of 5,014 schemas (80.9%) were compared. Next.js comes with a copy of Zod under a name of its own, which stillparses does not take for Zod. Without Next.js it was 90.2%.
+
+This is the current version on all twenty:
+
+| Set | Modules | Did not load | Schemas | Compared | With all rules | Payloads | Seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| First ten | 9,527 | 0 | 22,027 | 20,847 (94.6%) | 19,331 (87.7%) | 3,211,634 | 866 |
+| Second ten | 2,338 | 4 | 4,965 | 4,075 (82%) | 3,922 (78.9%) | 1,048,100 | 439 |
+
+<details>
+<summary>The twenty repositories</summary>
 
 | Repository | Modules | Did not load | Schemas | Compared | With all rules | Payloads | Seconds |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| calcom/cal.diy | 546 | 0 | 822 | 778 (94.6%) | 721 (87.7%) | 19,278 | 17 |
-| documenso/documenso | 590 | 2 | 1,047 | 965 (92.1%) | 701 (66.9%) | 75,295 | 16 |
-| Infisical/infisical | 2,056 | 0 | 6,176 | 5,790 (93.7%) | 4,656 (75.3%) | 1,202,962 | 159 |
-| novuhq/novu | 741 | 0 | 1,255 | 1,193 (95%) | 1,191 (94.9%) | 1,097,756 | 88 |
-| lobehub/lobehub | 731 | 0 | 1,649 | 1,572 (95.3%) | 1,565 (94.9%) | 313,040 | 65 |
-| baptisteArno/typebot.io | 329 | 0 | 870 | 825 (94.8%) | 783 (90%) | 232,802 | 52 |
-| n8n-io/n8n | 1,337 | 0 | 2,557 | 2,370 (92.6%) | 2,361 (92.3%) | 641,037 | 105 |
-| cline/cline | 71 | 0 | 276 | 270 (97.8%) | 270 (97.8%) | 53,395 | 10 |
-| vercel/ai | 515 | 0 | 853 | 781 (91.5%) | 781 (91.5%) | 62,912 | 14 |
-| mastra-ai/mastra | 2,612 | 0 | 6,537 | 6,304 (96.4%) | 6,297 (96.3%) | 597,311 | 111 |
-| **Total** | 9,528 | 2 | 22,042 | 20,848 (94.5%) | 19,326 (87.6%) | 4,295,788 | 637 |
+| calcom/cal.diy | 545 | 0 | 807 | 778 (96.4%) | 721 (89.3%) | 18,835 | 24 |
+| documenso/documenso | 590 | 0 | 1,047 | 965 (92.1%) | 707 (67.5%) | 74,342 | 31 |
+| Infisical/infisical | 2,056 | 0 | 6,176 | 5,789 (93.7%) | 4,656 (75.3%) | 991,460 | 199 |
+| novuhq/novu | 741 | 0 | 1,255 | 1,193 (95%) | 1,191 (94.9%) | 727,729 | 113 |
+| lobehub/lobehub | 731 | 0 | 1,649 | 1,572 (95.3%) | 1,565 (94.9%) | 240,599 | 103 |
+| baptisteArno/typebot.io | 329 | 0 | 870 | 825 (94.8%) | 783 (90%) | 138,648 | 59 |
+| n8n-io/n8n | 1,337 | 0 | 2,557 | 2,370 (92.6%) | 2,360 (92.2%) | 420,616 | 148 |
+| cline/cline | 71 | 0 | 276 | 270 (97.8%) | 270 (97.8%) | 41,084 | 18 |
+| vercel/ai | 515 | 0 | 853 | 781 (91.5%) | 781 (91.5%) | 60,866 | 24 |
+| mastra-ai/mastra | 2,612 | 0 | 6,537 | 6,304 (96.4%) | 6,297 (96.3%) | 497,455 | 148 |
+| vercel/next.js | 60 | 4 | 517 | 0 (0%) | 0 (0%) | 0 | 72 |
+| withastro/astro | 48 | 0 | 65 | 44 (67.6%) | 41 (63%) | 13,047 | 7 |
+| google-gemini/gemini-cli | 47 | 0 | 127 | 100 (78.7%) | 100 (78.7%) | 31,152 | 12 |
+| LibreChat-AI/LibreChat | 273 | 0 | 425 | 341 (80.2%) | 331 (77.8%) | 329,393 | 85 |
+| promptfoo/promptfoo | 133 | 0 | 539 | 531 (98.5%) | 531 (98.5%) | 123,116 | 32 |
+| better-auth/better-auth | 145 | 0 | 593 | 557 (93.9%) | 547 (92.2%) | 37,344 | 14 |
+| continuedev/continue | 55 | 0 | 163 | 155 (95%) | 155 (95%) | 1,334 | 6 |
+| hoppscotch/hoppscotch | 120 | 0 | 256 | 248 (96.8%) | 192 (75%) | 17,320 | 12 |
+| twentyhq/twenty | 773 | 0 | 510 | 420 (82.3%) | 351 (68.8%) | 214,616 | 82 |
+| CherryHQ/cherry-studio | 684 | 0 | 1,770 | 1,679 (94.8%) | 1,674 (94.5%) | 280,778 | 116 |
+
+</details>
 
 "Compared" means that both versions of a schema ran on the same payloads, or that they are defined the same way. "With all rules" leaves out those where a rule needs a package that is not installed. Most of the schemas that could not be compared sit inside a function and depend on its arguments.
 
-On the very first run, only eight of the ten finished, with about 95% of their schemas compared. Infisical has a script that asks a question again and again until it gets an answer, and mastra a loop that reads from Redis until something arrives. Neither ends when a stand-in answers. That is fixed, and so is what else came up on the way, so these ten are not unseen any more.
+Of the 24,922 schemas that were compared, 1,701 no longer read old data the same way. Most of these changes were probably intended. They were not checked one by one.
 
-Of the 20,848 schemas, 1,391 no longer read old data the same way. Most of these changes were probably intended. They were not checked one by one.
-
-This took eleven minutes on 4 CPUs with 6 GB of memory. [`bench/unseen.txt`](bench/unseen.txt) has the commits, and `node bench/lab.ts clones bench/unseen.txt` repeats it.
+This took 22 minutes on a GitHub runner with 4 CPUs and 16 GB of memory. [`bench/unseen.txt`](bench/unseen.txt) and [`bench/unseen-2.txt`](bench/unseen-2.txt) have the commits, and `node bench/lab.ts clones bench/unseen.txt` repeats it.
 
 ## Development
 
