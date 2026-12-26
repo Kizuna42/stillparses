@@ -1,5 +1,5 @@
 import { build, transform, type BuildOptions, type Message, type OnResolveArgs, type OnResolveResult, type Plugin, type PluginBuild } from 'esbuild';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -364,7 +364,8 @@ export function packageName(path: string): string | undefined {
 
 /** What to call a file that is none of the project's own. It is in a package, or somewhere else on this machine if there is a link to it. */
 function foreignName({ installed }: Tree, path: string): string {
-  return (MODULES.test(path) ? path.split(MODULES).at(-1)! : relative(installed, path)).replaceAll('\\', '/');
+  // On Windows, a link may use the short name of a directory, as in RUNNER~1.
+  return (MODULES.test(path) ? path.split(MODULES).at(-1)! : relative(installed, realpathSync.native(path))).replaceAll('\\', '/');
 }
 
 const MODULES = /[\\/]node_modules[\\/]/;
