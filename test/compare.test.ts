@@ -643,6 +643,24 @@ test('a rule that is too slow in a part that several schemas share', async () =>
   }
 });
 
+test('a shared part remembers a slow rule even when another value worked', async () => {
+  const text = 'a'.repeat(1251);
+  const slow = z.literal(text).refine(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000));
+  const dropped = z.union([slow, z.literal('abc')]).optional().transform((s) => s === text ? s : undefined);
+  const older = z.object({ dropped });
+  const newer = z.object({});
+  assert.equal((await run(older, newer)).stopped, true);
+
+  // The next two schemas can reuse the answer without asking the slow rule again.
+  for (const [one, two] of [
+    [z.object({}).catchall(older), z.object({}).catchall(newer)],
+    [z.object({ id: older }), z.object({ id: newer })],
+  ]) {
+    const { findings, stopped } = await run(one, two);
+    assert.deepEqual([findings, stopped], [[], true]);
+  }
+});
+
 test('a text for which there was an answer before', () => {
   // This is quick for words and slow for a single one that is as long.
   const schema = z.string().refine((text) => !/\w+@\w+/.test(text)) as unknown as Schema;

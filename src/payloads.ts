@@ -281,7 +281,7 @@ export class Payloads {
     const { value, good } = this.#search(model, other, size, place);
     // It may only be this deep inside a schema that contains itself, or out of time, that there is nothing better.
     const now = clock();
-    const late = !good && misses() !== missed;
+    const late = misses() !== missed;
     if (late) makeshift.late = true;
     if (good || (cuts === this.#cuts && (now < this.#ready || now - began > 1_000))) {
       shared[size] = value;
