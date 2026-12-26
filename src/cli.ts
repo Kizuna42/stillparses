@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import type { Tree } from './bundle.ts';
 import { candidates, check, type Report, type Request } from './check.ts';
+import type { Failure } from './child.ts';
 import { changedConstants } from './constants.ts';
 import { Repository } from './git.ts';
 import { entriesOf, install, projectOf, treeOf } from './packages.ts';
@@ -211,16 +212,22 @@ async function main(): Promise<number> {
   progress('');
 
   const found = report.checked.some(({ comparison }) => comparison.findings.some(({ kind }) => kind !== 'accepted' || options.forward));
-  const unknown = !found && isUnknown(report, request.changed ?? new Set(Object.keys(request.constants)), !!twoFiles);
+  const unknown = !found && isUnknown(report, planned);
   const shared = { forward: options.forward, ignored, recorded: recorded?.length };
   const text = options.json ? toJson(report, { ...shared, version: version() }) : toText(report, { ...shared, title, useless, unknown, files: twoFiles, milliseconds: performance.now() - started });
   return print(text, found ? 1 : unknown ? 2 : 0);
 }
 
 /** Whether there is neither good news nor bad news about something that changed, or about anything at all. */
-function isUnknown(report: Report, changed: ReadonlySet<string>, twoFiles: boolean): boolean {
+function isUnknown(report: Report, { newer, renamed, constants, changed = new Set(Object.keys(constants)), twoFiles }: Plan): boolean {
   const failed = report.failed.filter(({ file }) => isAsked(options.only, file));
-  if (report.stuck.length || report.foreign.some(({ onesided }) => onesided) || failed.some(({ file, older }) => !older && changed.has(file))) return true;
+  const names = new Map(Object.entries(renamed).map(([now, before]) => [before, now]));
+  const hasChanged = ({ file, older }: Failure) => {
+    const now = older ? names.get(file) ?? file : file;
+    // Whatever was in a file that is gone, nothing takes its place.
+    return changed.has(now) && (!older || newer.files.includes(now));
+  };
+  if (report.stuck.length || report.foreign.some(({ onesided }) => onesided) || failed.some(hasChanged)) return true;
   if (report.checked.some(isCompared)) return false;
   // There was something to compare, or something that may be the same schema under another name.
   if (missed(report) || failed.length || (report.gone.length && report.added.length) || twoFiles) return true;

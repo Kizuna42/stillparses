@@ -417,12 +417,21 @@ export const found = z.object({ outcomes: z.literal(outcomes.join() || 'none'), 
 
 test('the exit code when something that changed does not load', () => {
   const schema = "import { z } from 'zod';\nexport const a = z.string();\n";
-  const root = repository({ 'a.ts': schema, 'b.ts': schema }, { 'a.ts': schema + '(;\n', 'b.ts': schema + '// changed\n' });
+  const [broken, changed] = [schema + '(;\n', schema + '// changed\n'];
+  const root = repository({ 'a.ts': schema, 'b.ts': schema }, { 'a.ts': broken, 'b.ts': changed });
   const { code, out } = run(root, '--base', 'main');
   assert.equal(code, 2);
   assert.match(out, /\nSomething that changed could not be checked, so this ends with exit code 2\.\n/);
   assert.equal(run(root, '--base', 'main', '--ignore', 'a.ts').code, 0);
   assert.equal(run(root, '--base', 'main', '--only', 'b.ts').code, 0);
+
+  // The old version can be the one that does not load, also under another name. Without two versions there is nothing to check.
+  const codeOf = (older: Files, newer: Files) => run(repository({ 'b.ts': schema, ...older }, { 'b.ts': changed, ...newer }), '--base', 'main').code;
+  assert.equal(codeOf({ 'a.ts': broken }, { 'a.ts': schema }), 2);
+  assert.equal(codeOf({ 'a.ts': broken }, { 'a.ts': null, 'c.ts': schema }), 2);
+  assert.equal(codeOf({ 'a.ts': broken }, { 'a.ts': null }), 0);
+  assert.equal(codeOf({}, { 'a.ts': schema }), 0);
+  assert.equal(run(installZod(put({ 'v1/a.ts': broken, 'v1/b.ts': schema, 'v2/a.ts': schema, 'v2/b.ts': schema })), 'v1', 'v2').code, 2);
 });
 
 test('the exit code when nothing was compared', () => {
