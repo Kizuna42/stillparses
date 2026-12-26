@@ -7,6 +7,9 @@ export const touched = new Set<string>();
 
 let count = 0;
 
+/** The label of the last one. */
+let latest = '';
+
 /** Goes up whenever a stand-in is used. */
 export function uses(): number {
   return count;
@@ -26,6 +29,7 @@ export function breathe(): void {
 
 function touch(label: string): void {
   touched.add(label);
+  latest = label;
   if (++count - since > PATIENCE.used) throw new Error('it does not come to an end');
 }
 
@@ -53,7 +57,8 @@ export function standIn(label: string): unknown {
     if (key === '_zod') return ANY;
     touch(label);
     if (key === Symbol.toPrimitive || key === 'toString' || key === 'toJSON' || key === 'valueOf') return () => text;
-    if (key === Symbol.iterator) return function* () {};
+    // Nobody knows how many there are. The first ones have names in a pattern such as [value, setValue].
+    if (key === Symbol.iterator) return () => [self, self, self].values();
     if (key === 'length' || key === 'size') return 0;
     return self;
   };
@@ -77,6 +82,32 @@ export function standIn(label: string): unknown {
     deleteProperty: () => true,
   });
   return self;
+}
+
+/** Uses a value that is a condition, or that is compared with another one. A stand-in does not notice that. */
+export function look<T>(value: T): T {
+  const label = typeof value === 'function' ? standInLabel(value) : undefined;
+  if (label !== undefined) touch(label);
+  return value;
+}
+
+let outcome: unknown;
+
+/** What isKnown() was last asked about, or the stand-in that takes its place. */
+export function outcomeOf(): unknown {
+  return outcome;
+}
+
+/**
+ * Whether a value would be the same with everything loaded, as far as anybody can tell. It is not if a stand-in was used since
+ * there had been this many uses. Then it could be another number, text or answer, but an object is what it is.
+ */
+export function isKnown(before: number, value: unknown): boolean {
+  outcome = look(value);
+  if (count === before || (typeof value === 'object' && value !== null)) return true;
+  if (typeof value === 'function') return standInLabel(value) === undefined;
+  outcome = standIn(latest);
+  return false;
 }
 
 /** The options under which one version of Zod or the other takes a message. */
