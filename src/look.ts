@@ -157,9 +157,12 @@ const waits = new WeakSet<Schema>();
 
 function runNow(schema: Schema, payload: unknown, seed: number): Outcome | undefined {
   if (waits.has(schema)) return undefined;
-  restart(seed);
+  const make = () => {
+    restart(seed);
+    return copy(payload);
+  };
   try {
-    return outcome(ask(schema, copy(payload)));
+    return outcome(ask(schema, make));
   } catch (error) {
     if (error instanceof TooSlow) return { ok: false, issues: [], late: true };
     if (!isWaiting(error)) return threw(error);

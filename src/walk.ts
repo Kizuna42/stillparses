@@ -13,7 +13,7 @@ export function accepts(model: Model, value: unknown): boolean {
 /** What a schema has to say against a value. One that cannot answer without waiting is given the benefit of the doubt. */
 export function complaints(model: Model, value: unknown): Issue[] {
   try {
-    const result = ask(model.schema, value);
+    const result = ask(model.schema, () => value);
     return result.success ? [] : result.error.issues;
   } catch (error) {
     return isWaiting(error) ? [] : [{ code: 'custom', path: [], message: String(error) }];

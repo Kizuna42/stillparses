@@ -582,6 +582,22 @@ test('a rule that takes ever longer for a longer text', async () => {
   assert.ok(performance.now() - began < 10_000);
 });
 
+test('a machine that is busy with something else for a moment', async () => {
+  const text = (most: number) => {
+    let paused = false;
+    return z.string().refine((text) => {
+      if (text.length > 1_000 && !paused) {
+        paused = true;
+        // The thread stands still here, as it does when another program gets its turn.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_000);
+      }
+      return text.length <= most;
+    });
+  };
+  const { findings, stopped } = await run(z.object({ name: text(4_000) }), z.object({ name: text(2_000) }), { constants: [4_000, 2_000] });
+  assert.deepEqual([findings.map(({ path, short }) => path + ' ' + short), stopped], [['name {"name":"a".repeat(2001)}'], false]);
+});
+
 test('one rule is one finding, whatever its message quotes', async () => {
   const id = z.string().superRefine((id, context) => {
     if (!/^[a-z]+$/.test(id)) context.addIssue({ code: 'custom', message: 'The id ' + id + ' can only have letters' });
