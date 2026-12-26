@@ -6,7 +6,7 @@ import type { ParseResult, Schema } from './model.ts';
 export class TooSlow extends Error {}
 
 /** With more characters than this, a text only gets so much time. That takes a thread, which is too much for every payload. */
-const LONG = 1_000;
+export const LONG = 1_000;
 
 /** Milliseconds for a long text, and how many more characters get another one. */
 const [LEAST, SPEED] = [100, 50_000];
@@ -30,13 +30,13 @@ const slow = new WeakMap<Schema, number>();
 /**
  * Asks a schema about the value that a function makes, which is called again for every try. An expression that starts
  * over at every character takes a few milliseconds for a thousand of them, but half a minute for a hundred thousand. A
- * schema that has been too slow once is not asked about longer ones.
+ * schema that has been too slow once is not asked about longer ones, nor about any that are nearly as long.
  */
 export function ask(schema: Schema, make: () => unknown): ParseResult {
   let value = make();
   const length = longest(value);
   if (length <= LONG) return schema.safeParse(value);
-  if (length >= (slow.get(schema) ?? Infinity)) throw new TooSlow('No answer in time');
+  if (length > (slow.get(schema) ?? Infinity) * 0.9) throw new TooSlow('No answer in time');
   const limit = LEAST + Math.ceil(length / SPEED);
   let result: ParseResult | undefined;
   Object.assign(globalThis, { __ask: () => void (result = schema.safeParse(value)) });

@@ -1,5 +1,5 @@
 import { hash } from 'node:crypto';
-import { clock } from './ask.ts';
+import { clock, LONG } from './ask.ts';
 import { constants } from './constants.ts';
 import { fileValues } from './files.ts';
 import { glance } from './look.ts';
@@ -305,7 +305,6 @@ export class Payloads {
     switch (model.kind) {
       case 'leaf': {
         // It becomes part of many payloads, so a long text is only for where nothing shorter will do.
-        const isLong = (value: unknown) => typeof value === 'string' && value.length > 1_000;
         yield* model.values.filter((value) => !isLong(value));
         yield* this.#fitting([...place.constants, ...written(place), ...REALISTIC], model, other);
         yield* model.values.filter(isLong);
@@ -429,11 +428,16 @@ export class Payloads {
     if (!outer.watched && this.#settled(model, other)) return;
 
     switch (model.kind) {
-      case 'leaf':
-        yield* model.values;
+      case 'leaf': {
         this.#skipped(model.beyond ?? []);
-        yield* this.#fitting([...place.constants, ...written(place), ...(place.searching ? REALISTIC : [])], model, other);
+        const others = [...place.constants, ...written(place), ...(place.searching ? REALISTIC : [])];
+        // A rule can take its time for a long text, so what the short ones show is found first.
+        for (const long of [false, true]) {
+          yield* model.values.filter((value) => isLong(value) === long);
+          yield* this.#fitting(others.filter((value) => isLong(value) === long), model, other);
+        }
         break;
+      }
       case 'object': {
         const small = this.ordinary(model, other, 'small', outer);
         yield small;
@@ -633,6 +637,10 @@ export class Payloads {
 
 function start(flipped: boolean, mentioned: unknown[] = []): Place {
   return { around: [], constants: [], mentioned, refined: false, watched: false, searching: false, flipped, made: false };
+}
+
+function isLong(value: unknown): boolean {
+  return typeof value === 'string' && value.length > LONG;
 }
 
 /** Types of Zod for what no data has. */
