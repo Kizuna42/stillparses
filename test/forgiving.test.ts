@@ -88,9 +88,9 @@ outer: for (const one of [1, 2, 3, 4]) for (const two of [1, 2]) { if (one === 2
 while (i > 3) i -= 7;
 do i++; while (i < 5);
 const box = { count: 0, get value() { return ++this.count; } };
-if (box.value) box.last = box.value;
 i > 4 && note('last');
 export { box, i, seen };
+if (box.value) box.last = box.value
 ` };
   const [{ exports, failures }, plain] = [await load(files), await load(files, () => undefined)];
   assert.deepEqual(failures, []);

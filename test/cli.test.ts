@@ -382,6 +382,35 @@ export const spread = z.object({ ...(limits.wide ? {} : { name: z.string().max($
   assert.deepEqual(result.notChecked, []);
 });
 
+test('two packages that decide together are both loaded', () => {
+  const source = (most: number) => `import { z } from 'zod';
+import { one } from 'one-kit';
+import { two } from 'two-kit';
+export const name = z.string().max(one.flag && two.flag ? 100 : ${most});
+`;
+  const kit = (name: string, flag: boolean) => ({ [`node_modules/${name}-kit/index.js`]: `exports.${name} = { flag: ${flag} };\n` });
+  const root = repository({ 'a.js': source(9) }, { 'a.js': source(5) });
+  put({ ...kit('one', true), ...kit('two', false) }, root);
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [['name "aaaaaa"'], []]);
+});
+
+test('a schema does not depend on what it is handed to', () => {
+  const source = (most: number) => `import { z } from 'zod';
+import { Hono } from 'routes-kit';
+import { check } from './check.js';
+const app = new Hono();
+export const User = z.object({ name: z.string().max(${most}) });
+export const Schemas = { Id: z.object({ id: z.string().max(${most}) }) };
+app.get('/users', check(User), (context) => Schemas.Id.parse(context.req)).get('/teams', check(User), () => {});
+if (app.isOpen) app.post('/users', check(User), (context) => Schemas.Id.parse(context.req));
+`;
+  const check = "import { middleware } from 'routes-kit';\nexport const check = (schema) => { if (middleware.isOff) return schema; return middleware((value) => schema.parse(value)); };\n";
+  const root = repository({ 'a.js': source(9), 'check.js': check }, { 'a.js': source(5) });
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [['User {"name":"aaaaaa"}', 'Schemas.Id {"id":"aaaaaa"}'], []]);
+});
+
 test('what a package makes is only a schema if it turns out to be one', () => {
   const source = (most: number) => `import { z } from 'zod';
 import { schemaOf, parserOf } from 'maker';
