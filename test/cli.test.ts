@@ -300,6 +300,37 @@ test('files of any kind that a path with a gap stands for', () => {
   assert.deepEqual([brief(result), result.notChecked], [['rejected User a.ts:4  "aaaaaa"'], []]);
 });
 
+test('modules with a path, or a file next to them, that esbuild does not get along with', () => {
+  const posix = process.platform !== 'win32';
+  const files = (most: number): Files => {
+    const limits = 'export const MAX = ' + most + ';\n';
+    const user = "import { z } from 'zod';\nimport { isSlug } from 'slug';\nimport { MAX } from './limits';\nexport const User = z.string().max(MAX).refine((text) => isSlug(text));\n";
+    return {
+      'package.json': '{"name":"r","version":"1.0.0"}',
+      // Not JSON, as in a template.
+      'one/package.json': '{"name":"app",\n', 'one/user.ts': user, 'one/limits.ts': limits,
+      'two/tsconfig.json': '{"compilerOptions": {\n', 'two/user.ts': user, 'two/limits.ts': limits,
+      // Windows has no such names.
+      ...(posix && { 'faq?/user.ts': user, 'faq?/limits.ts': limits }),
+    };
+  };
+  const root = installZod(put({ ...prefixed('a', files(9)), ...prefixed('b', files(5)), 'node_modules/slug/index.js': 'exports.isSlug = (text) => /^a+$/.test(text);\n' }));
+  const found = json(root, 'a', 'b');
+  assert.deepEqual(brief(found), [...(posix ? ['faq?'] : []), 'one', 'two'].map((directory) => 'rejected User ' + directory + '/user.ts:4  "aaaaaa"'));
+  assert.deepEqual(found.notChecked, []);
+  // One that does not compile is not skipped either.
+  put({ 'b/one/user.ts': 'export const User = z.string(;\n' }, root);
+  assert.equal(run(root, 'a', 'b', '--only', 'one/').code, 2);
+  assert.deepEqual(json(root, 'a', 'b', '--only', 'one/').notChecked, ['one/user.ts did not load: Unexpected ";" in line 1']);
+  if (!posix) return;
+  // Nor is one that is somewhere else, where a link leads.
+  const user = (most: number) => "import { z } from 'zod';\nexport const Linked = z.string().max(" + most + ');\n';
+  put({ 'shared/one.ts': user(9), 'shared/two.ts': user(5) }, root);
+  symlinkSync('../shared/one.ts', join(root, 'a/linked.ts'));
+  symlinkSync('../shared/two.ts', join(root, 'b/linked.ts'));
+  assert.deepEqual(brief(json(root, 'a', 'b', '--only', 'Linked')), ['rejected Linked linked.ts:2  "aaaaaa"']);
+});
+
 test('several schemas in one place', () => {
   // These have a name in common, and a line, but each of them is one of its own.
   const args = (most: number, more = '') => "import { z } from 'zod';\nexport const args = [z.object({ id: z.string().max(" + most + ') }), z.object({ ok: z.boolean()' + more + ' })];\n';

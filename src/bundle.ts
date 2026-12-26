@@ -246,6 +246,13 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
   async function find(esbuild: PluginBuild, { path, importer, resolveDir, kind }: OnResolveArgs): Promise<OnResolveResult | undefined> {
     const packaged = packageAt(importer);
     if (packaged && path.startsWith('.') && !damaged.has(packaged)) return undefined;
+    const imported = { resolveDir, kind, pluginData: PASS };
+    // A module that is to be compared is asked for by its path. Nothing takes its place, whatever that looks like and wherever a link leads.
+    if (importer === '<stdin>') {
+      const file = own(tree, path);
+      const found = await esbuild.resolve(path, imported);
+      return special(importer, file) ?? (!found.errors.length && own(tree, found.path) === file ? undefined : { path });
+    }
     // Vite and webpack make something else out of a file if there is a question mark, for example a worker or a text.
     if (/^(?:data|https?):|\?/.test(path)) return standIn(path);
     // The network is out of bounds, and so is everything else that reaches out of the process.
@@ -254,7 +261,6 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     if (/^(?:server-only|client-only)$/.test(path)) return standIn(path);
     if (path === '@hono/zod-openapi') return { path, namespace: 'hono' };
 
-    const imported = { resolveDir, kind, pluginData: PASS };
     const found = await esbuild.resolve(path, imported);
     const name = packageOf(path);
     const isUsable = (path: string) => !NATIVE.test(path) && !result.unfit.has(path);
@@ -270,14 +276,16 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     const inside = /^\.\.?(?:\/|$)/.test(path) ? undefined : workspace.alias(path, resolveDir) ?? workspace.resolve(path, resolveDir);
     // To what esbuild finds itself, it applies the tsconfig.json, for example the kind of decorators in use. But in a
     // workspace that has been built it finds the output of the build, which may be old, and which only one version has.
-    const file = found.errors.length || found.external ? undefined : own(tree, found.path);
-    if (file && !(inside && (OUTPUT.test(file) || !files.has(file)))) return special(importer, file) ?? (source(file) ? undefined : standIn(path));
+    // There is an error but also a path if a package.json or a tsconfig.json around the file is not JSON.
+    const file = !found.path || found.external ? undefined : own(tree, found.path);
+    if (file && !(inside && (OUTPUT.test(file) || !files.has(file)))) return special(importer, file) ?? (!source(file) ? standIn(path) : found.errors.length ? { path: found.path } : undefined);
     if (inside) return special(importer, own(tree, inside)) ?? { path: inside };
     const installed = await esbuild.resolve(path, { ...imported, resolveDir: mirrored(resolveDir, !path.startsWith('.')) });
-    if (installed.errors.length || installed.external) return standIn(name);
+    if (!installed.path || installed.external) return standIn(name);
+    const usable = { ...installed, errors: [] };
     // Generated code is often not under version control, and only there in the working tree. Both versions use that.
-    if (own({ ...tree, root: tree.installed }, installed.path)) return source(installed.path) ? installed : standIn(path);
-    return isUsable(installed.path) && (real.has(name) || BUILDERS.test(path)) ? installed : unused();
+    if (own({ ...tree, root: tree.installed }, installed.path)) return source(installed.path) ? usable : standIn(path);
+    return isUsable(installed.path) && (real.has(name) || BUILDERS.test(path)) ? usable : unused();
   }
 
   function standIn(path: string): OnResolveResult {
@@ -306,7 +314,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
       // Without an installed Zod, a project that asks for version 3 gets the copy that version 4 carries.
       const three = place === HERE && path === 'zod' && workspace.wantsZod3(resolveDir);
       const found = await esbuild.resolve(three ? 'zod/v3' : path, { ...options, resolveDir: place });
-      if (found.errors.length) continue;
+      if (!found.path) continue;
       const name = version(found.path, three);
       if (place !== HERE || !result.zod.has(name)) result.zod.set(name, { version: name, installed: place !== HERE });
       if (!libraries.has(found.path)) libraries.set(found.path, 'zod' + libraries.size);
