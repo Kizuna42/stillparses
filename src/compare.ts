@@ -1,4 +1,4 @@
-import { clock } from './ask.ts';
+import { clock, misses } from './ask.ts';
 import { isRandom, isSame, look, THREW, type Kind, type Note } from './look.ts';
 import { Reader, type Schema } from './model.ts';
 import { isNew, isSimpler, Payloads, SAME_CODE, type Hints, type Limits } from './payloads.ts';
@@ -56,9 +56,13 @@ export interface Options extends Hints, Limits {
   zod?: [older: string, newer: string];
 }
 
-interface Found {
+/** A payload, and what both versions have said about it. */
+interface Confirmed {
   note: Note;
   payload: unknown;
+}
+
+interface Found extends Confirmed {
   text: string;
   values: Set<string>;
   recorded: boolean;
@@ -75,13 +79,12 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
   const found = new Map<string, Found>();
   const seen = new Set<string>();
   let accepted = 0;
-  let late = false;
+  const missed = misses();
   const attempt = async (payload: unknown, recorded = false) => {
     const text = show(payload);
     if (!isNew(seen, text)) return undefined;
     const result = await look(...versions, payload, { recorded });
     if (result.accepted) accepted++;
-    if (result.late) late = true;
     for (const [signature, note] of result.notes) {
       const known = found.get(signature) ?? { note, payload, text, values: new Set(), recorded };
       if (note.value !== undefined) known.values.add(note.value);
@@ -103,11 +106,16 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
 
   let findings: Finding[] = [];
   const until = clock() + 3_000;
-  for (const [signature, { payload: large, values, recorded }] of found) {
-    const shows = async (payload: unknown, seed?: number) => (await look(...versions, payload, { seed, recorded })).notes.get(signature);
-    const payload = await shrink(large, shows, until);
-    const note = await shows(payload);
-    if (!note || !(await shows(payload, 2)) || (await isRandom(versions[0], payload, note))) continue;
+  for (const [signature, known] of found) {
+    const { values, recorded } = known;
+    const shows = async (payload: unknown) => (await look(...versions, payload, { recorded })).notes.get(signature);
+    const { payload, note } = await shrink(known, shows, until);
+    // Both versions have confirmed this. That one of them takes too long now is no reason to drop it.
+    const isGone = async (seed: number) => {
+      const { late, notes } = await look(...versions, payload, { seed, recorded });
+      return !late && !notes.has(signature);
+    };
+    if ((await isGone(1)) || (await isGone(2)) || (await isRandom(versions[0], payload, note))) continue;
     findings.push({
       kind: note.kind,
       path: visible(showPath(note.path)),
@@ -128,7 +136,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     recorded: given,
     findings,
     missing,
-    stopped: payloads.stopped || late,
+    stopped: payloads.stopped || misses() !== missed,
     hollow: payloads.hollow,
     rejected,
     beyond: [...payloads.beyond],
@@ -136,15 +144,16 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
 }
 
 /** Makes a payload smaller for as long as it still shows the same. */
-async function shrink(payload: unknown, shows: (payload: unknown) => Promise<unknown>, until: number): Promise<unknown> {
-  let best = payload;
+async function shrink({ payload, note }: Confirmed, shows: (payload: unknown) => Promise<Note | undefined>, until: number): Promise<Confirmed> {
+  let best = { payload, note };
   let left = 500;
   for (let progress = true; progress && left > 0; ) {
     progress = false;
-    for (const candidate of smaller(best)) {
+    for (const candidate of smaller(best.payload)) {
       if (left-- <= 0 || clock() > until) return best;
-      if (!(await shows(candidate))) continue;
-      best = candidate;
+      const note = await shows(candidate);
+      if (!note) continue;
+      best = { payload: candidate, note };
       progress = true;
       break;
     }

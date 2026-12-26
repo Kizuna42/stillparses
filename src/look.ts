@@ -4,7 +4,7 @@ import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
 import { explained, standInLabel } from './stand-in.ts';
-import { restart } from './steady.ts';
+import { isByChance, restart } from './steady.ts';
 import { accepts, along, at, CHOICE, choicesOf, isPlain, isWaiting, own, ranked, set, STRANGER, unwrap } from './walk.ts';
 
 /**
@@ -26,6 +26,8 @@ export interface Note {
   value: string | undefined;
   /** What a function says, which can quote the payload, and the signature without that. */
   said?: { message: string; by: string } | undefined;
+  /** The old version asked for a random number or the time, so another look may show something else. */
+  chance?: boolean | undefined;
 }
 
 export interface Look {
@@ -39,7 +41,7 @@ export interface Look {
   late?: true;
 }
 
-type Outcome = { ok: true; value: unknown } | { ok: false; issues: Issue[]; late?: true };
+type Outcome = { ok: true; value: unknown; chance: boolean } | { ok: false; issues: Issue[]; late?: true };
 
 export interface Conditions {
   /** Shows what depends on random numbers. */
@@ -90,6 +92,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
         there: strange ? STRANGER : there,
         reason: strange ? (how === 'dropped' ? 'undeclared keys are now dropped' : 'undeclared keys are now kept') : reason,
         value: undefined,
+        chance: before.chance,
       });
     }
   } else if (before.ok !== after.ok) {
@@ -190,7 +193,7 @@ function threw(error: unknown): Outcome {
 }
 
 function outcome(result: ReturnType<Schema['safeParse']>): Outcome {
-  return result.success ? { ok: true, value: result.data } : { ok: false, issues: result.error.issues };
+  return result.success ? { ok: true, value: result.data, chance: isByChance() } : { ok: false, issues: result.error.issues };
 }
 
 /** Zod 3 writes 0.value for the first value in a Map, where Zod 4 writes its key. */
@@ -248,6 +251,8 @@ function choose(path: PropertyKey[], choices: unknown[]): Issue {
 export async function isRandom(version: Model, payload: unknown, note: Note): Promise<boolean> {
   if (note.kind !== 'changed') return false;
   const [one, two] = [await run(version.schema, payload, 1), await run(version.schema, payload, 2)];
+  // Without an answer in time nobody knows. It can only be chance if there was some in the first place.
+  if ([one, two].some((each) => !each.ok && each.late)) return !!note.chance;
   if (!one.ok || !two.ok) return one.ok !== two.ok;
   // If the value is gone now, it makes no difference that it was another one each time.
   const isGone = note.reason.startsWith('was ') || note.reason === 'is now dropped';

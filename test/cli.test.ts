@@ -922,6 +922,55 @@ test('being stopped halfway', { skip: process.platform === 'win32' && 'there are
   await until(() => waitingFor === 0);
 });
 
+test('a rule that is too slow for some texts', () => {
+  // The expression starts over at every character, unless there is something between them. So it takes seconds for 50,000 letters.
+  const versions = (older: string, newer: string): Files => ({
+    'old.ts': "import { z } from 'zod';\nexport const Post = z.string()" + older + ';\n',
+    'new.ts': "import { z } from 'zod';\nexport const Post = z.string()" + newer + ';\n',
+  });
+  const isCalm = '.refine((s) => !/\\w+@\\w+/.test(s))';
+  const recorded = 'hello world '.repeat(5_000);
+  const words = put({ ...versions(isCalm, isCalm + ".refine((s) => s.split(' ').length <= 5000)"), 'payloads.jsonl': JSON.stringify(recorded) + '\n' });
+  const { findings } = json(words, 'old.ts', 'new.ts', '--payloads', 'payloads.jsonl');
+  assert.deepEqual(findings.map(({ kind, schema }) => kind + ' ' + schema), ['rejected Post']);
+  const payload = findings[0]!.payload as string;
+  assert.ok(payload.length <= recorded.length && payload.split(' ').length > 5_000);
+  assert.equal(run(words, 'old.ts', 'new.ts', '--payloads', 'payloads.jsonl').code, 1);
+
+  // Only a text that is too long for the new version shows the difference. A very fast machine may get an answer for it.
+  const limit = (most: number) => '.refine((s) => s.length <= ' + most + ' && !/\\w+@\\w+/.test(s))';
+  const { out } = run(put(versions(limit(100_000), limit(50_000))), 'old.ts', 'new.ts');
+  assert.match(out, /"a"\.repeat\(50001\)|with one that takes too long: Post/);
+});
+
+test('a value that is only good enough because a better one is too slow', () => {
+  const rules = (most: number) => `const MOST = ${most};
+export const isShort = (text: string) => text.length <= MOST;
+let secret: string | undefined;
+// Stands for something that takes two seconds, but only the first time.
+const load = () => {
+  if (secret === undefined) for (const end = performance.now() + 2_000; performance.now() < end; );
+  return (secret ??= 'secret');
+};
+export const isNotSecret = (text: string) => text !== load();
+`;
+  const schemas = (most: number) => `import { z } from 'zod';
+import { isNotSecret, isShort } from './rules.ts';
+const slow = z.string().min(60_000).regex(/^(?!.*?\\w+@)/);
+export const A = z.object({
+  key: z.string().refine(isNotSecret),
+  note: z.string().max(${most}),
+  body: slow,
+  event: z.union([z.object({ type: z.literal('ping') }), z.object({ type: z.literal('post'), text: slow, title: z.string().refine(isShort) })]),
+});
+export const B = z.object({ event: A.shape.event });
+`;
+  const root = put({ 'old/rules.ts': rules(100), 'new/rules.ts': rules(50), 'old/schemas.ts': schemas(100), 'new/schemas.ts': schemas(50) });
+  // A is tried first, and B takes over what is known about the event.
+  const { findings, notChecked } = json(root, 'old', 'new');
+  assert.ok(findings.some(({ schema }) => schema === 'B') || /with one that takes too long: (?:A, )?B/.test(notChecked.join('\n')), JSON.stringify({ findings, notChecked }));
+});
+
 test('questions that make no sense', () => {
   const root = repository({ 'a.ts': '' }, {});
   for (const [args, message] of [

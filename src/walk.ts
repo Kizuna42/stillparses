@@ -10,7 +10,10 @@ export function accepts(model: Model, value: unknown): boolean {
   return complaints(model, value).length === 0;
 }
 
-/** What a schema has to say against a value. One that cannot answer without waiting is given the benefit of the doubt. */
+/**
+ * What a schema has to say against a value. One that cannot answer without waiting is given the benefit of the doubt. One
+ * that takes too long is not, so the value may not be tried any further, but misses() goes up.
+ */
 export function complaints(model: Model, value: unknown): Issue[] {
   try {
     const result = ask(model.schema, () => value);

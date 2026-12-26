@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { z } from 'zod';
 import * as mini from 'zod/mini';
 import { z as z3 } from 'zod/v3';
+import { ask, TooSlow } from '../src/ask.ts';
 import { compare, type Finding, type Options } from '../src/compare.ts';
 import type { Schema } from '../src/model.ts';
 import { standIn } from '../src/stand-in.ts';
@@ -605,6 +606,86 @@ test('a machine that is busy with something else for a moment', async () => {
   };
   const { findings, stopped } = await run(z.object({ name: text(4_000) }), z.object({ name: text(2_000) }), { constants: [4_000, 2_000] });
   assert.deepEqual([findings.map(({ path, short }) => path + ' ' + short), stopped], [['name {"name":"a".repeat(2001)}'], false]);
+});
+
+test('a rule that does not come to an end from some moment on', async () => {
+  // Only long texts are accepted, and one of the versions answers for so many of them.
+  const text = (added: number, answers: number) => {
+    let asked = 0;
+    return z.string().min(2_000).transform((text) => {
+      if (text.length > 1_000 && ++asked > answers) for (;;);
+      return text.length + added;
+    });
+  };
+  const known = 'b'.repeat(2_500);
+  const counts: number[] = [];
+  for (let answers = 0; answers < 12; answers++) {
+    for (const [one, two] of [[answers, Infinity], [Infinity, answers]] as const) {
+      const { findings, stopped } = await run(text(0, one), text(1, two), { first: [known] });
+      assert.equal(stopped, true, answers + ' answers');
+      // The first one is for the known payload, and nothing that happens later changes what it shows.
+      assert.equal(findings.length, answers ? 1 : 0, answers + ' answers');
+      counts.push(findings.length);
+    }
+  }
+  assert.ok(counts.includes(1));
+});
+
+test('a rule that is too slow in a part that several schemas share', async () => {
+  const isCalm = (text: string) => text.replace(/([a-z]+)([A-Z]{2,})/g, '$1 $2') === text;
+  const [older, newer] = [100_000, 50_000].map((most) => z.string().refine((text) => text.length <= most && isCalm(text)));
+  const inner = [older, newer].map((name) => z.object({ name }));
+  const outer = inner.map((inner) => z.object({ inner }));
+  const other = outer.map((outer) => z.object({ outer, more: z.string() }));
+  for (const [one, two] of [inner, outer, other]) {
+    const { findings, stopped } = await run(one, two, { constants: [100_000, 50_000] });
+    assert.ok(findings.length || stopped);
+  }
+});
+
+test('a shared part remembers a slow rule even when another value worked', async () => {
+  const text = 'a'.repeat(1251);
+  const slow = z.literal(text).refine(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000));
+  const dropped = z.union([slow, z.literal('abc')]).optional().transform((s) => s === text ? s : undefined);
+  const older = z.object({ dropped });
+  const newer = z.object({});
+  assert.equal((await run(older, newer)).stopped, true);
+
+  // The next two schemas can reuse the answer without asking the slow rule again.
+  for (const [one, two] of [
+    [z.object({}).catchall(older), z.object({}).catchall(newer)],
+    [z.object({ id: older }), z.object({ id: newer })],
+  ]) {
+    const { findings, stopped } = await run(one, two);
+    assert.deepEqual([findings, stopped], [[], true]);
+  }
+});
+
+test('a text for which there was an answer before', () => {
+  // This is quick for words and slow for a single one that is as long.
+  const schema = z.string().refine((text) => !/\w+@\w+/.test(text)) as unknown as Schema;
+  const about = (text: string) => ask(schema, () => text).success;
+  const words = 'hello world '.repeat(5_000);
+  assert.equal(about(words), true);
+  assert.throws(() => about('a'.repeat(words.length)), TooSlow);
+  assert.equal(about(words), true);
+  assert.throws(() => about(words + '!'), TooSlow);
+});
+
+test('a default that depends on chance, next to a text that is slow in another payload', async () => {
+  // The text cannot be made shorter, and whether it takes long depends on another field.
+  const post = (more: object) => z.object({ text: z.string().min(50_000), mode: z.string().default('x'), ...more, id: z.string().default(() => crypto.randomUUID()) })
+    .refine(({ text, mode }) => mode !== 'deep' || !/\w+@\w+/.test(text));
+  const { findings, stopped } = await run(post({}), post({ token: z.string().default(() => crypto.randomUUID()).transform(() => 't').optional() }));
+  assert.deepEqual([findings.map(({ path, short }) => path + ' ' + short), stopped], [[], true]);
+});
+
+test('a default that depends on chance, with a rule that is slow the second time', async () => {
+  // With the random numbers of the first look the rule does not read the text, and with those of the second one it does.
+  const id = () => z.string().default(() => crypto.randomUUID());
+  const post = (more: object) => z.object({ text: z.string().min(50_000), ...more, id: id() }).refine(({ text }) => Math.random() >= 0.1 || !/\w+@\w+/.test(text));
+  const { findings, stopped } = await run(post({}), post({ token: id() }), { recorded: [{ text: 'a'.repeat(50_000) }] });
+  assert.deepEqual([findings.map(({ path, short }) => path + ' ' + short), stopped], [[], true]);
 });
 
 test('one rule is one finding, whatever its message quotes', async () => {

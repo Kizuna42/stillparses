@@ -1,5 +1,5 @@
 import { hash } from 'node:crypto';
-import { clock, LONG } from './ask.ts';
+import { clock, LONG, miss, misses } from './ask.ts';
 import { constants } from './constants.ts';
 import { fileValues } from './files.ts';
 import { glance } from './look.ts';
@@ -48,7 +48,7 @@ interface Part {
   accepted: number;
   /** It has code that does not answer at once, so it can only be tried as part of the whole. */
   waits: boolean;
-  /** There was more to try. */
+  /** There was more to try, or a version took too long. */
   stopped: boolean;
   /** See Payloads. */
   hollow: boolean;
@@ -70,7 +70,8 @@ const parts = new Map<string, Part>();
 /** An ordinary value for each part. */
 const ordinaries = new Map<string, Ordinary>();
 
-type Ordinary = { small?: unknown; full?: unknown };
+/** "late" means that there may be a better one, for which a version took too long. */
+type Ordinary = { small?: unknown; full?: unknown; late?: true };
 
 interface Place {
   /** The models around this one, to notice when a schema contains itself. */
@@ -192,9 +193,11 @@ export class Payloads {
       this.#busy.push(part);
       const { hollow } = this;
       this.hollow = false;
+      const missed = misses();
       try {
         this.#try(part, older, newer, mentioned);
         part.hollow = this.hollow;
+        if (misses() !== missed) part.stopped = true;
       } catch (error) {
         parts.delete(key);
         throw error;
@@ -209,7 +212,7 @@ export class Payloads {
       }
     }
     if (outer) outer.level = Math.min(outer.level, part.level);
-    if (part.stopped) this.stopped = true;
+    if (part.stopped) (outer ?? this).stopped = this.stopped = true;
     for (const label of part.touched) touched.add(label);
     for (const limit of part.beyond) (outer ?? this).beyond.add(limit);
     return part;
@@ -234,7 +237,6 @@ export class Payloads {
           return;
         }
         if (result.accepted) part.accepted++;
-        if (result.late) part.stopped = true;
         for (const [signature, note] of result.notes) {
           const sign = signature + note.value;
           if (isSimpler(text, part.telling.get(sign)?.text)) part.telling.set(sign, { value: payload, text });
@@ -263,19 +265,28 @@ export class Payloads {
   ordinary(model: Model, other: Model | undefined, size: 'small' | 'full', place: Place): unknown {
     const key = this.#key(model, other, place.mentioned);
     const shared = ordinaries.get(key) ?? ordinaries.set(key, {}).get(key)!;
-    if (size in shared) return shared[size];
+    if (size in shared) {
+      if (shared.late) miss();
+      return shared[size];
+    }
     const makeshift = this.#makeshift.get(key) ?? this.#makeshift.set(key, {}).get(key)!;
     if (size in makeshift) {
       this.#cuts++;
+      if (makeshift.late) miss();
       return makeshift[size];
     }
 
-    const [cuts, began] = [this.#cuts, clock()];
+    const [cuts, began, missed] = [this.#cuts, clock(), misses()];
     makeshift[size] = undefined;
     const { value, good } = this.#search(model, other, size, place);
     // It may only be this deep inside a schema that contains itself, or out of time, that there is nothing better.
     const now = clock();
-    if (good || (cuts === this.#cuts && (now < this.#ready || now - began > 1_000))) shared[size] = value;
+    const late = misses() !== missed;
+    if (late) makeshift.late = true;
+    if (good || (cuts === this.#cuts && (now < this.#ready || now - began > 1_000))) {
+      shared[size] = value;
+      if (late) shared.late = true;
+    }
     return (makeshift[size] = value);
   }
 
