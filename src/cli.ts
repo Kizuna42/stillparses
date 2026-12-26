@@ -219,11 +219,11 @@ async function main(): Promise<number> {
 }
 
 /** Whether there is neither good news nor bad news about something that changed, or about anything at all. */
-function isUnknown(report: Report, { newer, constants, changed = new Set(Object.keys(constants)), twoFiles }: Plan): boolean {
-  const failed = report.failed.filter(({ file, now = file }) => [file, now].some((one) => isAsked(options.only, one)));
-  // Whatever was in a file that is gone, nothing takes its place.
-  const hasChanged = ({ file, now = file, older }: Failure) => changed.has(now) && (!older || newer.files.includes(now));
-  if (report.stuck.length || report.foreign.some(({ onesided }) => onesided) || failed.some(hasChanged)) return true;
+function isUnknown(report: Report, { newer, packaged, constants, changed = new Set(Object.keys(constants)), twoFiles }: Plan): boolean {
+  // Whatever was in a file that is gone, nothing takes its place. In a package, that may well have another name.
+  const isGone = ({ file, now = file, older }: Failure) => !!older && !packaged && !newer.files.includes(now);
+  const failed = report.failed.filter((one) => !isGone(one) && [one.file, one.now ?? one.file].some((name) => isAsked(options.only, name)));
+  if (report.stuck.length || report.foreign.some(({ onesided }) => onesided) || failed.some(({ file, now = file }) => changed.has(now))) return true;
   if (report.checked.some(isCompared)) return false;
   // There was something to compare, or something that may be the same schema under another name.
   if (missed(report) || failed.length || (report.gone.length && report.added.length) || twoFiles) return true;

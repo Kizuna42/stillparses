@@ -435,6 +435,7 @@ test('the exit code when something that changed does not load', () => {
     assert.deepEqual([code, /\n {2}old\/a\.ts did not load in the old version: /.test(out)], [2, true], name + ' ' + out);
   }
   assert.equal(codeOf({ 'a.ts': broken }, { 'a.ts': null }), 0);
+  assert.equal(codeOf({ 'a.ts': broken }, { 'a.ts': null, 'b.ts': schema }), 0);
   assert.equal(codeOf({}, { 'a.ts': schema }), 0);
   assert.equal(run(installZod(put({ 'v1/a.ts': broken, 'v1/b.ts': schema, 'v2/a.ts': schema, 'v2/b.ts': schema })), 'v1', 'v2').code, 2);
 });
