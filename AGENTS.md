@@ -20,7 +20,8 @@ These are settled:
 - The child process loads code that other people wrote, so it gets no environment, no network and no files of the user.
 - Only CI runs on Windows, where paths look different.
 - The numbers of the very first run on `bench/unseen.txt` and `bench/unseen-2.txt` are history and stay as they are. A later run goes into the table.
-- The bench runs the code of twenty other projects, so it runs on GitHub and not on your machine. Start `bench.yml` by hand. Each of its two jobs leaves the table as a notice, which `gh api repos/Kizuna42/stillparses/check-runs/<job id>/annotations` shows.
+- The bench runs the code of twenty other projects, so it runs on GitHub and not on your machine. Start `bench.yml` by hand.
+- A cloud session may not be able to read the log of a job. The tests that failed in CI, and the table of each bench job, are also in `gh api repos/Kizuna42/stillparses/check-runs/<job id>/annotations`.
 - The ruleset on `main` asks for the four CI jobs by name. If one is renamed, nothing can be merged until the owner changes the ruleset.
 - In a cloud session of Claude Code, Node 24 is in `/opt/node24/bin`.
 
