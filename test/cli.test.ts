@@ -500,6 +500,118 @@ export const found = z.object({ outcomes: z.literal(outcomes.join() || 'none'), 
   server.close();
 });
 
+test('rules that need a file, or something else that is out of reach', () => {
+  const rules = {
+    reads: "z.string().refine((text) => !readFileSync('blocked.txt', 'utf8').includes(text))",
+    // This package opens the file next to it when it is first asked.
+    listed: 'z.string().refine((text) => isListed(text))',
+    // These know what to do without a file.
+    exists: 'z.string().refine((text) => existsSync(text))',
+    expects: "z.string().refine((text) => { try { return readFileSync('allowed.txt', 'utf8').includes(text); } catch { return false; } })",
+    waits: "z.string().refine(async (text) => (await readFile('allowed.txt', 'utf8').catch(() => '')).includes(text))",
+    runs: "z.string().refine((text) => process.getBuiltinModule('node:child_process').execSync('echo ' + text))",
+    // A number stands for a file that is open. Here that would be the line to the parent, where reading does not come to an end.
+    makes: 'z.string().transform((text) => readFileSync(text))',
+    follows: 'z.string().refine((text) => { try { return !!realpathSync.native(text); } catch { return false; } })',
+    requires: "z.string().refine((text) => createRequire(import.meta.url)('./allowed.json').includes(text))",
+    finds: 'z.string().refine((text) => { try { return !!createRequire(import.meta.url).resolve(text); } catch { return false; } })',
+    tries: "z.string().refine((text) => { try { return createRequire(import.meta.url)('./allowed.json').includes(text); } catch { return false; } })",
+    sets: 'z.string().refine((text) => { try { process.loadEnvFile(text); return true; } catch { return false; } })',
+    // This package only fails when it is asked for.
+    loads: "z.string().refine(async (text) => (await import('torn')).isFit(text))",
+    // This one goes on with what it got the first time.
+    remembers: 'z.string().refine((text) => (allowed ??= load()).includes(text))',
+    // Here it is only one of two rules, and not the one that fails.
+    parses: 'z.string().refine((text) => !existsSync(text)).refine((text) => JSON.parse(text) !== undefined)',
+    throws: "z.string().refine((text) => { if (text === 'b') throw Object.assign(new Error('no b'), { code: 'ENOENT' }); return true; })",
+  };
+  const source = (most: string, ruleOf: (rule: string) => string) => "import { z } from 'zod';\nimport { existsSync, readFileSync, realpathSync } from 'node:fs';\nimport { readFile } from 'node:fs/promises';\nimport { createRequire } from 'node:module';\nimport { isListed } from 'list';\nlet allowed: string[] | undefined;\nconst load = () => { try { return JSON.parse(readFileSync('allowed.json', 'utf8')); } catch { return []; } };\n" + Object.entries(rules).map(([name, rule]) => `export const ${name} = z.object({ n: z.number()${most}, text: ${ruleOf(rule)} });\n`).join('');
+  const root = installZod(put({
+    'old.ts': source('', () => 'z.string()'),
+    'new.ts': source('.max(5)', (rule) => rule),
+    'node_modules/list/package.json': '{"type":"module"}',
+    'node_modules/list/list.json': '["a"]',
+    'node_modules/torn/index.js': "throw new Error('torn');\n",
+    'node_modules/list/index.js': "import { readFileSync } from 'node:fs';\nlet list;\nexport const isListed = (text) => (list ??= readFileSync(new URL('./list.json', import.meta.url), 'utf8')).includes(text);\n",
+  }));
+  const { findings, notChecked } = json(root, 'old.ts', 'new.ts');
+  const needs: Record<string, string> = { throws: '', runs: 'node:child_process', requires: 'node:module', finds: 'node:module', tries: 'node:module', loads: 'torn' };
+  assert.deepEqual(findings.map(({ schema, path, code, missing }) => [schema, path, code, missing.join()].join(' ')).sort(), [
+    ...Object.keys(rules).map((name) => name + ' n {"n":6,"text":"' + (name === 'parses' ? '0' : 'a') + '"} ' + (needs[name] ?? 'node:fs')),
+    'parses  {"n":1,"text":"a"} node:fs',
+    'throws  {"n":1,"text":"b"} ',
+  ].sort());
+  assert.deepEqual(notChecked, [
+    'Rules that use node:fs, which is out of reach here: reads, listed, exists and 7 more',
+    'Rules that use node:child_process, which is out of reach here: runs',
+    'Rules that use node:module, which is out of reach here: requires, finds, tries',
+    'Rules that use torn, which was not loaded: loads',
+  ]);
+});
+
+test('what a rule remembers instead of a file, and what others make of it', () => {
+  const source = (from: string, [has, waits, changed, most]: string[]) => `import { z } from '${from}';
+import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+const keep = (codes?: string[]) => () => { if (!codes) { try { codes = JSON.parse(readFileSync('codes.json', 'utf8')) as string[]; } catch { codes = []; } } return codes; };
+const wait = (codes?: Promise<string[]>) => () => (codes ??= readFile('codes.json', 'utf8').then((text) => JSON.parse(text) as string[]).catch(() => []));
+const [one, two, three, four, five] = [keep(), keep(), keep(), wait(), wait()];
+export const fields = z.object({ from: z.string().refine((text) => one().includes(text)), to: z.string()${has} });
+export const whole = z.object({ from: z.string().refine((text) => two().includes(text)), n: z.number() }).refine(({ n }) => n < 9${changed && ' || two().length > 9'});
+export const code = z.string().refine((text) => three().includes(text)${changed});
+export const item = z.object({ code, n: z.number() });
+export const list = z.array(code)${most};
+export const waiting = z.object({ from: z.string().refine(async (text) => (await four()).includes(text)), to: z.string()${waits} });
+export const alone = z.object({ from: z.string().refine(async (text) => (await five()).includes(text)${changed}), n: z.number() });
+`;
+  for (const from of ['zod', 'zod/v3']) {
+    const root = installZod(put({
+      'old.ts': source(from, ['', '', '', '']),
+      'new.ts': source(from, ['.refine((text) => one().includes(text))', '.refine(async (text) => (await four()).includes(text))', ' && text.length < 4', '.max(1)']),
+    }));
+    const { findings, notChecked } = json(root, 'old.ts', 'new.ts');
+    assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing.join()].join(' ')), ['list ["a","a"] node:fs']);
+    assert.deepEqual(notChecked, ['Rules that use node:fs, which is out of reach here: fields, whole, code and 4 more']);
+  }
+});
+
+test('a function that remembers a file does not speak for what goes without it', () => {
+  const source = (from: string, [code, name, lang, to]: string[]) => `import { z } from '${from}';
+import { readFileSync } from 'node:fs';
+const read = (name: string) => { try { return JSON.parse(readFileSync(name, 'utf8')) as string[]; } catch { return ['EUR']; } };
+const keep = (codes?: string[]) => () => (codes ??= read('codes.json'));
+const [one, two, three] = [keep(), keep(), keep()];
+// The first versions of Zod 4 do this for a rule on top of a default.
+const copied = (schema: any) => schema.clone?.({ ...schema.def }) ?? schema;
+export const first = z.object({ code: z.string().default(${code}) });
+export const second = z.object({ code: z.string().refine((text) => two().includes(text)), name: z.string().refine(${name}), lang: z.string().default(${lang}), other: z.string().catch(${lang}) });
+export const third = second.omit({ code: true, other: true });
+export const both = z.object({ from: z.string().refine((text) => !read('none.json').includes(text) && three().includes(text)), to: z.string()${to} });
+export const early = z.object({ lang: copied(z.string().default(${lang})) });
+`;
+  for (const from of ['zod', 'zod/v3']) {
+    const root = installZod(put({ 'old.ts': source(from, ["'GBP'", '(text) => !!text', "'en'", '']), 'new.ts': source(from, ['() => one()[0]!', '(text) => text.trim() === text', "'de'", '.refine((text) => three().includes(text))']) }));
+    const { findings, notChecked } = json(root, 'old.ts', 'new.ts');
+    assert.deepEqual(findings.map(({ schema, path, code, missing }) => [schema, path, code, missing.join()].join(' ')).sort(), [
+      'early lang {} ',
+      'second lang {"code":"a","name":"a"} node:fs',
+      'second other {"code":"a","name":"a"} node:fs',
+      'third lang {"name":"a"} ',
+      'third name {"name":" "} ',
+    ]);
+    assert.deepEqual(notChecked, ['Rules that use node:fs, which is out of reach here: first, second, both']);
+  }
+});
+
+test('a value or a schema that depends on a file', () => {
+  const source = (from: string, [one, two, three]: string[]) => "import { z } from '" + from + "';\nimport { existsSync, readFileSync } from 'node:fs';\nconst version = () => { try { return readFileSync('VERSION', 'utf8'); } catch { return 'dev'; } };\nexport const one = z.object({ v: z.string()" + one + ' });\nexport const two = z.object({ v: z.string()' + two + ' });\nexport const three = z.object({ v: z.lazy(() => ' + three + ') });\n';
+  for (const from of ['zod', 'zod/v3']) {
+    const root = installZod(put({ 'old.ts': source(from, [".default('1.0')", ".catch('1.0')", 'z.string()']), 'new.ts': source(from, ['.default(version)', '.catch(version)', "existsSync('new.ts') ? z.string() : z.number()"]) }));
+    const { findings, notChecked } = json(root, 'old.ts', 'new.ts');
+    assert.deepEqual([findings, notChecked], [[], ['Rules that use node:fs, which is out of reach here: one, two, three']]);
+  }
+});
+
 test('the exit code when something that changed does not load', () => {
   const schema = "import { z } from 'zod';\nexport const a = z.string();\n";
   const [broken, changed] = [schema + '(;\n', schema + '// changed\n'];

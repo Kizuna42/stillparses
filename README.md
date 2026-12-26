@@ -141,7 +141,7 @@ This is a search and not a proof. "No difference found" means that none of the p
 - Schemas are paired by name. One that is renamed counts as removed, and so does one in a route whose path changes, since its name is `post("/users").validator("json")`.
 - A module matters if it uses Zod or derives something from a schema that it imports, as in `User.extend({ … })`. One that only passes a schema to a function, as in `paginated(User)`, is not looked at.
 - For some rules it finds no value that passes, for example if there is a checksum. The schema is listed then, and `--payloads file.jsonl` can add real payloads, one per line. The output may show values from them.
-- If a package is not installed, or if it needs a native addon, the rules that use it are left out, and so are schemas that come from it, such as those of `drizzle-zod`.
+- If a package is not installed, or if it needs a native addon, the rules that use it are left out, and so are schemas that come from it, such as those of `drizzle-zod`. The same goes for rules that read a file, start a program or use the network. A module that reads a file while it loads, and that goes on without, is compared with what it has then.
 - Generated code that git ignores, such as a Prisma client, is taken from the working tree for both versions. A change in it goes unnoticed.
 - Schemas in `.vue`, `.svelte` and `.astro` files are not read, and neither are those of other libraries than Zod 3 and 4. That includes a Zod under another name, such as `next/dist/compiled/zod`.
 - A submodule is a repository of its own. If it changed, it is listed but not looked at.

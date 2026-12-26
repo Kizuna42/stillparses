@@ -1,5 +1,5 @@
 import { runInThisContext } from 'node:vm';
-import { breathe } from './stand-in.ts';
+import { breathe, origins } from './stand-in.ts';
 
 /**
  * Runs the modules of a program that forgiving.ts has been through, and gets out of those that never end, for example
@@ -18,13 +18,6 @@ interface Running {
   /** The statements that did not end. */
   endless: Set<number>;
   reset: () => void;
-}
-
-/** For an error, the module of a package that failed with it. */
-const origins = new WeakMap<object, string>();
-
-export function originOf(error: unknown): string | undefined {
-  return typeof error === 'object' && error ? origins.get(error) : undefined;
 }
 
 /** Runs a module the first time that it is asked for. */
