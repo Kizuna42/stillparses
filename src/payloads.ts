@@ -272,6 +272,7 @@ export class Payloads {
     const makeshift = this.#makeshift.get(key) ?? this.#makeshift.set(key, {}).get(key)!;
     if (size in makeshift) {
       this.#cuts++;
+      if (makeshift.late) miss();
       return makeshift[size];
     }
 
@@ -280,9 +281,11 @@ export class Payloads {
     const { value, good } = this.#search(model, other, size, place);
     // It may only be this deep inside a schema that contains itself, or out of time, that there is nothing better.
     const now = clock();
+    const late = !good && misses() !== missed;
+    if (late) makeshift.late = true;
     if (good || (cuts === this.#cuts && (now < this.#ready || now - began > 1_000))) {
       shared[size] = value;
-      if (!good && misses() !== missed) shared.late = true;
+      if (late) shared.late = true;
     }
     return (makeshift[size] = value);
   }

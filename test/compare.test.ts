@@ -662,6 +662,14 @@ test('a default that depends on chance, next to a text that is slow in another p
   assert.deepEqual([findings.map(({ path, short }) => path + ' ' + short), stopped], [[], true]);
 });
 
+test('a default that depends on chance, with a rule that is slow the second time', async () => {
+  // With the random numbers of the first look the rule does not read the text, and with those of the second one it does.
+  const id = () => z.string().default(() => crypto.randomUUID());
+  const post = (more: object) => z.object({ text: z.string().min(50_000), ...more, id: id() }).refine(({ text }) => Math.random() >= 0.1 || !/\w+@\w+/.test(text));
+  const { findings, stopped } = await run(post({}), post({ token: id() }), { recorded: [{ text: 'a'.repeat(50_000) }] });
+  assert.deepEqual([findings.map(({ path, short }) => path + ' ' + short), stopped], [[], true]);
+});
+
 test('one rule is one finding, whatever its message quotes', async () => {
   const id = z.string().superRefine((id, context) => {
     if (!/^[a-z]+$/.test(id)) context.addIssue({ code: 'custom', message: 'The id ' + id + ' can only have letters' });

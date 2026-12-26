@@ -10,15 +10,23 @@ import { breathe } from './stand-in.ts';
 export const TODAY = Math.floor(Date.now() / 86_400_000) * 86_400_000;
 let state = 1;
 let now = TODAY;
+let asked = false;
 
 /** Starts the sequence again, at the same time as before. Another seed gives other values, which shows what depends on them. */
 export function restart(seed = 1): void {
   state = seed;
   now = TODAY + seed;
+  asked = false;
   breathe();
 }
 
+/** Whether anything has asked for a random number or for the time since then. */
+export function isByChance(): boolean {
+  return asked;
+}
+
 function random(): number {
+  asked = true;
   state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
   return state / 2 ** 32;
 }
@@ -34,12 +42,17 @@ function uuid(): crypto.UUID {
   return [hex.slice(0, 8), hex.slice(8, 12), '4' + hex.slice(13, 16), 'a' + hex.slice(17, 20), hex.slice(20)].join('-') as crypto.UUID;
 }
 
+function time(): number {
+  asked = true;
+  return now;
+}
+
 export function install(): void {
   const Real = Date;
   globalThis.Date = new Proxy(Real, {
-    construct: (target, args) => (args.length ? new target(...(args as [number])) : new target(now)),
-    apply: () => new Real(now).toString(),
-    get: (target, key) => (key === 'now' ? () => now : Reflect.get(target, key)),
+    construct: (target, args) => (args.length ? new target(...(args as [number])) : new target(time())),
+    apply: () => new Real(time()).toString(),
+    get: (target, key) => (key === 'now' ? time : Reflect.get(target, key)),
   });
   Math.random = random;
   Object.defineProperty(globalThis.crypto, 'randomUUID', { value: uuid });
