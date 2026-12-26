@@ -128,7 +128,8 @@ export function questions(root: Node, code: string, { packages, variables }: Nam
     }
     if (name === 'forEach') askOwner(callee.object);
     if (!isOut && name !== undefined && SEARCH.test(name)) given.slice(0, 1).forEach((one) => ask(one));
-    if (!isOut && name !== undefined && INSIDE.test(name)) askOwner(callee.object, '__lookIn');
+    // Not each one in a chain of routes, as in app.get(...).get(...)
+    if (!isOut && name !== undefined && INSIDE.test(name) && callee.object.callee?.property?.name !== name) askOwner(callee.object, '__lookIn');
     if (!isOut && name !== undefined && COUNT.test(name)) given.forEach((one) => ask(one));
     for (const one of given) {
       // The rule that uses a pattern shows what is in it.

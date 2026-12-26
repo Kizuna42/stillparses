@@ -225,11 +225,15 @@ export async function check(request: Request): Promise<Report> {
   Object.assign(report, { failed, lost, gone, added, foreign, stuck, local });
   const results = new Map(outcome.results.map((result) => [keyOf(result.schema), result]));
 
-  // Some schemas do depend on a package, or on a statement that failed for the lack of one. Load those for real if they are installed.
-  const needs = [...foreign, ...[...results.values()].flatMap(({ schema, comparison }) => comparison.missing.map((from) => ({ schema, from })))];
-  const causes = new Map(lost.map(({ file, reason }) => [file, mentioned(reason)]));
-  const real = new Set(needs.flatMap(({ from }) => [from, ...(causes.get(from) ?? [])]).filter((from) => available.has(from)));
-  if (real.size) {
+  // Some schemas do depend on a package, or on a statement that failed for the lack of one. Load those for real if they are
+  // installed. With one of them loaded, a condition such as "one.flag && two.flag" can turn out to depend on another one.
+  const real = new Set<string>();
+  for (;;) {
+    const needs = [...report.foreign, ...[...results.values()].flatMap(({ schema, comparison }) => comparison.missing.map((from) => ({ schema, from })))];
+    const causes = new Map(report.lost.map(({ file, reason }) => [file, mentioned(reason)]));
+    const more = needs.flatMap(({ from }) => [from, ...(causes.get(from) ?? [])]).filter((from) => available.has(from) && !real.has(from));
+    if (!more.length) break;
+    for (const one of more) real.add(one);
     const needy = needs.filter(({ from }) => real.has(from) || causes.has(from));
     say('Loading ' + [...real].join(', '));
     try {
@@ -244,14 +248,15 @@ export async function check(request: Request): Promise<Report> {
       const broken = new Set(again.failed.map(({ file }) => file));
       const latest = <One>(before: One[], after: One[], nameOf: (one: One) => Name) =>
         [...before.filter((one) => broken.has(nameOf(one).file)), ...after].filter((one) => !results.has(keyOf(nameOf(one))));
-      report.foreign = latest(foreign, again.foreign, ({ schema }) => schema);
-      report.gone = latest(gone, again.gone, (one) => one);
-      report.added = latest(added, again.added, (one) => one);
-      report.stuck = [...stuck, ...again.stuck.filter(({ schema }) => !results.has(keyOf(schema)))];
+      report.foreign = latest(report.foreign, again.foreign, ({ schema }) => schema);
+      report.gone = latest(report.gone, again.gone, (one) => one);
+      report.added = latest(report.added, again.added, (one) => one);
+      report.stuck.push(...again.stuck.filter(({ schema }) => !results.has(keyOf(schema))));
       report.lost = again.lost;
     } catch (error) {
       // What is known without them still counts.
       report.failed.push({ file: [...real].join(', '), reason: (error as Error).message.split('\n')[0]! });
+      break;
     }
   }
 

@@ -49,16 +49,17 @@ function note(label: string): void {
  * on with the value that there was, as with !limits.wide, so that it does not read a field of something that is not there.
  */
 function look(value: unknown): unknown {
-  // Most values are neither, and a loop can come here a million times.
-  if ((typeof value !== 'string' || value === plain) && typeof value !== 'function') return value;
+  // Most values are something else, and a loop can come here a million times.
+  if (typeof value === 'string' ? value.length < 10 || value === plain : typeof value !== 'function') return value;
   const label = labelOf(value);
   if (label !== undefined) note(label);
   else if (typeof value === 'string') plain = value;
   return actual(value);
 }
 
-/** The last text that had no stand-in in it. A loop often asks for the same one. */
+/** The last text and the last list that had no stand-in in it, and its size then. A loop often asks for the same one. */
 let plain = '';
+let [list, length]: [unknown, number] = [undefined, 0];
 
 const labelOf = (value: unknown): string | undefined => (typeof value === 'function' ? labels.get(value) : typeof value === 'string' ? labelIn(value) : undefined);
 
@@ -68,19 +69,24 @@ const held = new WeakMap<object, { size: number; label: string | undefined }>();
 /** More than these take too long to look at, over and over again while a list grows. */
 const MOST = 1_000;
 
-/** Takes what is about to be asked whether it has something in it. That does not show that a stand-in is one of these. */
+/**
+ * Takes what is about to be asked whether it has something in it. The answer does not show that a stand-in is one of these.
+ * If all of it is a stand-in, then so is the answer.
+ */
 function lookIn(value: unknown): unknown {
-  if (typeof value !== 'object' || value === null) return look(value);
-  const all = Array.isArray(value) ? value : types.isSet(value) || types.isMap(value) ? value.keys() : undefined;
-  if (!all) return value;
-  const { size = (value as unknown[]).length } = value as Set<unknown>;
+  if (typeof value === 'string') return look(value);
+  const isList = Array.isArray(value);
+  if (!isList && !types.isSet(value) && !types.isMap(value)) return value;
+  const size = isList ? value.length : value.size;
+  if (value === list && size === length) return value;
   let known = held.get(value);
   if (known?.size !== size) {
     known = { size, label: undefined };
-    if (size <= MOST) for (const one of all) if ((known.label = labelOf(one)) !== undefined) break;
+    if (size <= MOST) for (const one of isList ? value : value.keys()) if ((known.label = labelOf(one)) !== undefined) break;
     held.set(value, known);
   }
   if (known!.label !== undefined) note(known!.label);
+  else [list, length] = [value, size];
   return value;
 }
 
