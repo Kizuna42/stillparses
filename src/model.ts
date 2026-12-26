@@ -126,6 +126,11 @@ export class Reader {
     return known;
   }
 
+  /** Notes the functions that make a value. A default is asked for one as soon as it is described, so this has to come first. */
+  #makers(def: Def): Doubt[] {
+    return ['defaultValue', 'catchValue'].filter((name) => name in def).map((name) => watchMaker(def, name));
+  }
+
   /** Notes a function that makes the value. */
   #made(owner: Def, { functions, guesses }: Base): void {
     const guess = watchTransform(owner);
@@ -169,8 +174,9 @@ export class Reader {
     });
     const checks = known.map((check) => check.def);
     const own = pattern ? { pattern } : def;
+    const guesses = this.#makers(def);
     const { rules, code } = describe([own, { traits, version }, ...all.map((check) => check.def)]);
-    const base: Base = { schema, functions, rules, code: code || functions.length > 0, doubts, guesses: [] };
+    const base: Base = { schema, functions, rules, code: code || functions.length > 0, doubts, guesses };
     const child = (inner: Schema) => () => this.read(inner);
     const sizes = checks.flatMap((check) => limits(check.minimum ?? check.maximum ?? check.length ?? check.size));
 
@@ -234,7 +240,6 @@ export class Reader {
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [null] };
       case 'default':
       case 'prefault':
-        base.guesses.push(watchMaker(def, 'defaultValue'));
         accept(def.innerType, isStandIn);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined, ...this.#real([def.defaultValue])] };
       case 'nonoptional':
@@ -242,7 +247,6 @@ export class Reader {
       case 'success':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [] };
       case 'catch':
-        base.guesses.push(watchMaker(def, 'catchValue'));
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [], catches: true };
       case 'pipe': {
         // For .transform() and z.preprocess(), one end is only a function. It gets to see or to make all of the value.
@@ -299,8 +303,9 @@ export class Reader {
       for (const key of unknown) def[key] = null;
       doubts.push({ last: ALWAYS, rule: undefined });
     }
+    const guesses = this.#makers(def);
     const own = def.typeName === 'ZodDefault' ? { defaultValue: attempt(def.defaultValue) } : { ...def, type: 0, ...Object.fromEntries(SIZES.map((key) => [key, 0])) };
-    const base: Base = { schema, functions, doubts, guesses: [], ...describe([{ name: def.typeName, version: this.#version, sizesOf: sizes.map((size) => size?.value) }, own, ...all]) };
+    const base: Base = { schema, functions, doubts, guesses, ...describe([{ name: def.typeName, version: this.#version, sizesOf: sizes.map((size) => size?.value) }, own, ...all]) };
     const child = (inner: Schema) => () => this.read(inner);
     const values = checks.filter((check) => check.value !== undefined).map((check) => check.value);
 
@@ -366,13 +371,11 @@ export class Reader {
       case 'ZodNullable':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [null] };
       case 'ZodDefault':
-        base.guesses.push(watchMaker(def, 'defaultValue'));
         accept(def.innerType, isStandIn);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined, ...this.#real([attempt(def.defaultValue)])] };
       case 'ZodReadonly':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [] };
       case 'ZodCatch':
-        base.guesses.push(watchMaker(def, 'catchValue'));
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [], catches: true };
       case 'ZodBranded':
         return { ...base, kind: 'wrap', inner: child(def.type), extra: [] };

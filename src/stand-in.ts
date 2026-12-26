@@ -11,15 +11,40 @@ export const denied = new Set<string>();
 
 let count = 0;
 
-/** One call of a function, and what it has used. While it waits, others go on, and what they use is not its doing. */
+/** One call of a function, and what it has used. */
 export interface Call {
-  used: Set<string>;
-  denied: boolean;
+  used?: Set<string>;
+  /** How often it has asked for something that is out of reach. */
+  denied: number;
   /** The call that this one is a part of. */
   outer: Call | undefined;
 }
 
-export const calls = new AsyncLocalStorage<Call | undefined>();
+/** The call that is at work. */
+let current: Call | undefined;
+
+/** The same after a call has waited. In the meantime others have gone on, and what they used is not its doing. */
+const calls = new AsyncLocalStorage<Call | undefined>();
+
+export function caller(): Call | undefined {
+  return current ?? calls.getStore();
+}
+
+/** Says that no call is at work any more. A function that is stopped because it takes too long does not get to say so. */
+export function idle(): void {
+  current = undefined;
+}
+
+/** Runs something as a part of a call. To keep track of one that waits takes much more time. */
+export function within<T>(call: Call, waits: boolean, run: () => T): T {
+  const before = current;
+  current = call;
+  try {
+    return waits ? calls.run(call, run) : run();
+  } finally {
+    current = before;
+  }
+}
 
 /** How often stand-ins can be used, and awaited, by one piece of code. Only a loop that waits for a real answer needs more. */
 const PATIENCE = { used: 1_000_000, awaited: 10_000 };
@@ -35,14 +60,14 @@ export function breathe(): void {
 
 export function touch(label: string): void {
   touched.add(label);
-  for (let call = calls.getStore(); call; call = call.outer) call.used.add(label);
+  for (let call = caller(); call; call = call.outer) (call.used ??= new Set()).add(label);
   if (++count - since > PATIENCE.used) throw new Error('it does not come to an end');
 }
 
 /** Notes something that gives other answers here than it does elsewhere. */
 export function deny(label: string): void {
   denied.add(label);
-  for (let call = calls.getStore(); call; call = call.outer) call.denied = true;
+  for (let call = caller(); call; call = call.outer) call.denied++;
   touch(label);
 }
 
@@ -142,7 +167,7 @@ const quietly = (make: Function) => (...input: unknown[]) => aside(() => message
 export function aside<T>(run: () => T): T {
   const [before, labels] = [count, [...touched]];
   try {
-    return calls.run(undefined, run);
+    return within({ denied: 0, outer: undefined }, false, run);
   } finally {
     count = before;
     touched.clear();

@@ -490,6 +490,34 @@ export const alone = z.object({ from: z.string().refine(async (text) => (await f
   }
 });
 
+test('a function that remembers a file does not speak for what goes without it', () => {
+  const source = (from: string, [code, name, lang, to]: string[]) => `import { z } from '${from}';
+import { readFileSync } from 'node:fs';
+const read = (name: string) => { try { return JSON.parse(readFileSync(name, 'utf8')) as string[]; } catch { return ['EUR']; } };
+const keep = (codes?: string[]) => () => (codes ??= read('codes.json'));
+const [one, two, three] = [keep(), keep(), keep()];
+// The first versions of Zod 4 do this for a rule on top of a default.
+const copied = (schema: any) => schema.clone?.({ ...schema.def }) ?? schema;
+export const first = z.object({ code: z.string().default(${code}) });
+export const second = z.object({ code: z.string().refine((text) => two().includes(text)), name: z.string().refine(${name}), lang: z.string().default(${lang}), other: z.string().catch(${lang}) });
+export const third = second.omit({ code: true, other: true });
+export const both = z.object({ from: z.string().refine((text) => !read('none.json').includes(text) && three().includes(text)), to: z.string()${to} });
+export const early = z.object({ lang: copied(z.string().default(${lang})) });
+`;
+  for (const from of ['zod', 'zod/v3']) {
+    const root = installZod(put({ 'old.ts': source(from, ["'GBP'", '(text) => !!text', "'en'", '']), 'new.ts': source(from, ['() => one()[0]!', '(text) => text.trim() === text', "'de'", '.refine((text) => three().includes(text))']) }));
+    const { findings, notChecked } = json(root, 'old.ts', 'new.ts');
+    assert.deepEqual(findings.map(({ schema, path, code, missing }) => [schema, path, code, missing.join()].join(' ')).sort(), [
+      'early lang {} ',
+      'second lang {"code":"a","name":"a"} node:fs',
+      'second other {"code":"a","name":"a"} node:fs',
+      'third lang {"name":"a"} ',
+      'third name {"name":" "} ',
+    ]);
+    assert.deepEqual(notChecked, ['Rules that use node:fs, which is out of reach here: first, second, both']);
+  }
+});
+
 test('a value or a schema that depends on a file', () => {
   const source = (from: string, [one, two, three]: string[]) => "import { z } from '" + from + "';\nimport { existsSync, readFileSync } from 'node:fs';\nconst version = () => { try { return readFileSync('VERSION', 'utf8'); } catch { return 'dev'; } };\nexport const one = z.object({ v: z.string()" + one + ' });\nexport const two = z.object({ v: z.string()' + two + ' });\nexport const three = z.object({ v: z.lazy(() => ' + three + ') });\n';
   for (const from of ['zod', 'zod/v3']) {

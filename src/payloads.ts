@@ -1,6 +1,7 @@
 import { hash } from 'node:crypto';
 import { clock, LONG, miss, misses } from './ask.ts';
 import { constants } from './constants.ts';
+import { remembered } from './doubt.ts';
 import { fileValues } from './files.ts';
 import { glance } from './look.ts';
 import type { Issue, Model, Schema } from './model.ts';
@@ -258,7 +259,8 @@ export class Payloads {
   #key(model: Model, other: Model | undefined, mentioned: unknown[]): string {
     // The constants only matter to schemas with code in them.
     const plain = this.#settled(model, model) && (!other || this.#settled(other, other));
-    return [fingerprint(model), other ? fingerprint(other) : '', ...(plain ? [] : [this.#constants, mentioned].map(textOf))].join();
+    // Next to a rule that remembers something, others are left out that count elsewhere.
+    return [fingerprint(model), other ? fingerprint(other) : '', ...remembered, ...(plain ? [] : [this.#constants, mentioned].map(textOf))].join();
   }
 
   /** A value that both versions accept, if one can be found. */

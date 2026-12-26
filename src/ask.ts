@@ -3,6 +3,7 @@ import { cpuUsage } from 'node:process';
 import { Script } from 'node:vm';
 import type { ParseResult, Schema } from './model.ts';
 import { show } from './show.ts';
+import { idle } from './stand-in.ts';
 
 /** Thrown instead of an answer that does not come in time. */
 export class TooSlow extends Error {}
@@ -70,6 +71,7 @@ export function ask(schema: Schema, make: () => unknown): ParseResult {
       return result!;
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw error;
+      idle();
       const { user, system } = cpuUsage(before);
       const worked = (user + system) / 1_000;
       waited = Math.min(MOST, waited + Math.max(0, performance.now() - began - worked));
