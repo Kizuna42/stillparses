@@ -1,4 +1,5 @@
 import { types } from 'node:util';
+import { isSchema } from './model.ts';
 import { actual, guess, labelIn, labels, touch } from './stand-in.ts';
 
 /**
@@ -113,9 +114,9 @@ export function made(value: unknown): unknown {
   return label === undefined ? value : guess(label, value);
 }
 
-/** The same for what a statement may have changed, such as a list. */
+/** The same for what a statement may have changed, such as a list. Nothing changes a schema: every method makes another one. */
 function changed(value: unknown): unknown {
-  return typeof value === 'object' && value !== null ? made(value) : value;
+  return typeof value === 'object' && value !== null && !isSchema(value) ? made(value) : value;
 }
 
 Object.assign(globalThis, { __look: look, __lookIn: lookIn, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: changed });

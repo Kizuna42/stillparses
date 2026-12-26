@@ -46,6 +46,9 @@ const INSIDE = /^(?:has|get|includes|indexOf|lastIndexOf)$/;
 /** Methods that are given numbers. */
 const COUNT = /^(?:at|charAt|charCodeAt|codePointAt|slice|splice|substring|substr|repeat|padStart|padEnd|toFixed|toPrecision)$/;
 
+/** Methods that leave what they are called on as it is. */
+const READ = /^(?:(?:safe)?parse(?:Async)?|safeParseAsync|map|flatMap|filter|forEach|find|findIndex|findLast|some|every|reduce|includes|indexOf|has|get|at|keys|values|entries|slice|concat|join|bind|call|apply)$/i;
+
 /** Methods of a schema that take an object with fields as it is written. */
 const FIELDS = /^(?:object|strictObject|looseObject|interface|extend|safeExtend|merge)$/;
 
@@ -120,7 +123,7 @@ export function questions(root: Node, code: string, { packages, variables }: Nam
     const callee: Node = node.callee.type === 'SequenceExpression' ? node.callee.expressions.at(-1) : node.callee;
     const name: string | undefined = callee.type === 'MemberExpression' && !callee.computed ? callee.property.name : undefined;
     const [isOut, given] = [isForeign(callee), (node.arguments as Node[]).filter(({ type }) => type !== 'SpreadElement')];
-    if (callee.type === 'MemberExpression') changes(callee.object);
+    if (callee.type === 'MemberExpression' && !READ.test(name ?? '')) changes(callee.object);
     for (const one of given) if (one.type === 'Identifier') changes(one);
     if (CONVERT.test(callee.type === 'Identifier' ? callee.name : callee.object?.name + '.' + name)) {
       if (!passed.has(node)) given.forEach((one) => ask(one));
@@ -210,7 +213,11 @@ export function questions(root: Node, code: string, { packages, variables }: Nam
     const parent = all.push(one) - 1;
     visit(one.node, one.isInside);
     const isInside = one.isInside || FUNCTION.test(one.node.type);
-    for (const node of [...children(one.node)].reverse()) waiting.push({ node, parent, isInside });
+    const add = (node: Node | null) => void (typeof node?.type === 'string' && waiting.push({ node, parent, isInside }));
+    for (const key in one.node) {
+      const value = one.node[key];
+      if (typeof value === 'object') Array.isArray(value) ? value.forEach(add) : add(value);
+    }
   }
 
   // From the inside out: where there is a question that no smaller part has around it.
@@ -279,12 +286,5 @@ export function targets(pattern: Node | null): string[] {
       return targets(pattern.argument);
     default:
       return [];
-  }
-}
-
-function* children(node: Node): Generator<Node> {
-  for (const value of Object.values(node)) {
-    if (Array.isArray(value)) for (const item of value) if (item && typeof item.type === 'string') yield item;
-    if (value && typeof value.type === 'string') yield value;
   }
 }

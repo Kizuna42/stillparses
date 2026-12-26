@@ -146,5 +146,6 @@ function protect(statement: Node, code: string, file: string, names: Names): str
     }).join('\n');
   }
   const { source, after } = asked(statement);
-  return HARMLESS.test(statement.type) ? source(statement) : attempt(source(statement) + after);
+  // The last one can do without a semicolon, but not if something comes after it.
+  return HARMLESS.test(statement.type) ? source(statement) : attempt(source(statement) + (after && ';' + after));
 }
