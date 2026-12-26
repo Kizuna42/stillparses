@@ -209,7 +209,7 @@ export async function check(request: Request): Promise<Report> {
       if (!outcome.unfit.length) {
         // What is wrong with a package matters if a schema got a stand-in for it. What was found first is behind the rest.
         const wanted = new Set([...outcome.foreign.map(({ from }) => from), ...outcome.results.flatMap(({ comparison }) => comparison.missing)]);
-        const troubles = new Map([...unfit].reverse().map(([path, reason]) => [packageName(path), reason]));
+        const troubles = new Map([...one.refused, ...two.refused, ...[...unfit].reverse().map(([path, reason]) => [packageName(path) ?? path, reason] as const)]);
         return { ...outcome, lost: [...outcome.lost, ...[...troubles].filter(([name]) => wanted.has(name)).map(([file, reason]) => ({ file, reason }))] };
       }
       for (const { file, reason, older: isOlder } of outcome.unfit) {

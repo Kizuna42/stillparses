@@ -9,7 +9,7 @@ install();
 import dgram from 'node:dgram';
 import dns from 'node:dns';
 import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import module, { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import type { Comparison } from './compare.ts';
@@ -17,10 +17,10 @@ import { compare } from './compare.ts';
 import { constants } from './constants.ts';
 import type { Entry } from './instrument.ts';
 import { isSchema, zodOf, type Issue, type Schema } from './model.ts';
-import { originOf, start } from './modules.ts';
+import { start } from './modules.ts';
 import { isAsked, keyOf, pair, type Name, type Named } from './pair.ts';
 import { remade, show, showPath } from './show.ts';
-import { aside, explained, messages, standIn, standInLabel } from './stand-in.ts';
+import { aside, blame, deny, explained, messages, origins, standIn, standInLabel } from './stand-in.ts';
 import { isPlain } from './walk.ts';
 
 export interface Compiled {
@@ -84,6 +84,8 @@ export interface Failure {
   reason: string;
   /** Only the old version has this trouble. */
   older?: boolean;
+  /** What such a file is called now, if it has been renamed. */
+  now?: string;
 }
 
 export interface Result {
@@ -123,12 +125,16 @@ process.once('message', async (job: Job) => {
   }
 });
 
+/** Whether all modules are loaded, so that only the rules are left to ask for something. */
+let loaded = false;
+
 async function work(job: Job): Promise<void> {
   isolate();
   const [failedBefore, failed, lost] = [new Map<string, string>(), new Map<string, string>(), new Map<string, string>()];
   const older = await load(job.older, job.avoid, failedBefore, lost);
   const newer = await load(job.newer, job.avoid, failed, lost);
   globalThis.__absent = standIn;
+  loaded = true;
   const unfit = [...[...older.unfit].map(([file, reason]) => ({ file, reason, older: true })), ...[...newer.unfit].map(([file, reason]) => ({ file, reason }))].filter(({ file }) => !job.hopeless.includes(file));
   const { pairs, gone, added } = pair(older.schemas, newer.schemas, job.renamed);
 
@@ -140,6 +146,7 @@ async function work(job: Job): Promise<void> {
 
   // What is a schema in one version may be out of reach in the other one. Then it is neither gone nor new.
   const before = (file: string) => job.renamed[file] ?? file;
+  const names = new Map(Object.entries(job.renamed).map(([now, before]) => [before, now]));
   const [away, unknown] = [new Set(gone.map(({ file, name }) => file + '#' + name)), new Map(older.foreign.map(({ schema: { file, name }, from }) => [file + '#' + name, from]))];
   const foreign = newer.foreign.map((one) => ({ ...one, onesided: away.has(before(one.schema.file) + '#' + one.schema.name) }));
   const found = new Set(foreign.map(({ schema: { file, name } }) => before(file) + '#' + name));
@@ -152,7 +159,7 @@ async function work(job: Job): Promise<void> {
   await tell({
     type: 'loaded',
     schemas: some.map(([, one]) => nameOf(one)),
-    failed: [...[...failed].map(([file, reason]) => ({ file, reason })), ...[...failedBefore].filter(([file]) => !failed.has(file)).map(([file, reason]) => ({ file, reason, older: true }))],
+    failed: [...[...failed].map(([file, reason]) => ({ file, reason })), ...[...failedBefore].filter(([file]) => !failed.has(file)).map(([file, reason]) => ({ file, reason, older: true, now: names.get(file) }))],
     lost: [...lost].map(([file, reason]) => ({ file, reason })),
     gone: gone.filter(({ file, name }) => isAsked(job.only, file, name) && !failures.has(file) && !found.has(file + '#' + name)).map(nameOf),
     added: fresh.filter(({ file, name }) => asked(file, name)).map(nameOf),
@@ -201,22 +208,58 @@ function isolate(): void {
   }
   // Workers talk to the process that started them. This one started for another reason.
   process.send = undefined;
-  // For Node.js, a permission for the network exists only since version 25.
-  const refuse = () => {
-    throw Object.assign(new Error('The network is out of reach'), { code: 'ERR_ACCESS_DENIED', permission: 'the network' });
+  const refuse = (permission: string) => {
+    throw Object.assign(new Error('There is no access to ' + permission), { code: 'ERR_ACCESS_DENIED', permission });
   };
+  // For Node.js, a permission for the network exists only since version 25.
+  const unplugged = () => refuse('the network');
   for (const one of [net.Socket.prototype, net.Server.prototype, dgram.Socket.prototype, dns, dns.promises, dns.Resolver.prototype, dns.promises.Resolver.prototype]) {
-    for (const name of Object.getOwnPropertyNames(one)) if (/^(?:connect|listen|bind|send|sendto|lookup|lookupService|reverse|resolve\w*)$/.test(name)) Object.defineProperty(one, name, { value: refuse });
+    for (const name of Object.getOwnPropertyNames(one)) if (/^(?:connect|listen|bind|send|sendto|lookup|lookupService|reverse|resolve\w*)$/.test(name)) Object.defineProperty(one, name, { value: unplugged });
+  }
+  // A rule that looks at a file finds something else here than elsewhere, even if it is prepared to find nothing. What it
+  // writes to the console makes no difference to it.
+  const { existsSync } = fs;
+  const apply = (fn: Function, self: unknown, input: unknown[]) => {
+    const [file] = input;
+    if (file !== 1 && file !== 2) deny('node:fs');
+    // This is a file that is open, such as the line to the parent. To read that would take for ever.
+    if (loaded && (file as number) > 2) refuse('open files');
+    return Reflect.apply(fn, self, input);
+  };
+  for (const files of [fs, fs.promises] as unknown as Record<string, unknown>[]) {
+    for (const [name, value] of Object.entries(files)) {
+      if (typeof value !== 'function' || !/^[a-z]/.test(name)) continue;
+      // This one has another one in it.
+      if ('native' in value) value.native = new Proxy(value.native as Function, { apply });
+      files[name] = new Proxy(value, { apply });
+    }
   }
   // This is the way to find out whether there is a file. It is not expected to fail, not even without the permission to know.
-  const { existsSync } = fs;
   fs.existsSync = (path) => {
+    deny('node:fs');
     try {
       return existsSync(path);
     } catch {
       return false;
     }
   };
+  // These read files without node:fs.
+  Object.assign(process, { loadEnvFile: new Proxy(process.loadEnvFile as Function, { apply }) });
+  const attempt = (fn: Function, self: unknown, input: unknown[]) => {
+    try {
+      return Reflect.apply(fn, self, input);
+    } catch (error) {
+      blame(error);
+      throw error;
+    }
+  };
+  const { createRequire } = module;
+  Object.assign(module, {
+    createRequire(from: string) {
+      const require = createRequire(from);
+      return new Proxy(Object.assign(require, { resolve: new Proxy(require.resolve as Function, { apply: attempt }) }) as Function, { apply: attempt });
+    },
+  });
   syncBuiltinESMExports();
   // This is import.meta.glob() as well, which can be given a list.
   globalThis.__standIn = (label) => standIn(String(label));
@@ -249,7 +292,7 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
   const unfit = new Map<string, string>();
   // See forgiving.ts.
   globalThis.__lost = (file, error) => {
-    const origin = originOf(error);
+    const origin = origins.get(error as object);
     if (origin) unfit.set(origin, reasonOf(error));
     if (!lost.has(file)) lost.set(file, reasonOf(error));
     return standIn(file);

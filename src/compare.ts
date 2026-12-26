@@ -1,11 +1,12 @@
 import { clock, misses } from './ask.ts';
+import { forget } from './doubt.ts';
 import { isRandom, isSame, look, THREW, type Kind, type Note } from './look.ts';
 import { Reader, type Schema } from './model.ts';
 import { isNew, isSimpler, Payloads, SAME_CODE, type Hints, type Limits } from './payloads.ts';
 import { equal, fingerprint } from './same.ts';
 import { show, showPath, showShort, visible } from './show.ts';
 import { smaller } from './shrink.ts';
-import { touched } from './stand-in.ts';
+import { denied, touched } from './stand-in.ts';
 
 export interface Finding {
   kind: Kind;
@@ -69,6 +70,7 @@ interface Found extends Confirmed {
 }
 
 export async function compare(older: Schema, newer: Schema, { recorded = [], first = [], zod = ['', ''], time = 8_000, ...options }: Options = {}): Promise<Comparison> {
+  forget();
   const readers = zod.map((version) => new Reader(version)) as [Reader, Reader];
   const versions = [readers[0].read(older), readers[1].read(newer)] as const;
   if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [] };
@@ -130,8 +132,8 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     });
   }
   const missing = [...new Set([...readers[0].standIns, ...readers[1].standIns, ...touched])];
-  // Whatever is missing may well be the reason for an error.
-  if (missing.length) findings = findings.filter(({ reason }) => !reason.startsWith(THREW));
+  // A package that is missing may well be the reason for an error. If a rule fails for want of a file, it says so.
+  if (missing.some((label) => !denied.has(label))) findings = findings.filter(({ reason }) => !reason.startsWith(THREW));
   return {
     same: false,
     payloads: extra + Math.max(payloads.tried, seen.size - extra),

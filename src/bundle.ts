@@ -1,5 +1,5 @@
 import { build, transform, type BuildOptions, type Message, type OnResolveArgs, type OnResolveResult, type Plugin, type PluginBuild } from 'esbuild';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -32,6 +32,8 @@ export interface Bundle {
   loose: Map<string, Set<string>>;
   /** Files of packages that are of no use here, and why. Some do not compile, others fail when they are loaded. */
   unfit: Map<string, string>;
+  /** What the project would have imported from these, by the name that it asks for, and why it is of no use. */
+  refused: Map<string, string>;
   /** Files with the older kind of decorators, although no tsconfig.json that can be read says so. */
   decorated: Set<string>;
   /** Files with an import() of a path that is only known when it runs, and that stands for files which nobody can read. */
@@ -81,7 +83,7 @@ const OPTIONS = {
  * The entries hand over their schemas when they are loaded, or all files do if "everywhere" is set.
  */
 export async function bundle(tree: Tree, entries: string[], outdir: string, real: ReadonlySet<string>, unfit: Map<string, string>, everywhere = false): Promise<Bundle> {
-  const result: Bundle = { entries: new Set(entries), main: join(outdir, 'main.mjs'), libraries: {}, imports: new Map(), broken: new Map(), loose: new Map(), unfit, decorated: new Set(), vague: new Set(), zod: new Map(), available: new Set() };
+  const result: Bundle = { entries: new Set(entries), main: join(outdir, 'main.mjs'), libraries: {}, imports: new Map(), broken: new Map(), loose: new Map(), unfit, refused: new Map(), decorated: new Set(), vague: new Set(), zod: new Map(), available: new Set() };
   // One mistake would fail the whole build, so the build is repeated without the file or the import that has it.
   for (;;) {
     const before = { ...result, broken: new Map(result.broken), loose: new Map(result.loose), decorated: new Set(result.decorated), vague: new Set(result.vague) };
@@ -89,7 +91,8 @@ export async function bundle(tree: Tree, entries: string[], outdir: string, real
     const news = errors.map((error) => isNews(tree, result, before, error));
     if (result.broken.size > before.broken.size || news.includes(true)) continue;
     if (!errors.length) return result;
-    throw new Error('esbuild could not compile the project: ' + errors[0]!.text);
+    const [{ text, location }] = errors as [Message];
+    throw new Error('esbuild could not compile the project: ' + (location ? location.file + ': ' : '') + text);
   }
 }
 
@@ -103,8 +106,8 @@ function isNews(tree: Tree, { broken, loose, unfit, decorated, vague }: Bundle, 
   const path = location && resolve(tree.root, location.file);
   const file = path ? own(tree, path) : undefined;
   if (file === undefined) {
-    if (!path || !packageAt(path) || unfit.has(path)) return false;
-    unfit.set(path, path.split(MODULES).at(-1)!.replaceAll('\\', '/') + ': ' + text.replace(/(?<=["'\s])[^"':]*node_modules[\\/]/g, ''));
+    if (!path || unfit.has(path)) return false;
+    unfit.set(path, foreignName(tree, path) + ': ' + text.replace(/(?<=["'\s])[^"':]*node_modules[\\/]/g, ''));
     return true;
   }
   if (broken.has(file)) return false;
@@ -169,7 +172,9 @@ async function attempt(tree: Tree, outdir: string, real: ReadonlySet<string>, ev
 function prepared(zod: string): string {
   return zod
     .replace(/\b(?:normalizeParams|processCreateParams|cleanParams)\d*\((\w+)(?:,\w+)?\)\{|\brefine\(\w+,(message\d*)\)\{/g, (start, params, message) => start + (params ?? message) + '=globalThis.__messages(' + (params ?? message) + ');')
-    .replace(/\.(errToObj|toString)=(message\d*)=>/g, '.$1=(given,$2=globalThis.__messages(given))=>');
+    .replace(/\.(errToObj|toString)=(message\d*)=>/g, '.$1=(given,$2=globalThis.__messages(given))=>')
+    // A default of Zod 4 does not show whether a function makes it. See watchMaker() in doubt.ts.
+    .replace(/\bget defaultValue\(\)\{return typeof (\w+)==="function"/g, 'isPlain:typeof $1!=="function",$&');
 }
 
 /** The path of a file relative to the project, or undefined if it belongs to a package or to nobody. */
@@ -199,7 +204,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
 
       // Nobody is asked about the files that a path with a gap stands for, which can be anything.
       if (damaged.size) {
-        esbuild.onLoad({ filter: /.*/, namespace: 'file' }, ({ path }) => (result.unfit.has(path) ? { contents: 'module.exports = globalThis.__absent(' + JSON.stringify(packageName(path)) + ');', loader: 'js' } : undefined));
+        esbuild.onLoad({ filter: /.*/, namespace: 'file' }, ({ path }) => (result.unfit.has(path) ? { contents: 'module.exports = globalThis.__absent(' + JSON.stringify(packageName(path) ?? foreignName(tree, path)) + ');', loader: 'js' } : undefined));
       }
 
       esbuild.onLoad({ filter: SOURCE }, async ({ path }) => {
@@ -211,8 +216,10 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
             const text = await readFile(path, 'utf8');
             const source = isVague ? text.replace(VAGUE, 'globalThis.__standIn(') : text;
             const contents = isEntry ? await instrument(source, path, file) : source;
-            if (isDecorated) return { contents: (await transform(contents, { loader: loaderFor(path), jsx: 'automatic', logLevel: 'silent', tsconfigRaw: { compilerOptions: { experimentalDecorators: true } } })).code, loader: 'js' };
-            return { contents, loader: /\.[cm]?js$/.test(path) ? 'jsx' : 'default' };
+            // What a file imports is next to the file itself, and not next to a link that leads to it.
+            const resolveDir = dirname(realpathSync(path));
+            if (isDecorated) return { contents: (await transform(contents, { loader: loaderFor(path), jsx: 'automatic', logLevel: 'silent', tsconfigRaw: { compilerOptions: { experimentalDecorators: true } } })).code, loader: 'js', resolveDir };
+            return { contents, loader: /\.[cm]?js$/.test(path) ? 'jsx' : 'default', resolveDir };
           } catch (error) {
             result.broken.set(file, problemOf(error as Error & { errors?: Message[] }));
           }
@@ -233,7 +240,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
       // Of a broken file it still matters what it imports, because that tells whether a change concerns it.
       esbuild.onLoad({ filter: /.*/, namespace: 'broken' }, async ({ path }) => {
         const file = shown(path);
-        const source = await readFile(join(tree.root, file), 'utf8');
+        const source = await readFile(join(tree.root, file), 'utf8').catch(() => '');
         const imports = [...source.matchAll(IMPORT)].map(([, , from]) => '() => require(' + JSON.stringify(from) + ');\n');
         return { contents: 'module.exports = globalThis.__broken(' + JSON.stringify(file) + ', ' + JSON.stringify(result.broken.get(file)) + ');\n' + imports.join(''), loader: 'js', resolveDir: dirname(join(tree.root, file)) };
       });
@@ -246,6 +253,14 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
   async function find(esbuild: PluginBuild, { path, importer, resolveDir, kind }: OnResolveArgs): Promise<OnResolveResult | undefined> {
     const packaged = packageAt(importer);
     if (packaged && path.startsWith('.') && !damaged.has(packaged)) return undefined;
+    const imported = { resolveDir, kind, pluginData: PASS };
+    // A module that is to be compared is asked for by its path. Nothing takes its place, whatever that looks like and wherever a link leads.
+    if (importer === '<stdin>') {
+      const file = own(tree, path)!;
+      if (!existsSync(path)) result.broken.set(file, 'it is a link to a file that is not there');
+      const found = await esbuild.resolve(path, imported);
+      return special(importer, file) ?? (!found.errors.length && own(tree, found.path) === file ? undefined : { path });
+    }
     // Vite and webpack make something else out of a file if there is a question mark, for example a worker or a text.
     if (/^(?:data|https?):|\?/.test(path)) return standIn(path);
     // The network is out of bounds, and so is everything else that reaches out of the process.
@@ -254,7 +269,6 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     if (/^(?:server-only|client-only)$/.test(path)) return standIn(path);
     if (path === '@hono/zod-openapi') return { path, namespace: 'hono' };
 
-    const imported = { resolveDir, kind, pluginData: PASS };
     const found = await esbuild.resolve(path, imported);
     const name = packageOf(path);
     const isUsable = (path: string) => !NATIVE.test(path) && !result.unfit.has(path);
@@ -270,14 +284,18 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     const inside = /^\.\.?(?:\/|$)/.test(path) ? undefined : workspace.alias(path, resolveDir) ?? workspace.resolve(path, resolveDir);
     // To what esbuild finds itself, it applies the tsconfig.json, for example the kind of decorators in use. But in a
     // workspace that has been built it finds the output of the build, which may be old, and which only one version has.
-    const file = found.errors.length || found.external ? undefined : own(tree, found.path);
-    if (file && !(inside && (OUTPUT.test(file) || !files.has(file)))) return special(importer, file) ?? (source(file) ? undefined : standIn(path));
+    // There is an error but also a path if a package.json or a tsconfig.json around the file is not JSON.
+    const file = !found.path || found.external ? undefined : own(tree, found.path);
+    if (file && !(inside && (OUTPUT.test(file) || !files.has(file)))) return special(importer, file) ?? (!source(file) ? standIn(path) : found.errors.length ? { path: found.path } : undefined);
     if (inside) return special(importer, own(tree, inside)) ?? { path: inside };
     const installed = await esbuild.resolve(path, { ...imported, resolveDir: mirrored(resolveDir, !path.startsWith('.')) });
-    if (installed.errors.length || installed.external) return standIn(name);
+    if (!installed.path || installed.external) return standIn(name);
+    const usable = { ...installed, errors: [] };
     // Generated code is often not under version control, and only there in the working tree. Both versions use that.
-    if (own({ ...tree, root: tree.installed }, installed.path)) return source(installed.path) ? installed : standIn(path);
-    return isUsable(installed.path) && (real.has(name) || BUILDERS.test(path)) ? installed : unused();
+    const generated = own({ ...tree, root: tree.installed }, installed.path);
+    if (result.unfit.has(installed.path)) result.refused.set(generated ?? name, result.unfit.get(installed.path)!);
+    if (generated) return !source(installed.path) ? standIn(path) : isUsable(installed.path) ? usable : standIn(generated);
+    return isUsable(installed.path) && (real.has(name) || BUILDERS.test(path)) ? usable : unused();
   }
 
   function standIn(path: string): OnResolveResult {
@@ -306,8 +324,8 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
       // Without an installed Zod, a project that asks for version 3 gets the copy that version 4 carries.
       const three = place === HERE && path === 'zod' && workspace.wantsZod3(resolveDir);
       const found = await esbuild.resolve(three ? 'zod/v3' : path, { ...options, resolveDir: place });
-      if (found.errors.length) continue;
-      const name = version(found.path, three);
+      const name = found.path && version(found.path, three);
+      if (!name) continue;
       if (place !== HERE || !result.zod.has(name)) result.zod.set(name, { version: name, installed: place !== HERE });
       if (!libraries.has(found.path)) libraries.set(found.path, 'zod' + libraries.size);
       return { path: libraries.get(found.path)!, namespace: 'zod' };
@@ -321,7 +339,7 @@ function problemOf({ errors, message }: Error & { errors?: Message[] }): string 
   return text ? text + (location ? ' in line ' + location.line : '') : message.split('\n')[0]!;
 }
 
-const OUTSIDE = /^(?:node:)?(?:net|tls|https?|http2|dns|dgram|child_process|cluster|worker_threads|inspector|repl)(?:\/|$)/;
+const OUTSIDE = /^(?:node:)?(?:net|tls|https?|http2|dns|dgram|child_process|cluster|worker_threads|inspector|repl)(?:\/|$)|^node:sqlite$/;
 
 /** What a file imports, as far as one can tell without understanding it. */
 const IMPORT = /\b(?:from|import|require)\b\s*\(?\s*(['"])([^'"\n]+)\1/g;
@@ -338,9 +356,14 @@ const PASS = Symbol('Leave this one to esbuild');
 const HIDDEN = '?';
 const shown = (path: string) => (path.endsWith(HIDDEN) ? path.slice(0, -HIDDEN.length) : path);
 
-function version(path: string, three: boolean): string {
+/** Undefined if the installed one is damaged. */
+function version(path: string, three: boolean): string | undefined {
   const root = path.slice(0, path.lastIndexOf(join('node_modules', 'zod')) + join('node_modules', 'zod').length);
-  return three ? '3' : (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string }).version;
+  try {
+    return three ? '3' : (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string }).version;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The name of the package that an import asks for. Aliases such as @/lib/db and relative paths stay as they are. */
@@ -354,8 +377,14 @@ function packageAt(path: string): string | undefined {
 }
 
 /** The name of that package. */
-export function packageName(path: string): string {
-  return packageAt(path)!.split(MODULES).at(-1)!.replace('\\', '/');
+export function packageName(path: string): string | undefined {
+  return packageAt(path)?.split(MODULES).at(-1)!.replace('\\', '/');
+}
+
+/** What to call a file that is none of the project's own. It is in a package, or somewhere else on this machine if there is a link to it. */
+function foreignName({ installed }: Tree, path: string): string {
+  // On Windows, a link may use the short name of a directory, as in RUNNER~1.
+  return (MODULES.test(path) ? path.split(MODULES).at(-1)! : relative(installed, realpathSync.native(path))).replaceAll('\\', '/');
 }
 
 const MODULES = /[\\/]node_modules[\\/]/;
