@@ -34,9 +34,11 @@ function lazily(definition: Record<string, () => unknown>): () => unknown {
   let begun = false;
   let result: unknown;
   let failure: [error: unknown] | undefined;
-  const fail = (error: unknown) => {
+  const fail = (reason: unknown) => {
+    // A text can be thrown as well, but it cannot be told from another one.
+    const error = typeof reason === 'object' && reason ? reason : new Error(String(reason));
     // It goes on to whoever imports the module. The last one to say so is the one that the project imports.
-    if (path.includes('node_modules/') && typeof error === 'object' && error) origins.set(error, path);
+    if (path.includes('node_modules/')) origins.set(error, path);
     throw error;
   };
   return () => {
@@ -45,7 +47,10 @@ function lazily(definition: Record<string, () => unknown>): () => unknown {
     begun = true;
     running.push({ step: 0, endless, reset: () => (begun = false) });
     try {
-      return (result = run());
+      result = run();
+      // One with a top-level await can still fail later.
+      if (result instanceof Promise) result = result.catch(fail);
+      return result;
     } catch (error) {
       failure = [error];
       return fail(error);
