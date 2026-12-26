@@ -155,6 +155,8 @@ export function isKnown(before: number, value: unknown): boolean {
     return standInLabel(value) === undefined;
   }
   if (count === before || (typeof value === 'object' && value !== null)) return true;
+  // While this has waited for something, it may have been another rule that used one. But this one goes on with a stand-in.
+  touch(latest);
   // A text says itself what is in it.
   if (typeof value !== 'string' || labelIn(value) === undefined) instead.set((outcome = standIn(latest)) as object, value);
   return false;
