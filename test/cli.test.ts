@@ -450,8 +450,9 @@ import { flags } from 'choice-kit';
 const text = (most) => z.string().max(most), make = (most) => z.object({ name: text(most) });
 const build = (most) => (flags.on ? { Team: make(most), list: [text(most)], Note: text(most), Memo: text(most) } : {});
 export const { Team, list: [first], ...others } = build(${most});
-const registry = new Map(flags.on ? [['a', text(${most})]] : []);
-export const found = registry.get('a');
+const key = flags.on ? 'a' : 'b', registry = new Map(flags.on ? [['a', text(${most})]] : []), forms = { [key]: make(${most}) };
+registry.set(key + 'b', forms[key].partial());
+export const found = registry.get('a'), added = registry.get('ab');
 const Forms = flags.on ? class { constructor(most) { this.User = make(most); } } : class {};
 export const own = new Forms(${most}).User;
 const base = flags.on ? ${most} : 100;
@@ -464,12 +465,12 @@ export const pattern = z.string().regex(new RegExp(\`^v\${base}$\`));
     const root = repository({ 'a.js': source(zod, 9) }, { 'a.js': source(zod, 5) });
     const missing = json(root, '--base', 'main');
     assert.deepEqual([missing.findings, notesOf(missing)], [[], [
-      'Schemas from choice-kit, which is not installed: Team, first, others and 2 more', 'Rules that use choice-kit, which is not installed: sum, tag, pattern',
+      'Schemas from choice-kit, which is not installed: Team, first, others and 5 more', 'Rules that use choice-kit, which is not installed: tag, pattern',
     ]]);
     put({ 'node_modules/choice-kit/index.js': 'exports.flags = { on: true };\n' }, root);
     const there = json(root, '--base', 'main');
     assert.deepEqual([there.findings.map(({ schema, code }) => schema + ' ' + code).sort(), notesOf(there)], [[
-      'Team {"name":"aaaaaa"}', 'first "aaaaaa"', 'found "aaaaaa"', 'others.Memo "aaaaaa"', 'others.Note "aaaaaa"', 'own {"name":"aaaaaa"}', 'pattern "v9"', 'sum "aaaaaaa"', 'tag "v9"',
+      'Team {"name":"aaaaaa"}', 'added {"name":"aaaaaa"}', 'first "aaaaaa"', 'forms.a {"name":"aaaaaa"}', 'found "aaaaaa"', 'others.Memo "aaaaaa"', 'others.Note "aaaaaa"', 'own {"name":"aaaaaa"}', 'pattern "v9"', 'sum "aaaaaaa"', 'tag "v9"',
     ].sort(), []]);
   }
 });

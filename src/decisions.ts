@@ -39,8 +39,8 @@ export function decider(): string | undefined {
   return statement.first;
 }
 
-function note(label: string): void {
-  touch(label);
+function note(label: string, isGuess: boolean): void {
+  touch(label, isGuess);
   statement.first ??= label;
   statement.parts[statement.parts.length - 1] ??= label;
 }
@@ -53,6 +53,12 @@ export function actual(value: unknown): unknown {
   return typeof value === 'function' && instead.has(value) ? instead.get(value) : value;
 }
 
+/** What a stand-in answers in a way of its own, other than by symbols. */
+const SPECIAL = /^(?:then|__esModule|_def|_zod|length|size)$/;
+
+/** A stand-in for each package, and what has taken the place of which value. A loop can read the same ones a million times. */
+const packages = new Map<string, { known: any; guesses: Map<unknown, unknown> }>();
+
 /**
  * Takes the place of a value that could be another one if everything was loaded. Whoever looks at it sees a stand-in for the
  * package. But the code of the project still gets what it would get out of that value, such as a field or what a function
@@ -60,29 +66,45 @@ export function actual(value: unknown): unknown {
  */
 function guess(label: string, value: any): unknown {
   if (labelOf(value) !== undefined) return value;
-  const known = standIn(label) as any;
+  let from = packages.get(label);
+  if (!from) packages.set(label, (from = { known: standIn(label), guesses: new Map() }));
+  const { known, guesses } = from;
+  const before = guesses.get(value);
+  if (before) return before;
   const next = (item: unknown) => guess(label, item) as object;
   const isFunction = typeof value === 'function';
   const isObject = isFunction || (typeof value === 'object' && value !== null);
   const self: object = new Proxy(known, {
     get: (_, key) => {
-      const answer = known[key];
       if (key === Symbol.toPrimitive || key === 'toString' || key === 'toJSON' || key === 'valueOf') return () => textOf(label, true);
-      if (value === undefined || value === null) return answer;
-      if (key === Symbol.iterator && typeof value[key] === 'function') return () => Iterator.from(value).map(next);
+      if (key === Symbol.iterator && typeof value?.[key] === 'function') return () => Iterator.from(value).map(next);
       if (key === 'then' && types.isPromise(value)) return (use: (item: unknown) => unknown, ...others: []) => value.then(use && ((item) => use(next(item))), ...others);
       if (key === 'prototype' && isFunction) return value.prototype;
-      // A stand-in answers with itself if there is nothing special about it.
-      return answer === known ? next(value[key]) : answer;
+      if (typeof key === 'symbol' || SPECIAL.test(key)) {
+        const answer = known[key];
+        if (answer !== known) return answer;
+      }
+      // If the code would have failed with that value, it still does.
+      if (value === undefined || value === null) note(label, true);
+      else touch(label, true);
+      return next(value[key]);
     },
-    apply: (_, owner, input) => (isFunction ? next(Reflect.apply(value, actual(owner), input)) : known()),
-    construct: (_, input, target) => (isFunction ? next(Reflect.construct(value, input, target === self ? value : target)) : known()),
+    apply(_, owner, input) {
+      isFunction ? touch(label, true) : note(label, true);
+      return next(Reflect.apply(value, actual(owner), input));
+    },
+    construct(_, input, target) {
+      isFunction ? touch(label, true) : note(label, true);
+      return next(Reflect.construct(value, input, target === self ? value : target));
+    },
     set: (_, key, item) => !isObject || Reflect.set(value, key, item) || true,
     defineProperty: (_, key, how) => !isObject || Reflect.defineProperty(value, key, how) || true,
     deleteProperty: (_, key) => !isObject || Reflect.deleteProperty(value, key) || true,
   });
   labels.set(self, label);
   instead.set(self, value);
+  if (guesses.size === 10_000) guesses.clear();
+  guesses.set(value, self);
   return self;
 }
 
@@ -92,11 +114,13 @@ function guess(label: string, value: any): unknown {
  */
 function look(value: unknown): unknown {
   // Most values are something else, and a loop can come here a million times.
-  if (typeof value === 'string' ? value.length < 10 || value === plain : typeof value !== 'function') return value;
-  const label = labelOf(value);
-  if (label !== undefined) note(label);
+  if (typeof value !== 'function' && (typeof value !== 'string' || value.length < 10)) return value;
+  const label = value === plain ? undefined : labelOf(value);
+  const real = actual(value);
+  if (label !== undefined) note(label, real !== value);
+  // Another text that is the same takes long to compare, but only once.
   else if (typeof value === 'string') plain = value;
-  return actual(value);
+  return real;
 }
 
 /** The last text and the last list that had no stand-in in it, and its size then. A loop often asks for the same one. */
@@ -117,6 +141,7 @@ const MOST = 100_000;
  */
 function lookIn(value: unknown): unknown {
   if (typeof value === 'string') return look(value);
+  if (actual(value) !== value) return lookIn(look(value));
   const size = sizeOf(value);
   if (size === undefined || (value === list && size === length)) return value;
   let known = held.get(value as object);
@@ -128,9 +153,13 @@ function lookIn(value: unknown): unknown {
       for (const one of itemsOf(value)) if ((known.label = labelOf(one)) !== undefined) break;
     }
   }
-  if (known.label !== undefined) note(known.label);
-  else [list, length] = [value, size];
-  return value;
+  if (known.label === undefined) {
+    [list, length] = [value, size];
+    return value;
+  }
+  note(known.label, false);
+  // Nothing is found by a guess either.
+  return Array.isArray(value) && (known.left -= size) >= 0 ? value.map(actual) : value;
 }
 
 /** A class of the project that is a set or a map can have methods of its own under these names, and those do as they like. */
@@ -146,13 +175,25 @@ function itemsOf(value: unknown): Iterable<unknown> {
   return Array.isArray(value) ? Array.prototype.values.call(value) : types.isSet(value) ? Set.prototype.values.call(value) : Map.prototype.keys.call(value);
 }
 
-/** Takes what a pattern is about to take apart. What a package itself gives stays a stand-in, whatever becomes of it. */
-function lookApart(value: unknown): unknown {
+/**
+ * Takes what is about to become a part of something else, such as a term, a key or what a pattern takes apart. That needs the
+ * value that there was. What a package itself gives stays a stand-in, since that shows in whatever comes of it.
+ */
+function own(value: unknown): unknown {
   return actual(value) === value ? value : look(value);
 }
 
-/** Takes a value after a variable has got it back from look(). There is no other way to ask for what n++ is about to change. */
-const ready = () => (value: unknown) => value;
+/** The same for what is in a list, or for what stands first in each part of it: the keys of a set, a map or an object. */
+function ownKeys(value: unknown): unknown {
+  const items = look(value);
+  const isGuess = (one: unknown) => actual(one) !== one;
+  if (!Array.isArray(items) || !items.some((one) => isGuess(one) || (Array.isArray(one) && isGuess(one[0])))) return items;
+  return items.map((one) => (Array.isArray(one) ? [own(one[0]), ...one.slice(1)] : own(one)));
+}
+
+/** Takes a value after a variable has got it back. There is no other way to ask for what n++ is about to change. */
+const ready = () => same;
+const same = (value: unknown) => value;
 
 /** Takes the type of a variable, and a way to read it. A stand-in is a function, whatever it is in the place of. */
 function typeOf(type: string, get: () => unknown): string {
@@ -184,4 +225,4 @@ function changed(value: unknown): unknown {
   return other !== value && typeof value === 'object' && value !== null && (types.isProxy(value) || !isSchema(value)) ? other : value;
 }
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __lookApart: lookApart, __ready: ready, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: changed });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __own: own, __ownKeys: ownKeys, __ready: ready, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: changed });

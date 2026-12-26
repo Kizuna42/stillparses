@@ -61,10 +61,11 @@ export function breathe(): void {
   awaited = 0;
 }
 
-export function touch(label: string): void {
+/** Takes note that a stand-in has been used. Where there is a real value behind it, no loop waits for another one in vain. */
+export function touch(label: string, isReal = false): void {
   touched.add(label);
   for (let call = caller(); call; call = call.outer) (call.used ??= new Set()).add(label);
-  if (++count - since > PATIENCE.used) throw new Error('it does not come to an end');
+  if (!isReal && ++count - since > PATIENCE.used) throw new Error('it does not come to an end');
 }
 
 /** Notes something that gives other answers here than it does elsewhere. */

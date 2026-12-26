@@ -149,7 +149,7 @@ function protect(statement: Node, code: string, file: string, names: Names): str
   }
   const { source, after } = asked(statement);
   // The last one can do without a semicolon, but not if something comes after it.
-  return HARMLESS.test(statement.type) ? source(statement) : attempt(source(statement) + (after && ';' + after));
+  return HARMLESS.test(statement.type) ? source(statement) + after : attempt(source(statement) + (after && ';' + after));
 }
 
 /** Whether a variable gets a value that cannot fail. To take names out of one, as in const { a: { b } } = '', can. */

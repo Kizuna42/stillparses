@@ -141,7 +141,7 @@ switch (kit.mode) { case 'wide': most = 2; }
   assert.equal(Object.keys(exports).length, 17);
 });
 
-test('the code still gets what is in a value after a stand-in has decided about it', async () => {
+test('the code goes on with the value that there was after a stand-in has decided about it', async () => {
   Object.assign(globalThis, { kit: standIn('kit') });
   const { exports, failures } = await load({ 'a.ts': `const make = (most) => (kit.on ? { most, names: ['a', 'b'], more: { c: 1 } } : {});
 export const { most, names: [first, ...others], ...rest } = make(5), { names: [, second], limit = 3 } = make(6);
@@ -154,17 +154,58 @@ list.push('d');
 found.last = 'a';
 export let count = kit.on ? 5 : 100, less = kit.on ? 5 : 100;
 count++;
+count += 1;
 less -= count;
-globalThis.texts = ['v' + most, \`\${list}\`, new RegExp(\`^\${count}$\`)];
+export const text = 'v' + most, pattern = new RegExp(\`^\${count}$\`), copy = JSON.parse(JSON.stringify(rest));
+export const none = kit.on ? undefined : 1, other = none ?? 'none', deep = none?.length?.a || 'deep';
+const key = kit.on ? 'a' : 'b', named = { [key]: 1 }, map = new Map([[key, 2]]), set = new Set();
+named['x' + key] = 3;
+set.add(key);
+export const byName = named.a, byText = named.xa, inMap = map.get(key), inSet = set.has('a') ? 4 : 0, inList = [key].includes('a') ? 5 : 0;
+globalThis.texts = [['v', most].join(''), new RegExp(['v', most].join(''))];
 ` });
   assert.deepEqual(failures, []);
   assert.deepEqual(Object.entries(exports).filter(([, value]) => standInLabel(value) !== 'kit'), []);
-  const { found, later, ...others } = Object.fromEntries(Object.entries(exports).map(([name, value]) => [name, actual(value)]));
-  assert.deepEqual(others, { most: 5, first: 'a', others: ['b'], rest: { more: { c: 1 } }, second: 'b', limit: 3, next: 8, own: 8, list: ['c', 'd'], value: 9, all: ['c!'], count: 6, less: -1 });
+  const { found, later, ...values } = Object.fromEntries(Object.entries(exports).map(([name, value]) => [name, actual(value)]));
+  assert.deepEqual(values, {
+    most: 5, first: 'a', others: ['b'], rest: { more: { c: 1 } }, second: 'b', limit: 3, next: 8, own: 8, list: ['c', 'd'], value: 9, all: ['c!'], count: 7, less: -2,
+    text: 'v5', pattern: /^7$/, copy: { more: { c: 1 } }, none: undefined, other: 'none', deep: 'deep', byName: 1, byText: 3, inMap: 2, inSet: 4, inList: 5,
+  });
   assert.deepEqual([(found as any).last, actual(await exports.later)], ['a', 10]);
-  // In another version there can be something else behind the same text.
-  assert.deepEqual((globalThis as any).texts.map(actual).map(isGuessed), [true, true, true]);
+  // Where nothing is asked, there can be something else behind the same text in another version.
+  assert.deepEqual((globalThis as any).texts.map(actual).map(isGuessed), [true, true]);
   assert.deepEqual(['stand-in:kit;', 'v5', /^5$/].map(isGuessed), [false, false, false]);
+});
+
+test('what the language makes out of such a value', async () => {
+  Object.assign(globalThis, { kit: standIn('kit') });
+  const { exports, failures } = await load({ 'a.ts': `const base = kit.on ? { max: 9, min: 2 } : {}, list = kit.on ? ['a', 'b'] : [], state = { n: kit.on ? 1 : 100 }, counts = {};
+export const copy = JSON.parse(JSON.stringify(base)), both = Object.assign({ other: 1 }, base), names = Object.keys(base), most = Math.max(...Object.values(base));
+export const pairs = Object.entries(base).map(([name, value]) => name + value), clone = structuredClone(base), frozen = Object.isFrozen(Object.freeze(base));
+export const more = ['z'].concat(list), all = [...new Set(['c']).union(new Set(list))], last = Array.prototype.slice.call(list, 1), high = Math.max.apply(null, kit.on ? [3, 4] : []);
+state.n++;
+state.n += 2;
+for (const one of [...list, 'a']) {
+  counts[one] ??= 0;
+  counts[one]++;
+}
+class Money extends (kit.on ? class { rate = 3; } : class {}) {
+  #sum;
+  constructor(sum) { super(); if (kit.debug) kit.log(sum); this.#sum = sum; }
+  plus(other) { return new Money(this.#sum + other.#sum); }
+  get value() { return this.#sum * this.rate; }
+}
+export const sum = new Money(1).plus(new Money(2)).value, n = state.n, a = counts.a;
+let total = 0;
+for (let i = 0; i < 1_100_000; i++) total += base.min;
+export { total };
+` });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(Object.entries(exports).filter(([, value]) => standInLabel(value) !== 'kit'), []);
+  assert.deepEqual(Object.fromEntries(Object.entries(exports).map(([name, value]) => [name, actual(value)])), {
+    copy: { max: 9, min: 2 }, both: { other: 1, max: 9, min: 2 }, names: ['max', 'min'], most: 9, pairs: ['max9', 'min2'], clone: { max: 9, min: 2 }, frozen: true,
+    more: ['z', 'a', 'b'], all: ['c', 'a', 'b'], last: ['b'], high: 4, sum: 9, n: 4, a: 2, total: 2_200_000,
+  });
 });
 
 test('packages are left as they are', async () => {
