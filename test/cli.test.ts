@@ -223,6 +223,19 @@ test('a package that fails when it is loaded does not keep the others from being
   assert.deepEqual(notChecked.map((one) => one.replace(/(?<=to read )[A-Z]:\\/, '/')).toSorted(), ['letters', 'words'].map((name) => 'Rules that use ' + name + ', where something failed (it needs to read /' + name + '.txt): ' + name));
 });
 
+test('a package that fails in a top-level await, or that never gets past it', () => {
+  const outcome = (packages: Record<string, string>) => {
+    const files = (rule: string) => Object.fromEntries(Object.keys(packages).map((name) => [name + '.ts', `import { z } from 'zod';\nimport { check } from '${name}';\nexport const ${name} = z.string()${rule};\n`]));
+    const root = repository(files(''), files('.refine((text) => check(text))'));
+    for (const [name, text] of Object.entries(packages)) put({ ['node_modules/' + name + '/package.json']: '{"type":"module"}', ['node_modules/' + name + '/index.js']: text }, root);
+    const { findings, notChecked } = json(root, '--base', 'main');
+    return [findings, notChecked.map((one) => one.replace(/(?<=to read )[A-Z]:\\/, '/')).toSorted()];
+  };
+  const reads = "import { readFile } from 'node:fs/promises';\nconst table = await readFile('/table.txt', 'utf8');\nexport const check = (text) => table.includes(text);\n";
+  assert.deepEqual(outcome({ table: reads, outer: "export { check } from 'table';\n" }), [[], ['outer', 'table'].map((name) => 'Rules that use ' + name + ', where something failed (it needs to read /table.txt): ' + name)]);
+  assert.deepEqual(outcome({ stuck: 'await new Promise(() => {});\nexport const check = (text) => text.length < 5;\n' }), [[], ['Rules that use stuck, which was not loaded: stuck']]);
+});
+
 test('a part of a package that is of no use does not keep the rest from being loaded', () => {
   const names = ['orm', 'orm/driver', 'torn/whole', 'torn', 'torn/gone', 'maker', 'plugins'];
   const nameOf = (path: string) => path.replace('/', '_');
