@@ -127,7 +127,7 @@ If the upgrade is already in your working tree, name both versions, as in `--zod
 ## How it works
 
 1. It looks for modules with schemas. With `--base` or two commits, only those matter that changed, or that import something that did. Tests and examples are left out unless you add `--tests`.
-2. esbuild compiles both versions, together with the Zod that is installed. In place of the other packages there are stand-ins: objects that can be called and read in any way, and that do nothing. So no server starts, and nothing connects to a database. Only packages that the rule of a schema uses are loaded for real, if they are installed.
+2. esbuild compiles both versions, together with the Zod that is installed. In place of the other packages there are stand-ins: objects that can be called and read in any way, and that do nothing. So no server starts, and nothing connects to a database. Only packages that a schema depends on are loaded for real, if they are installed.
 3. Child processes load the modules and collect the schemas, exported or not. `validator('json', z.object({ … }))` in the middle of a route counts as well.
 4. Schemas are paired by file and name. Files that were renamed are followed.
 5. The definitions of both versions tell which payloads are worth a try: the smallest and the fullest that the old version accepts, and then one change after another. A field is missing or null, every choice is taken, limits are tried from both sides. For a `refine`, the constants in its code are used, so one that compares with 30 gets 29, 30 and 31.
