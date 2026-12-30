@@ -1,5 +1,5 @@
 import { build, transform, type BuildOptions, type Message, type OnResolveArgs, type OnResolveResult, type Plugin, type PluginBuild } from 'esbuild';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -26,6 +26,8 @@ export interface Bundle {
   libraries: Record<string, string>;
   /** Own files that each own file imports. */
   imports: Map<string, Set<string>>;
+  /** By which names it asks for what it imports, whatever that is. */
+  names: Map<string, Set<string>>;
   /** Files that could not be compiled, and why. */
   broken: Map<string, string>;
   /** Files that import a name from another file that does not have it. */
@@ -83,7 +85,7 @@ const OPTIONS = {
  * The entries hand over their schemas when they are loaded, or all files do if "everywhere" is set.
  */
 export async function bundle(tree: Tree, entries: string[], outdir: string, real: ReadonlySet<string>, unfit: Map<string, string>, everywhere = false): Promise<Bundle> {
-  const result: Bundle = { entries: new Set(entries), main: join(outdir, 'main.mjs'), libraries: {}, imports: new Map(), broken: new Map(), loose: new Map(), unfit, refused: new Map(), decorated: new Set(), vague: new Set(), zod: new Map(), available: new Set() };
+  const result: Bundle = { entries: new Set(entries), main: join(outdir, 'main.mjs'), libraries: {}, imports: new Map(), names: new Map(), broken: new Map(), loose: new Map(), unfit, refused: new Map(), decorated: new Set(), vague: new Set(), zod: new Map(), available: new Set() };
   // One mistake would fail the whole build, so the build is repeated without the file or the import that has it.
   for (;;) {
     const before = { ...result, broken: new Map(result.broken), loose: new Map(result.loose), decorated: new Set(result.decorated), vague: new Set(result.vague) };
@@ -159,6 +161,7 @@ async function attempt(tree: Tree, outdir: string, real: ReadonlySet<string>, ev
       const known = result.imports.get(file) ?? new Set();
       for (const one of input.imports.map(({ path }) => nameOf(path))) if (one !== undefined && one !== file) known.add(one);
       result.imports.set(file, known);
+      result.names.set(file, new Set([...(result.names.get(file) ?? []), ...input.imports.flatMap(({ original }) => original ?? [])]));
     }
     return [];
   } catch (error) {
@@ -424,10 +427,21 @@ interface Config {
   compilerOptions?: { baseUrl?: string; paths?: Record<string, string[]> };
 }
 
+/** Where the imports of a directory lead, as far as a tsconfig.json or a package.json decides about it. */
+interface Settings {
+  /** The files that say so, relative to the root. */
+  files: string[];
+  /** What takes the place of a name, by the pattern that it fits. */
+  targets: Record<string, string>;
+  /** Where to look for all other names. */
+  base?: string;
+}
+
 /** Finds the packages of a monorepo by name, and their sources instead of the build output they point to. */
 class Workspace {
   readonly #packages = new Map<string, Package>();
   readonly #known = new Map<string, unknown>();
+  readonly #listed = new Map<string, string[]>();
   readonly #tree: Tree;
   readonly #files: ReadonlySet<string>;
   readonly #root: string;
@@ -518,6 +532,59 @@ class Workspace {
     return other ? this.#aliases(join(dirname(file), other.replace(/(?:\.json)?$/, '.json'))) : { base: '', paths: {} };
   }
 
+  /** What the package.json and the tsconfig.json around a directory say about imports. */
+  settings(directory: string): [Settings, Settings] {
+    const place = join(this.#root, directory);
+    const around = this.#around(place);
+    const manifest: Settings = { files: around ? [this.#name(join(around.directory, 'package.json'))] : [], targets: {} };
+    for (const [pattern, target] of Object.entries(around?.manifest.imports ?? {})) manifest.targets[pattern] = JSON.stringify([this.#name(around!.directory), target]);
+
+    for (let here = place; here.startsWith(this.#root); here = dirname(here)) {
+      const file = ['tsconfig.json', 'jsconfig.json'].map((name) => join(here, name)).find((path) => this.#read(path));
+      if (!file) continue;
+      const config = this.#config(file);
+      // See alias().
+      for (const one of [this.#read<Config>(file)?.references ?? []].flat()) {
+        if (typeof one?.path !== 'string') continue;
+        const { files, targets } = this.#config(join(here, one.path, one.path.endsWith('.json') ? '' : 'tsconfig.json'));
+        config.files.push(...files);
+        for (const [pattern, target] of Object.entries(targets)) config.targets[pattern] = (config.targets[pattern] ?? '') + target;
+      }
+      return [manifest, config];
+    }
+    return [manifest, { files: [], targets: {} }];
+  }
+
+  /** The same for one configuration file and those that it extends, unless these are in a package. */
+  #config(file: string, extending: string[] = []): Settings {
+    const [directory, config] = [dirname(file), this.#read<Config>(file)];
+    const found: Settings = { files: [this.#name(file)], targets: {} };
+    for (const one of [config?.extends ?? []].flat()) {
+      const other = typeof one === 'string' && one.startsWith('.') && [one, one + '.json', one + '/tsconfig.json'].map((path) => join(directory, path)).find(isFile);
+      if (!other || other === file || extending.includes(other)) continue;
+      const { files, targets, base = found.base } = this.#config(other, [...extending, file]);
+      found.files.push(...files);
+      if (Object.keys(targets).length) found.targets = targets;
+      found.base = base;
+    }
+    const { baseUrl, paths } = config?.compilerOptions ?? {};
+    if (typeof baseUrl === 'string') found.base = this.#name(join(directory, baseUrl));
+    if (paths) found.targets = Object.fromEntries(Object.entries(paths).map(([pattern, targets]) => [pattern, JSON.stringify([found.base ?? this.#name(directory), targets])]));
+    return found;
+  }
+
+  /** Whether there is something in a directory that an import could mean by a name. */
+  has(directory: string, name: string): boolean {
+    const path = join(this.#root, directory);
+    if (!this.#listed.has(path)) this.#listed.set(path, existsSync(path) && statSync(path).isDirectory() ? readdirSync(path) : []);
+    const first = name.split('/')[0]!.replace(/\.[cm]?jsx?$/, '');
+    return this.#listed.get(path)!.some((one) => one === first || one.startsWith(first + '.'));
+  }
+
+  #name(path: string): string {
+    return relative(this.#root, path).split(sep).join('/');
+  }
+
   /** Whether an installation would give the code in a directory version 3 of Zod. */
   wantsZod3(directory: string): boolean {
     return isZod3(this.#zodRange(directory) || (this.#usual ??= this.#usualRange()));
@@ -598,6 +665,29 @@ class Workspace {
 /** The versions of Zod that each package of a project asks for, or an empty string. */
 export function zodRanges(tree: Tree): Map<string, string> {
   return new Workspace(tree).zodRanges();
+}
+
+/**
+ * Tells which tsconfig.json or package.json gives a file something else than before for the names that it imports, although
+ * the file is the same. What else these files say does not matter.
+ */
+export function rerouted(older: Tree, newer: Tree): (file: string, names: Iterable<string>) => string[] {
+  const [before, after] = [new Workspace(older), new Workspace(newer)];
+  const known = new Map<string, { files: string[]; isOther: (name: string) => boolean }[]>();
+  const differences = (directory: string) => {
+    const [one, two] = [before.settings(directory), after.settings(directory)];
+    return one.map((old, index) => {
+      const now = two[index]!;
+      const patterns = [...new Set([...Object.keys(old.targets), ...Object.keys(now.targets)])].filter((pattern) => old.targets[pattern] !== now.targets[pattern]);
+      const isBased = (name: string) => old.base !== now.base && !name.startsWith('.') && ((old.base !== undefined && before.has(old.base, name)) || (now.base !== undefined && after.has(now.base, name)));
+      return { files: [...new Set([...now.files, ...old.files])], isOther: (name: string) => patterns.some((pattern) => matching(pattern, name)) || isBased(name) };
+    });
+  };
+  return (file, names) => {
+    const directory = dirname(file);
+    if (!known.has(directory)) known.set(directory, differences(directory));
+    return known.get(directory)!.flatMap(({ files, isOther }) => ([...names].some(isOther) ? files : []));
+  };
 }
 
 function isZod3(range: string): boolean {

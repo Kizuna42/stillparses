@@ -4,7 +4,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { availableParallelism, totalmem } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bundle, packageName, zodRanges, type Bundle, type Tree, type Zod } from './bundle.ts';
+import { bundle, packageName, rerouted, zodRanges, type Bundle, type Tree, type Zod } from './bundle.ts';
 import type { Failure, Foreign, Result } from './child.ts';
 import type { Finding } from './compare.ts';
 import { keyOf, type Name } from './pair.ts';
@@ -49,7 +49,7 @@ export interface Request {
 }
 
 export interface Checked extends Result {
-  /** Changed files that this schema's module imports, if the module itself did not change. */
+  /** Changed files that this schema's module imports, or that decide what it imports, if the module itself did not change. */
   through: string[];
 }
 
@@ -150,9 +150,21 @@ export async function check(request: Request): Promise<Report> {
 
   say('Compiling the new version');
   const first = await compile(newer, files.newer, 'newer', nothing);
-  // Only a module that changed, or that imports one that did, can hold a schema that behaves differently.
   const reach = new Map(files.newer.map((file) => [file, closure(first.imports, file)]));
-  const some = files.newer.filter((file) => !changed || [...reach.get(file)!].some((one) => changed.has(one)));
+  // Only a module that changed, or that imports one that did, can hold a schema that behaves differently. Or a file with
+  // settings makes an import lead to another file, which may have been there before.
+  const settings = [...changed ?? []].some((file) => file.endsWith('.json')) ? rerouted(older, newer) : () => [];
+  const causes = new Map<string, string[]>();
+  const causesOf = (file: string) => {
+    if (!causes.has(file)) {
+      const deciding = settings(file, first.names.get(file) ?? []);
+      const those = deciding.filter((one) => changed!.has(one));
+      // A link to a file that changed is not one that changed.
+      causes.set(file, [...(changed!.has(file) ? [file] : []), ...(those.length ? those : deciding.slice(0, 1))]);
+    }
+    return causes.get(file)!;
+  };
+  const some = files.newer.filter((file) => !changed || [...reach.get(file)!].some((one) => causesOf(one).length));
   const existing = new Set(older.files);
   const kept = new Set([...files.newer, ...absent].map((file) => renamed[file] ?? file));
   const counterparts = request.packaged ? files.older : [
@@ -263,7 +275,7 @@ export async function check(request: Request): Promise<Report> {
     }
   }
 
-  const through = (file: string) => (changed && !changed.has(file) ? [...reach.get(file) ?? []].filter((one) => changed.has(one)) : []);
+  const through = (file: string) => (changed && !changed.has(file) ? [...new Set([...reach.get(file) ?? []].flatMap(causesOf))] : []);
   report.checked = [...results.values()].map((result) => ({ ...result, through: through(result.schema.file) }));
   return report;
 }
