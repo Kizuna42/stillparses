@@ -95,20 +95,31 @@ export interface Loss {
   label: string;
 }
 
+/** What one of the versions had to do without, and the names of all variables in its files. */
+export interface Losses {
+  losses: Loss[];
+  declared: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
 /**
  * Finds the variables that only one of the versions had to do without. One that has moved, or that has another name now,
- * still gets its value in the same way. esbuild also gives it another name if a different file has the same one.
+ * still gets its value in the same way, and there is none of that name in the other version. esbuild also gives it another
+ * name if a different file has the same one.
  */
-export function onesided(older: Loss[], newer: Loss[], renamed: Record<string, string>): Loss[] {
-  let [before, after] = [older, newer];
-  const nameOf = ({ file, name }: Loss) => file + '#' + name;
+export function onesided(older: Losses, newer: Losses, renamed: Record<string, string>): Loss[] {
+  const names = new Map(Object.entries(renamed).map(([now, before]) => [before, now]));
+  const [before, after] = unmatched(older.losses, newer.losses, ({ file, name }) => file + '#' + name, ({ file, name }) => (renamed[file] ?? file) + '#' + name);
+  const isGone = ({ file, name }: Loss) => !newer.declared.get(names.get(file) ?? file)?.has(name);
+  const isNew = ({ file, name }: Loss) => !older.declared.get(renamed[file] ?? file)?.has(name);
   const codeOf = ({ code }: Loss) => code;
-  for (const [one, two] of [[nameOf, (loss: Loss) => nameOf({ ...loss, file: renamed[loss.file] ?? loss.file })], [codeOf, codeOf]] as const) {
-    const [ones, twos] = [groups(before, one), groups(after, two)];
-    const rest = (some: Map<string, Loss[]>, others: Map<string, Loss[]>) => [...some].flatMap(([key, losses]) => losses.slice(others.get(key)?.length ?? 0));
-    [before, after] = [rest(ones, twos), rest(twos, ones)];
-  }
-  return [...before, ...after];
+  return [...before.filter((one) => !isGone(one)), ...after.filter((one) => !isNew(one)), ...unmatched(before.filter(isGone), after.filter(isNew), codeOf, codeOf).flat()];
+}
+
+/** Takes away as many of each kind as there are in the other list. */
+function unmatched(ones: Loss[], twos: Loss[], signOne: (loss: Loss) => string, signTwo: (loss: Loss) => string): [Loss[], Loss[]] {
+  const [before, after] = [groups(ones, signOne), groups(twos, signTwo)];
+  const rest = (some: Map<string, Loss[]>, others: Map<string, Loss[]>) => [...some].flatMap(([key, losses]) => losses.slice(others.get(key)?.length ?? 0));
+  return [rest(before, after), rest(after, before)];
 }
 
 function groups<T>(items: T[], keyOf: (item: T) => string): Map<string, T[]> {

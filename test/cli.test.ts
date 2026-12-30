@@ -232,6 +232,12 @@ test('the exit code when a statement that a schema needs fails in one of the ver
   const two = (names: string) => reads.replace('words =', '{ ' + names + ' } =');
   assert.equal(codeOf({ 'words.ts': two('words, page') }, { 'words.ts': two('words') }), 0);
   assert.equal(codeOf({ 'words.ts': plain + two('page') }, { 'words.ts': two('page, words') }), 2);
+  // Another variable that had its value in the same way before is not the same one.
+  assert.equal(codeOf({ 'words.ts': plain + reads.replace('words =', 'page =') }, { 'words.ts': reads }), 2);
+  assert.equal(codeOf({ 'words.ts': plain + two('page') }, { 'words.ts': two('words') }), 2);
+  const list = user.replace('words }', 'list }').replace('!words', '!list');
+  assert.equal(codeOf({ 'user.ts': user.replace(/import.*words.*\n/, '').replace('words.', "['root']."), 'words.ts': two('page') }, { 'user.ts': list, 'words.ts': two('list') }), 2);
+  assert.equal(codeOf({ 'words.ts': two('words') }, { 'user.ts': list, 'words.ts': two('words: list') }), 0);
   // The label goes through a text and a pattern as well.
   const pattern = user.replace('!words.includes(name)', 'new RegExp(words.join()).test(name)').replace('./words.ts', './src/words.ts');
   // Here Zod gets the pattern itself, and in the source of that a slash is escaped.

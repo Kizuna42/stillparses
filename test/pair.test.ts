@@ -50,12 +50,16 @@ test('removed or renamed, which only a reader can tell', () => check([named('a.t
 
 test('variables that only one of the versions had to do without', () => {
   const loss = (file: string, name: string, code = file + name): Loss => ({ file, name, code, label: file });
-  const left = (older: Loss[], newer: Loss[], renamed = {}) => onesided(older, newer, renamed).map(({ file, name }) => file + '#' + name);
-  assert.deepEqual(left([loss('a.ts', 'A')], [loss('a.ts', 'A'), loss('a.ts', 'B'), loss('b.ts', 'A')]), ['a.ts#B', 'b.ts#A']);
-  assert.deepEqual(left([loss('a.ts', 'A'), loss('a.ts', 'B')], []), ['a.ts#A', 'a.ts#B']);
-  assert.deepEqual(left([loss('a.ts', 'A', 'one')], [loss('a.ts', 'A', 'two')]), []);
-  assert.deepEqual(left([loss('a.ts', 'A1')], [loss('a.ts', 'A2')]), ['a.ts#A1', 'a.ts#A2']);
-  assert.deepEqual(left([loss('old.ts', 'A', 'one')], [loss('new.ts', 'A', 'two')], { 'new.ts': 'old.ts' }), []);
-  // One stands for one other.
-  assert.deepEqual(left([loss('a.ts', 'A', 'one')], [loss('b.ts', 'B', 'one'), loss('b.ts', 'C', 'one')]), ['b.ts#C']);
+  const all = (losses: Loss[], ...others: string[]) => ({ losses, declared: Map.groupBy([...losses.map(({ file, name }) => file + '#' + name), ...others], (one) => one.split('#')[0]!) });
+  const setsOf = ({ losses, declared }: ReturnType<typeof all>) => ({ losses, declared: new Map([...declared].map(([file, some]) => [file, new Set(some.map((one) => one.split('#')[1]!))])) });
+  const left = (older: ReturnType<typeof all>, newer: ReturnType<typeof all>, renamed = {}) => onesided(setsOf(older), setsOf(newer), renamed).map(({ file, name }) => file + '#' + name);
+  assert.deepEqual(left(all([loss('a.ts', 'A')]), all([loss('a.ts', 'A'), loss('a.ts', 'B'), loss('b.ts', 'A')])), ['a.ts#B', 'b.ts#A']);
+  assert.deepEqual(left(all([loss('a.ts', 'A'), loss('a.ts', 'B')]), all([])), ['a.ts#A', 'a.ts#B']);
+  assert.deepEqual(left(all([loss('a.ts', 'A', 'one')]), all([loss('a.ts', 'A', 'two')])), []);
+  assert.deepEqual(left(all([loss('a.ts', 'A1')]), all([loss('a.ts', 'A2')])), ['a.ts#A1', 'a.ts#A2']);
+  assert.deepEqual(left(all([loss('old.ts', 'A', 'one')]), all([loss('new.ts', 'A', 'two')]), { 'new.ts': 'old.ts' }), []);
+  // One stands for one other, unless the name was there before, or still is.
+  assert.deepEqual(left(all([loss('a.ts', 'A', 'one')]), all([loss('b.ts', 'B', 'one'), loss('b.ts', 'C', 'one')])), ['b.ts#C']);
+  assert.deepEqual(left(all([loss('a.ts', 'A', 'one')], 'a.ts#B'), all([loss('a.ts', 'B', 'one')])), ['a.ts#B', 'a.ts#A']);
+  assert.deepEqual(left(all([loss('old.ts', 'A', 'one')]), all([loss('new.ts', 'B', 'one')], 'new.ts#A'), { 'new.ts': 'old.ts' }), ['old.ts#A', 'new.ts#B']);
 });

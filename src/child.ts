@@ -19,7 +19,7 @@ import { actual, apart, decider, made } from './decisions.ts';
 import type { Entry } from './instrument.ts';
 import { isSchema, zodOf, type Issue, type Schema } from './model.ts';
 import { start } from './modules.ts';
-import { isAsked, keyOf, namesAround, onesided, pair, type Loss, type Name, type Named } from './pair.ts';
+import { isAsked, keyOf, namesAround, onesided, pair, type Loss, type Losses, type Name, type Named } from './pair.ts';
 import { remade, show, showPath } from './show.ts';
 import { aside, blame, deny, explained, labelFor, messages, nameIn, origins, standIn, standInLabel } from './stand-in.ts';
 import { isPlain } from './walk.ts';
@@ -77,6 +77,7 @@ declare global {
   var __zod: Record<string, Record<string, any>>;
   var __zod_globalRegistry: unknown;
   var __lost: (file: string, error: unknown, name?: string, code?: string) => unknown;
+  var __declared: [file: string, names: string[]][];
   var __broken: (file: string, reason: string) => unknown;
 }
 
@@ -140,7 +141,7 @@ async function work(job: Job): Promise<void> {
   const [failedBefore, failed, lost] = [new Map<string, string>(), new Map<string, string>(), new Map<string, Failure>()];
   const older = await load(job.older, job.avoid, failedBefore, lost);
   const newer = await load(job.newer, job.avoid, failed, lost);
-  const losses = onesided(older.losses, newer.losses, job.renamed);
+  const losses = onesided(older, newer, job.renamed);
   globalThis.__absent = standIn;
   loaded = true;
   const unfit = [...[...older.unfit].map(([file, reason]) => ({ file, reason, older: true })), ...[...newer.unfit].map(([file, reason]) => ({ file, reason }))].filter(({ file }) => !job.hopeless.includes(file));
@@ -300,7 +301,7 @@ function isolate(): void {
   }
 }
 
-async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; unfit: Map<string, string>; losses: Loss[] }> {
+async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; unfit: Map<string, string> } & Losses> {
   // A module gets here before it has given a value to anything, so its schemas have to wait.
   const found = new Map<string, { place: number; entries: Entry[]; lines: number[] }>();
   const places = new Map(files.map((file, index) => [file, index]));
@@ -340,6 +341,7 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
     globalThis.__zod[name] = typeof library.default === 'function' ? Object.assign((...args: unknown[]) => library.default(...args), library) : library;
   }
   const { modules } = (await import(pathToFileURL(main).href)) as { modules: Record<string, () => unknown> };
+  const declared = new Map(globalThis.__declared.map(([file, names]) => [file, new Set(names)]));
   const late = new Map<string, Promise<void>>();
   for (const file of files) {
     place = places.get(file)!;
@@ -388,7 +390,7 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
   }
   // Two on one line can have the same name, and even the same source. What they were before can still differ.
   for (const some of Map.groupBy(schemas, (one) => keyOf({ ...one, id: one.hash })).values()) some.forEach((one, index) => (one.id = one.hash + (index ? '-' + index : '')));
-  return { schemas, foreign, local, unfit, losses: [...losses.values()] };
+  return { schemas, foreign, local, unfit, losses: [...losses.values()], declared };
 }
 
 /** Takes a schema, or those in an object of schemas. What a package has decided about, or something that failed, counts as foreign. */
