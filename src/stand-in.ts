@@ -226,7 +226,8 @@ export function labelIn(text: string): string | undefined {
 export function standInLabel(value: unknown): string | undefined {
   if (typeof value === 'string') return IN_TEXT.exec(value)?.[1];
   if ((typeof value !== 'object' || value === null) && typeof value !== 'function') return undefined;
-  if (value instanceof RegExp) return IN_TEXT.exec(value.source)?.[1];
+  // The source of a pattern has a backslash in front of each slash, and the project may have put more of them there.
+  if (value instanceof RegExp) return IN_TEXT.exec(value.source.replace(/\\(.)/g, '$1'))?.[1];
   try {
     const label = (value as Record<PropertyKey, unknown>)[LABEL];
     return typeof label === 'string' ? label : undefined;
