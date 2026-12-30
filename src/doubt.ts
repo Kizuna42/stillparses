@@ -1,3 +1,4 @@
+import { describe } from './same.ts';
 import { blame, caller, standIn, standInLabel, touch, within, type Call } from './stand-in.ts';
 
 /**
@@ -10,6 +11,10 @@ export interface Doubt {
   last: number;
   /** The function that decides, if the rule is one, or that makes the value. */
   rule: Function | undefined;
+  /** How the rule is defined. This is missing if it is not a rule that was left out, but a part of the schema. */
+  definition?: Definition;
+  /** The last look at a payload in which the rule was asked. */
+  asked?: number;
   /** Whether it was called a second time, to see if it asks for the same things again. */
   isTried?: boolean;
   /** If it does not, what it has asked for the first time. */
@@ -32,6 +37,28 @@ export function isRaised({ last }: Doubt): boolean {
   return last >= look;
 }
 
+/**
+ * Whether the other version leaves out a rule as well for each one that is left out here. Then these rules are no reason for
+ * a difference. If there is one less, it may have been replaced by the very rule that makes the difference.
+ */
+export function isMatched(ours: Doubt[], theirs: Doubt[]): boolean {
+  const raised = ours.filter(isRaised);
+  if (!raised.length) return true;
+  if (raised.some(({ definition }) => !definition)) return false;
+  // A value of another type does not get as far as the rules, so all there is to go by is what they look like.
+  const silent = theirs.filter((one) => one.definition && !isRaised(one) && one.asked !== look).map(textOf);
+  const left = raised.filter((one) => {
+    const index = silent.indexOf(textOf(one));
+    return index < 0 || !silent.splice(index, 1);
+  });
+  return left.length <= theirs.filter((one) => one.definition && isRaised(one)).length;
+}
+
+/** The definition of a rule as a text. What was compiled can have name2 where the other version has name. */
+function textOf({ definition }: Doubt): string {
+  return describe([definition!]).rules.replace(/(?<=[A-Za-z_$])\d+\b/g, '');
+}
+
 type Definition = Record<string, any>;
 
 const doubts = new WeakMap<object, Doubt>();
@@ -52,7 +79,7 @@ function replace(owner: Definition, name: string, by: (...input: any[]) => unkno
 /** Takes the _zod property of a check of Zod 4. If its definition has a stand-in in it, then it is not known. */
 export function watchCheck(check: Definition, isKnown: boolean, isCode: boolean): Doubt {
   const number = ++last;
-  return watch(check, 'check', isKnown, isCode, (rule, payload: { issues: Definition[] }) => {
+  return watch(check, 'check', check.def, isKnown, isCode, (rule, payload: { issues: Definition[] }) => {
     const before = payload.issues.length;
     return [() => rule(payload), (counts) => (counts ? payload.issues.slice(before).forEach((issue) => (issue.rule = number)) : (payload.issues.length = before))];
   });
@@ -64,7 +91,7 @@ let last = 0;
 /** The same for an effect of Zod 3, which is how it stores a refinement. */
 export function watchEffect(effect: Definition, isKnown: boolean): Doubt {
   const number = ++last;
-  return watch(effect, 'refinement', isKnown, true, (rule, value: unknown, context: { addIssue(issue: Definition): void }) => {
+  return watch(effect, 'refinement', effect, isKnown, true, (rule, value: unknown, context: { addIssue(issue: Definition): void }) => {
     const issues: Definition[] = [];
     return [() => rule(value, { ...context, addIssue: (issue: Definition) => issues.push(issue) }), (counts) => counts && issues.forEach((issue) => context.addIssue({ ...issue, rule: number }))];
   });
@@ -73,11 +100,11 @@ export function watchEffect(effect: Definition, isKnown: boolean): Doubt {
 /** Turns one call of a rule into what has to run, and what to do once it is clear whether that counts. */
 type Trial = (rule: Function, ...input: any[]) => [run: () => unknown, settle: (counts: boolean) => void];
 
-function watch(owner: Definition, name: string, isKnown: boolean, isCode: boolean, trial: Trial): Doubt {
+function watch(owner: Definition, name: string, definition: Definition, isKnown: boolean, isCode: boolean, trial: Trial): Doubt {
   const known = doubts.get(owner);
   if (known) return known;
   const rule: Function = owner[name];
-  const doubt: Doubt = { last: isKnown ? -1 : ALWAYS, rule };
+  const doubt: Doubt = { last: isKnown ? -1 : ALWAYS, rule, definition };
   doubts.set(owner, doubt);
   if (!isKnown) replace(owner, name, () => {});
   else if (isCode) {
@@ -138,6 +165,7 @@ export function forget(): void {
  */
 function observe(doubt: Doubt, run: () => unknown, settle: (missing: string | undefined, result: unknown, error?: [unknown]) => unknown, isApart = false): unknown {
   const at = look;
+  doubt.asked = at;
   return follow(doubt, run, (call, result, error) => {
     if (doubt.remembers) for (const label of doubt.remembers) remembered.add(label);
     // It may go by what was asked for earlier, and then that has to be listed for this schema as well.

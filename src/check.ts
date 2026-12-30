@@ -270,7 +270,7 @@ export async function check(request: Request): Promise<Report> {
 
 /**
  * The result with the real packages. One of their rules can be such that no value was found for it, and then what is known
- * without the rule still counts. "causeOf" gives the packages that made something fail.
+ * without the rule still counts, unless it is about the very value that the rule rejects. "causeOf" gives the packages that made something fail.
  */
 function joined(before: Result, after: Result, causeOf: (from: string) => string[]): Result {
   const [without, comparison] = [before.comparison, after.comparison];
@@ -278,7 +278,7 @@ function joined(before: Result, after: Result, causeOf: (from: string) => string
   const signOf = ({ kind, path, reason }: Finding) => [kind, path, reason].join('|');
   const known = new Set(comparison.findings.map(signOf));
   const missing = [...new Set(without.missing.flatMap(causeOf))];
-  const findings = without.findings.filter((one) => comparison.rejected.includes(one.payload) && !known.has(signOf(one))).map((one) => ({ ...one, missing: [...new Set([...(one.missing ?? []), ...missing])] }));
+  const findings = without.findings.filter((one) => comparison.rejected.some(({ payload, places }) => payload === one.payload && !places.includes(one.path)) && !known.has(signOf(one))).map((one) => ({ ...one, missing: [...new Set([...(one.missing ?? []), ...missing])] }));
   return { ...after, comparison: { ...comparison, accepted: without.accepted, findings: [...comparison.findings, ...findings], hollow: true } };
 }
 

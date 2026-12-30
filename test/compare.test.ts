@@ -195,6 +195,39 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     }
   });
 
+  test(version + ': another change to a value with a rule that was left out', async () => {
+    const { isTaken, limit }: any = standIn('a-package');
+    const free = (schema: any) => schema.refine((value: unknown) => !isTaken(value));
+    const text = (most: number) => free(z.string().max(most));
+    await expect(text(5), text(3), ['rejected', '', '"aaaa"']);
+    await expect(z.object({ a: text(5) }), z.object({ a: text(3) }), ['rejected', 'a', '{"a":"aaaa"}']);
+    await expect(z.array(text(5)), z.array(text(3)), ['rejected', '[]', '["aaaa"]']);
+    await expect(z.record(text(5), z.number()), z.record(text(3), z.number()), ['rejected', '*', '{"aaaa":1}']);
+    await expect(text(5).optional(), text(3).optional(), ['rejected', '', '"aaaa"']);
+    await expect(z.string().max(limit), z.string().max(limit).min(2), ['rejected', '', '"a"']);
+    await expect(free(z.object({ n: z.number() })).refine(({ n }: any) => n < 9), free(z.object({ n: z.number() })).refine(({ n }: any) => n < 1), ['rejected', '', '{"n":1}']);
+    await expect(free(z.string()), free(z.string().trim()), ['changed', '', '" "', /^" " is now ""$/]);
+    // With another type, the new version does not even get to the rule.
+    await expect(free(z.string()), free(z.number()), ['rejected', '', '"a"'], ['accepted', '', '1']);
+    // It has changed as well.
+    await expect(text(5), z.string().max(3).refine((name: string) => !isTaken(name.trim())), ['rejected', '', '"aaaa"']);
+  });
+
+  test(version + ': only the rule that was left out has changed, or what comes after a function', async () => {
+    const { isTaken, clean, limit }: any = standIn('a-package');
+    const silent: [unknown, unknown][] = [
+      [z.string().max(5).refine((text: string) => !isTaken(text)), z.string().max(5).refine((text: string) => !isTaken(text) && text.length < 3)],
+      [z.string().max(5).refine((text: string) => !isTaken(text)), z.string().max(5).refine((text: string) => text.length < 3 && !isTaken(text))],
+      // One that can be asked has taken its place.
+      [z.string().refine((text: string) => !isTaken(text)), z.string().refine((text: string) => /^\d+$/.test(text))],
+      [z.string().superRefine((text: string, context: any) => { if (isTaken(text)) context.addIssue({ code: 'custom' }); }), z.string().superRefine((text: string, context: any) => { if (text.length > 1) context.addIssue({ code: 'custom' }); })],
+      [z.string().max(limit).refine((text: string) => !isTaken(text)), z.string().max(9).refine((text: string) => !isTaken(text))],
+      [z.string().transform(clean).pipe(z.string().max(5)), z.string().transform(clean).pipe(z.string().max(3))],
+      [z.string().refine((text: string) => !isTaken(text)).transform(clean).pipe(z.string().max(5)), z.string().refine((text: string) => !isTaken(text)).transform(clean).pipe(z.string().max(3))],
+    ];
+    for (const [older, newer] of silent) assert.deepEqual((await run(older, newer)).findings, [], String(silent.findIndex(([one]) => one === older)));
+  });
+
   test(version + ': nor what an option of a union does that was not loaded', async () => {
     const { schema }: any = standIn('a-package');
     const event = z.object({ type: z.literal('a'), data: z.object({ n: z.number() }) });
@@ -289,7 +322,7 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
   test(version + ': a function that never answers', async () => {
     const all = (most: number) => z.object({ n: z.number().max(most), text: z.string().transform(() => new Promise(() => {})).optional() });
     const { findings, stopped, rejected } = await run(all(9), all(5), { first: [{ n: 1, text: 'a' }] });
-    assert.deepEqual([findings.map(({ payload }) => payload), stopped, rejected], [['{"n":6}'], true, ['{"n":1,"text":"a"}']]);
+    assert.deepEqual([findings.map(({ payload }) => payload), stopped, rejected], [['{"n":6}'], true, [{ payload: '{"n":1,"text":"a"}', places: [] }]]);
   });
 
   test(version + ': a record with many keys', async () => {
