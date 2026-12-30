@@ -187,9 +187,10 @@ export const Both = z.object({ code: z.string().refine((text) => isCode(text)), 
   const both = (...lines: string[]) => ['four.ts ', 'three.ts '].flatMap((file) => lines.map((line) => file + line));
   assert.deepEqual(found(), both('Both {"code":"a","name":"aaaa"} directory-kit', 'Code "aaaa" directory-kit', 'User "aaaa" directory-kit'));
   assert.match(run(root, '--base', 'main', '--only', 'User').out, /"aaaa"\n.*3.*\n(?: +the same in .*\n)? +leaving out rules that use directory-kit\n/);
-  // No value that was tried is a code. What is wrong with another field is still known, but not that "aaaa" is one.
+  // No value that was tried is a code, so "aaaa" was never accepted.
   put({ 'node_modules/directory-kit/index.js': "exports.taken = (name) => name === 'root';\nexports.isCode = () => false;\n" }, root);
-  assert.deepEqual(found(), both('Both {"code":"a","name":"aaaa"} directory-kit', 'User "aaaa"'));
+  assert.deepEqual(found(), both('User "aaaa"'));
+  assert.deepEqual(json(root, '--base', 'main').notChecked, ['Schemas with a part that accepts nothing that was tried: Code, Both, Code, Both']);
   put({ 'node_modules/directory-kit/index.js': 'exports.taken = (name) => name.length > 3;\nexports.isCode = (text) => text.length < 3;\n' }, root);
   assert.deepEqual(found(), []);
 });

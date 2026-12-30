@@ -1,6 +1,6 @@
 import { clock, misses } from './ask.ts';
 import { forget } from './doubt.ts';
-import { isRandom, isSame, look, placesOf, THREW, type Kind, type Note } from './look.ts';
+import { isRandom, isSame, look, THREW, type Kind, type Note } from './look.ts';
 import { Reader, type Schema } from './model.ts';
 import { isNew, isSimpler, Payloads, SAME_CODE, type Hints, type Limits } from './payloads.ts';
 import { equal, fingerprint } from './same.ts';
@@ -24,6 +24,8 @@ export interface Finding {
   short: string;
   /** Packages that were loaded, but whose rules this one does without. See joined() in check.ts. */
   missing?: string[];
+  /** See Note in look.ts. */
+  open?: boolean | undefined;
 }
 
 export interface Comparison {
@@ -42,8 +44,8 @@ export interface Comparison {
   stopped: boolean;
   /** No value was found for a part of the schema that is not the same in both versions. */
   hollow: boolean;
-  /** Which of the payloads to begin with both versions reject, and where, or one of them does not answer in time. */
-  rejected: { payload: string; places: string[] }[];
+  /** Which of the payloads to begin with both versions reject, or one of them does not answer in time. */
+  rejected: string[];
   /** Limits in the schema that are too large to try. */
   beyond: number[];
 }
@@ -96,10 +98,10 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
   };
   for (const payload of recorded) await attempt(payload, true);
   const [extra, given] = [seen.size, accepted];
-  const rejected: Comparison['rejected'] = [];
+  const rejected: string[] = [];
   for (const payload of first) {
     const result = await attempt(payload);
-    if (result?.rejected || result?.late) rejected.push({ payload: visible(show(payload)), places: placesOf(result.rejected ?? [], versions[0], payload).map(visible) });
+    if (result?.rejected || result?.late) rejected.push(visible(show(payload)));
   }
   const payloads = new Payloads({ ...options, time: equal(...versions, 'same code') ? Math.min(time, SAME_CODE) : time });
   for (const payload of payloads.all(...versions)) await attempt(payload);
@@ -129,6 +131,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
       there: show(note.there),
       payload: visible(show(payload)),
       short: visible(showShort(payload)),
+      ...(note.open && { open: true }),
     });
   }
   const missing = [...new Set([...readers[0].standIns, ...readers[1].standIns, ...touched])];

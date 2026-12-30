@@ -225,7 +225,13 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
       [z.string().transform(clean).pipe(z.string().max(5)), z.string().transform(clean).pipe(z.string().max(3))],
       [z.string().refine((text: string) => !isTaken(text)).transform(clean).pipe(z.string().max(5)), z.string().refine((text: string) => !isTaken(text)).transform(clean).pipe(z.string().max(3))],
     ];
-    for (const [older, newer] of silent) assert.deepEqual((await run(older, newer)).findings, [], String(silent.findIndex(([one]) => one === older)));
+    // The rule is left out for one value, and not for the other one.
+    const pair = (n: any) => z.object({ from: n, to: n }).refine((all: any) => all.from < all.to);
+    silent.push([pair(z.number().refine((n: number) => !isTaken(n))), pair(z.number().refine((n: number) => n > 0 && !isTaken(n)))]);
+    // Another one that is left out is there by chance.
+    silent.push([z.string().max(limit), z.string().max(9).refine((text: string) => !isTaken(text))], [z.string().max(limit), z.string().max(9).min(limit)]);
+    if (z !== z3) silent.push([z.string().overwrite(clean).max(5), z.string().overwrite(clean).max(3)]);
+    for (const [index, [older, newer]] of silent.entries()) assert.deepEqual((await run(older, newer)).findings, [], String(index));
   });
 
   test(version + ': nor what an option of a union does that was not loaded', async () => {
@@ -322,7 +328,7 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
   test(version + ': a function that never answers', async () => {
     const all = (most: number) => z.object({ n: z.number().max(most), text: z.string().transform(() => new Promise(() => {})).optional() });
     const { findings, stopped, rejected } = await run(all(9), all(5), { first: [{ n: 1, text: 'a' }] });
-    assert.deepEqual([findings.map(({ payload }) => payload), stopped, rejected], [['{"n":6}'], true, [{ payload: '{"n":1,"text":"a"}', places: [] }]]);
+    assert.deepEqual([findings.map(({ payload }) => payload), stopped, rejected], [['{"n":6}'], true, ['{"n":1,"text":"a"}']]);
   });
 
   test(version + ': a record with many keys', async () => {
