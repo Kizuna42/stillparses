@@ -224,7 +224,15 @@ test('the exit code when a statement that a schema needs fails in one of the ver
   const moved = { 'user.ts': user.replace('words.ts', 'others.ts'), 'others.ts': reads + more };
   assert.equal(codeOf({ 'words.ts': reads, 'others.ts': more }, { ...moved, 'words.ts': more }), 0);
   assert.equal(codeOf({ 'user.ts': user.replace(/import.*words.*\n/, '').replace(/\.refine.*(?=;)/, ''), 'words.ts': reads }, { 'user.ts': user }), 0);
-  // No schema needs this one.
+  // Nor does it matter what else fails in there, or for the same reason elsewhere, if no schema needs that.
+  const url = (name: string) => 'export const ' + name + ' = new URL(process.env.' + name.toUpperCase() + '!).host;\n';
+  assert.equal(codeOf({ 'words.ts': url('words') }, { 'words.ts': url('words') + url('page') }), 0);
+  assert.equal(codeOf({ 'words.ts': plain + url('page') }, { 'words.ts': url('words') }), 2);
+  // The label goes through a text and a pattern as well.
+  const pattern = user.replace('!words.includes(name)', 'new RegExp(words.join()).test(name)').replace('./words.ts', './src/words.ts');
+  const inside = between({ 'user.ts': pattern, 'src/words.ts': plain }, { 'src/words.ts': reads });
+  const result = run(inside, '--base', 'main');
+  assert.deepEqual([result.code, /\n {2}Rules that use src\/words\.ts, where something failed \(it needs to read .*words\.json\): Name\n/.test(result.out)], [2, true], result.out);
   assert.equal(codeOf({}, { 'words.ts': plain + reads.replace('words =', 'other =') }), 0);
 });
 

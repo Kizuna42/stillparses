@@ -3,6 +3,19 @@ import { isBuiltin } from 'node:module';
 
 const LABEL = Symbol.for('stillparses.stand-in');
 
+/** Behind the name in a label, this can say which statement failed, as nobody needs all of those in a file. Only the name is for people. */
+const MARK = '\0';
+const failures = new Map<string, string>();
+
+/** The label for what a statement should have defined. It is the same in both versions if the statement is. */
+export function labelFor(name: string, statement: string): string {
+  const number = failures.get(statement) ?? String(failures.size);
+  failures.set(statement, number);
+  return name + MARK + number;
+}
+
+export const nameIn = (label: string): string => label.split(MARK, 1)[0]!;
+
 /** The labels of all stand-ins. Whatever else answers to any name, as they do, is not in here. */
 export const labels = new WeakMap<object, string>();
 
@@ -196,7 +209,7 @@ export function aside<T>(run: () => T): T {
 
 /** Says what the stand-ins in a message are. */
 export function explained(message: string): string {
-  return message.replace(new RegExp(IN_TEXT, 'g'), '(something from $1)');
+  return message.replace(new RegExp(IN_TEXT, 'g'), '(something from $1)').replace(new RegExp(MARK + '\\d+', 'g'), '');
 }
 
 /** The packages that such a message has in it. */

@@ -1,4 +1,5 @@
 import { parse } from 'acorn';
+import { hash } from 'node:crypto';
 import { judgesIn, questions, targets, type Names, type Node } from './questions.ts';
 
 /** These cannot fail. */
@@ -113,7 +114,7 @@ const HELPERS = new Map<string, (code: string) => string>([
 
 function protect(statement: Node, code: string, file: string, names: Names): string | undefined {
   if (statement.directive) return undefined;
-  const attempt = (text: string, names: string[] = []) => 'try { globalThis.__step(); ' + text + ' } catch (__error) { ' + names.map((name) => name + ' = ').join('') + 'globalThis.__lost(' + file + ', __error' + (names.length ? ', ' + JSON.stringify(names) : '') + '); }';
+  const attempt = (text: string, names: string[] = [], value?: Node | null) => 'try { globalThis.__step(); ' + text + ' } catch (__error) { ' + names.map((name) => name + ' = ').join('') + 'globalThis.__lost(' + file + ', __error' + (names.length && value ? ', ' + JSON.stringify(names) + ', ' + JSON.stringify(signOf(code.slice(value.start, value.end))) : '') + '); }';
   // See instrument.ts. Each schema is worked out later, like a statement of its own. The code after it is only read.
   if (code.startsWith('globalThis.__stillparses?.(', statement.start)) {
     let [text, done] = ['', statement.start];
@@ -135,9 +136,9 @@ function protect(statement: Node, code: string, file: string, names: Names): str
     const parts: Node[] = expression.type === 'SequenceExpression' ? expression.expressions : [expression];
     return parts.map((part) => {
       const defines = part.type === 'AssignmentExpression' && part.operator === '=' ? targets(part.left) : [];
-      if (importIn(part.right) !== undefined) return attempt('(' + code.slice(part.start, part.end) + ');', defines);
+      if (importIn(part.right) !== undefined) return attempt('(' + code.slice(part.start, part.end) + ');', defines, part.right);
       const { source, after } = asked(part);
-      return defines.length && isPlain(part.left, part.right) ? source(part) + ';' : attempt('(' + source(part) + ');' + after, defines);
+      return defines.length && isPlain(part.left, part.right) ? source(part) + ';' : attempt('(' + source(part) + ');' + after, defines, part.right);
     }).join('\n');
   }
   // The modules that esbuild leaves as they are, because they use require().
@@ -148,12 +149,17 @@ function protect(statement: Node, code: string, file: string, names: Names): str
       const kind = statement.kind === 'var' ? 'var ' : 'let ';
       const { source, after } = importIn(init) === undefined ? asked(one) : { source: ({ start, end }: Node) => code.slice(start, end), after: '' };
       if (!init || isPlain(id, init)) return kind + source(id) + (init ? ' = ' + source(init) : '') + ';';
-      return (names.length ? kind + names.join(', ') + '; ' : '') + attempt('(' + source(id) + ' = (' + source(init) + '));' + after, names);
+      return (names.length ? kind + names.join(', ') + '; ' : '') + attempt('(' + source(id) + ' = (' + source(init) + '));' + after, names, init);
     }).join('\n');
   }
   const { source, after } = asked(statement);
   // The last one can do without a semicolon, but not if something comes after it.
   return HARMLESS.test(statement.type) ? source(statement) + after : attempt(source(statement) + (after && ';' + after));
+}
+
+/** Short for the code of a value. The number that esbuild gives to an import depends on the other files. */
+function signOf(code: string): string {
+  return hash('sha1', code.replace(/\b(import_\w*?)\d+\b/g, '$1')).slice(0, 12);
 }
 
 /** Whether a variable gets a value that cannot fail. To take names out of one, as in const { a: { b } } = '', can. */

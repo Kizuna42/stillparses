@@ -21,7 +21,7 @@ import { isSchema, zodOf, type Issue, type Schema } from './model.ts';
 import { start } from './modules.ts';
 import { isAsked, keyOf, namesAround, onesided, pair, type Loss, type Name, type Named } from './pair.ts';
 import { remade, show, showPath } from './show.ts';
-import { aside, blame, deny, explained, messages, origins, standIn, standInLabel } from './stand-in.ts';
+import { aside, blame, deny, explained, labelFor, messages, nameIn, origins, standIn, standInLabel } from './stand-in.ts';
 import { isPlain } from './walk.ts';
 
 export interface Compiled {
@@ -76,7 +76,7 @@ declare global {
   var __inherit: (target: object, module: unknown) => void;
   var __zod: Record<string, Record<string, any>>;
   var __zod_globalRegistry: unknown;
-  var __lost: (file: string, error: unknown, names?: string[]) => unknown;
+  var __lost: (file: string, error: unknown, names?: string[], code?: string) => unknown;
   var __broken: (file: string, reason: string) => unknown;
 }
 
@@ -200,8 +200,10 @@ async function work(job: Job): Promise<void> {
     await tell({ type: 'start', schema });
     try {
       const comparison = await compare(older.schema, newer.schema, { recorded, first: wanted?.get(keyOf(schema))?.flatMap(remade), constants: job.constants[schema.file], mentions, most: job.most, time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)), zod: job.zod });
+      const needed = losses.filter(({ label }) => comparison.missing.includes(label));
+      comparison.missing = [...new Set(comparison.missing.map(nameIn))];
       const upgraded = zodOf(older.schema, job.zod[0]) !== zodOf(newer.schema, job.zod[1]);
-      await tell({ type: 'result', schema, comparison, upgraded, untouched: older.hash === newer.hash, onesided: [...new Set(losses.filter(({ label }) => comparison.missing.includes(label)).map(({ file }) => file))] });
+      await tell({ type: 'result', schema, comparison, upgraded, untouched: older.hash === newer.hash, onesided: [...new Set(needed.map(({ file }) => file))] });
     } catch (error) {
       await tell({ type: 'stuck', schema, reason: reasonOf(error) });
     }
@@ -313,12 +315,14 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
     if (!before || (before.by !== undefined && one.by === undefined)) lost.set(one.file, one);
   };
   // See forgiving.ts.
-  globalThis.__lost = (file, error, names = []) => {
-    const [origin, by, reason] = [origins.get(error as object), decider(), reasonOf(error)];
+  globalThis.__lost = (file, error, names = [], code = '') => {
+    const [origin, first, reason] = [origins.get(error as object), decider(), reasonOf(error)];
+    const by = first === undefined ? undefined : nameIn(first);
     if (origin) unfit.set(origin, reason);
     lose({ file, reason, by });
-    for (const name of names) losses.set(file + '#' + name, { file, name, reason, label: by ?? file });
-    return standIn(by ?? file);
+    const label = names.length ? labelFor(by ?? file, file + '#' + names) : first ?? file;
+    for (const name of names) losses.set(file + '#' + name, { file, name, code, label });
+    return standIn(label);
   };
   // Files that esbuild could not compile.
   globalThis.__broken = (file, reason) => {
@@ -391,11 +395,11 @@ function collect(entry: Omit<Named, 'schema'>, isLikely: boolean, get: () => unk
   const [known, foreign]: [Named[], Foreign[]] = [[], []];
   const { file, line, hash: id } = entry;
   const add = (value: unknown, name: string, depth = 0): boolean => {
-    const from = standInLabel(value);
-    if (from === undefined) return isSchema(value) ? !known.push({ ...entry, name, schema: value }) : true;
+    const label = standInLabel(value);
+    if (label === undefined) return isSchema(value) ? !known.push({ ...entry, name, schema: value }) : true;
     const parts: string[] = [];
     explore(actual(value), name, (one, name) => (isSchema(actual(one)) ? !parts.push(name) : true));
-    if (parts.length || (!depth && isLikely)) foreign.push({ schema: { file, name, line, id }, from, parts });
+    if (parts.length || (!depth && isLikely)) foreign.push({ schema: { file, name, line, id }, from: nameIn(label), parts });
     return false;
   };
   // What stands in the middle of something is only worked out now.

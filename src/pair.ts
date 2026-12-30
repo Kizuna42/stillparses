@@ -88,21 +88,22 @@ export function pair(older: Named[], newer: Named[], renamed: Record<string, str
 /** A variable that has no value, because the statement that should have given it one failed. */
 export interface Loss {
   file: string;
-  /** What the compiled code calls it. */
   name: string;
-  reason: string;
-  /** What the stand-in in its place is called. */
+  /** The same for two statements that do the same. */
+  code: string;
+  /** Of the stand-in in its place. */
   label: string;
 }
 
 /**
- * Finds the variables that only one of the versions had to do without. esbuild puts a number behind a name that another file
- * has as well. What was moved, or has another name now, fails for the same reason as before.
+ * Finds the variables that only one of the versions had to do without. One that has moved, or that has another name now,
+ * still gets its value in the same way. esbuild also gives it another name if a different file has the same one.
  */
 export function onesided(older: Loss[], newer: Loss[], renamed: Record<string, string>): Loss[] {
   let [before, after] = [older, newer];
-  const byName = ({ file, name }: Loss) => file + '#' + name.replace(/\d+$/, '');
-  for (const [one, two] of [[byName, (loss: Loss) => byName({ ...loss, file: renamed[loss.file] ?? loss.file })], [({ reason }: Loss) => reason, ({ reason }: Loss) => reason]] as const) {
+  const nameOf = ({ file, name }: Loss) => file + '#' + name;
+  const codeOf = ({ code }: Loss) => code;
+  for (const [one, two] of [[nameOf, (loss: Loss) => nameOf({ ...loss, file: renamed[loss.file] ?? loss.file })], [codeOf, codeOf]] as const) {
     const [ones, twos] = [groups(before, one), groups(after, two)];
     const rest = (some: Map<string, Loss[]>, others: Map<string, Loss[]>) => [...some].flatMap(([key, losses]) => losses.slice(others.get(key)?.length ?? 0));
     [before, after] = [rest(ones, twos), rest(twos, ones)];
