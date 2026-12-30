@@ -1,5 +1,5 @@
 import { stop } from 'esbuild';
-import { lstatSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { availableParallelism, totalmem } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -132,6 +132,14 @@ function target(tree: Tree, file: string): string {
   return real.startsWith('..') || isAbsolute(real) ? file : real.split(sep).join('/');
 }
 
+/** What changed about a file: itself, a link on the way to it, or what a link leads to. */
+function origin(tree: Tree, file: string, changed: ReadonlySet<string>): string | undefined {
+  for (let here = file; here !== '.' && here !== dirname(here); here = dirname(here)) if (changed.has(here)) return here;
+  const path = join(tree.root, file);
+  const real = existsSync(path) ? relative(realpathSync(tree.root), realpathSync(path)).split(sep).join('/') : file;
+  return changed.has(real) ? real : undefined;
+}
+
 export async function check(request: Request): Promise<Report> {
   const { older, newer, renamed } = request;
   const targets = (tree: Tree, some: string[]) => [...new Set(some.map((file) => target(tree, file)))];
@@ -153,13 +161,12 @@ export async function check(request: Request): Promise<Report> {
   const reach = new Map(files.newer.map((file) => [file, closure(first.imports, file)]));
   // Only a module that changed, or that imports one that did, can hold a schema that behaves differently. Or a file with
   // settings makes an import lead to another file, which may have been there before.
-  const settings = [...changed ?? []].some((file) => file.endsWith('.json')) ? rerouted(older, newer) : () => [];
+  const settings = [...changed ?? []].some((file) => !/\.[cm]?[jt]sx?$/.test(file)) ? rerouted(older, newer) : () => [];
   const causes = new Map<string, string[]>();
   const causesOf = (file: string) => {
     if (!causes.has(file)) {
       const deciding = settings(file, first.names.get(file) ?? []);
-      const those = deciding.filter((one) => changed!.has(one));
-      // A link to a file that changed is not one that changed.
+      const those = deciding.flatMap((one) => origin(newer, one, changed!) ?? []);
       causes.set(file, [...(changed!.has(file) ? [file] : []), ...(those.length ? those : deciding.slice(0, 1))]);
     }
     return causes.get(file)!;
