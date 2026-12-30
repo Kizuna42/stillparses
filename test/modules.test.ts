@@ -161,6 +161,7 @@ test('what a package decides in a getter, in a function, in a generator, after a
 import { flags } from 'flag-kit';
 const limits = { get most() { return flags.wide ? 100 : ${most}; } };
 export const getter = z.string().max(limits.most);
+export const shape = z.object({ get a() { return z.string().max(flags.wide ? 100 : ${most}); } });
 let changed = 100;
 const narrow = () => { if (!flags.wide) changed = ${most}; };
 narrow();
@@ -193,11 +194,11 @@ export const counted = z.string().max(choices + ${most});
   for (const zod of ['zod', 'zod/v3']) {
     const root = repository({ 'a.js': source(zod, 9) }, { 'a.js': source(zod, 5) });
     const missing = json(root, '--base', 'main');
-    const names = ['getter', 'variable', 'uncalled', 'field', 'generator', 'later', ...(zod === 'zod' ? ['literal'] : []), 'awaited', 'promised', 'caught', 'attempted', 'counted'];
-    assert.deepEqual([missing.findings, missing.notChecked], [[], ['Rules that use flag-kit, which is not installed: getter, variable, uncalled and ' + (names.length - 3) + ' more']]);
+    const names = ['getter', 'shape', 'variable', 'uncalled', 'field', 'generator', 'later', ...(zod === 'zod' ? ['literal'] : []), 'awaited', 'promised', 'caught', 'attempted', 'counted'];
+    assert.deepEqual([missing.findings, missing.notChecked], [[], ['Rules that use flag-kit, which is not installed: getter, shape, variable and ' + (names.length - 3) + ' more']]);
     put({ 'node_modules/flag-kit/index.js': "exports.flags = { wide: false, check(name) { throw new Error(name + ' is off'); } };\n" }, root);
     const { findings, notChecked } = json(root, '--base', 'main');
-    const payloads: Record<string, string> = { generator: '"b9"', later: '"b9"', literal: '9', counted: '"aaaaaaa"' };
+    const payloads: Record<string, string> = { shape: '{"a":"aaaaaa"}', generator: '"b9"', later: '"b9"', literal: '9', counted: '"aaaaaaa"' };
     assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [names.map((name) => name + ' ' + (payloads[name] ?? '"aaaaaa"')), []]);
   }
 });

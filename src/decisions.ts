@@ -295,6 +295,12 @@ function part(at: number, value: unknown): unknown {
   return value.then((item) => (statement.first === undefined ? item : guess(statement.first, item)));
 }
 
+/** Runs what is in a getter. */
+function got(run: () => unknown): unknown {
+  const at = open();
+  return part(at, run());
+}
+
 /** Takes a value that depends on all of a statement, once that is done. */
 export function made(value: unknown): unknown {
   const label = current().parts.find((one) => one !== undefined);
@@ -316,4 +322,4 @@ function later(value: unknown): unknown {
 /** And for what such a function may have changed. */
 const changedLater = (value: unknown): unknown => changed(value, later(value));
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __later: later, __changedLater: changedLater, __dare: dare, __dared: dared });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __dare: dare, __dared: dared });

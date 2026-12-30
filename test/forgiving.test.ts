@@ -106,6 +106,19 @@ const settings = strict({ most: '10' }), mostOf = (from) => from.most, { most = 
 export const read = [mostOf(settings), most];
 const calls = [], limits = new (class extends Map { keys() { calls.push('keys'); return super.keys(); } })([['a', 1]]);
 export const limited = [limits.has('a'), limits.get('a'), calls];
+const attempts = [], attempt = (value) => { try { if (value === 1) return 'returned'; if (value === 2) throw new Error('two'); attempts.push(value); } catch ({ message }) { return message; } finally { attempts.push('done'); } return 'after'; };
+export const tried = [attempt(1), attempt(2), attempt(3), attempts];
+for (const one of [1, 2, 3]) { try { if (one === 1) continue; if (one === 2) break; } catch {} finally { attempts.push(one); } }
+class Shape { #sides = 3; get sides() { const add = () => this.#sides + arguments.length; return add(); } static get none() {} get ['x' + 1]() { return super.toString === Object.prototype.toString; } }
+export const shapes = [new Shape().sides, Shape.none, new Shape().x1];
+function* count(most) { try { for (let n = 0; n < most; n++) yield n; } finally { attempts.push('closed'); } }
+const [zero] = count(3), numbered = count(2);
+export const counts = [zero, ...count(2), ...numbered, ...numbered, ...new Set('aab'), ...'ab', ...new Map([['a', 1]])];
+let steps = 0;
+const step = () => { steps++; attempts.push(...count(1)); }, wait = async (value) => { await null; step(); if (value) throw new Error(value); return steps; };
+step();
+const waiting = wait(), first = await waiting, failed = await wait('no').catch(({ message }) => message);
+export const waited = [first, failed, steps, waiting instanceof Promise, await Promise.all([wait(), wait()]), [1, 2].reduce((sum, one) => sum + one, 0)];
 export { box, i, seen };
 if (box.value) box.last = box.value
 ` };

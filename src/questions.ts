@@ -4,6 +4,9 @@
  * code asks something of a value, and puts a call around each. The code goes on as it would without that. But the part of a
  * statement that has such a place in it, for example a field of an object, gets a call as well, and if a stand-in was asked
  * in there, then another stand-in takes the place of what came of it. See decisions.ts for these calls.
+ *
+ * Whether a function is called can be up to a stand-in as well. So a statement also has to speak for the variables that
+ * the functions in it give another value to, see effectsOf().
  */
 
 export type Node = { type: string; start: number; end: number } & Record<string, any>;
@@ -124,6 +127,8 @@ export function questions(root: Node, code: string, { packages, natives, variabl
   const called = new Set<string>();
   /** What can run code of the project that has no call around it: a getter, a generator, or a block that goes on after an error. */
   const running = new Set<Node>();
+  /** The bodies of getters. Zod can ask for a field long after the statement, so each one keeps track of what has decided about it. */
+  const getters = new Set<Node>();
   const rootOf = rootFinder();
   const isForeign = (node: Node) => {
     const { type, name } = rootOf(node);
@@ -239,6 +244,9 @@ export function questions(root: Node, code: string, { packages, natives, variabl
         return define(node.id, node);
       case 'TryStatement':
         return void (node.handler && running.add(node));
+      case 'Property':
+      case 'MethodDefinition':
+        return void (node.kind === 'get' && getters.add(node.value.body));
       case 'IfStatement':
       case 'WhileStatement':
       case 'DoWhileStatement':
@@ -350,12 +358,14 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     // A variable that does not exist has a type, but it cannot be read.
     if (isType) ends.push({ at: end, text: ',()=>' + argument.name + ')' });
     if (spread.has(node)) ends.push({ at: end, text: '))' });
+    if (getters.has(node) && isOpen[index]) ends.push({ at: end - 1, text: '})' });
     if (type === 'TryStatement' && running.has(node)) ends.push({ at: node.block.end - 1, text: '}finally{__dared(__tried)}' });
     if (asked.has(node) || isPart(index)) ends.push({ at: end, text: '))' });
     if (spread.has(node)) ends.push({ at: end, text: '))' });
     if (parent >= 0 && isOpen[index] && !isPart(index) && !FUNCTION.test(type)) isOpen[parent] = true;
   }
   const starts = all.flatMap(({ node }, index): Edit[] => {
+    if (getters.has(node) && isOpen[index]) return [{ at: node.start + 1, text: 'return __got(()=>{' }];
     if (node.type === 'TryStatement' && running.has(node)) return [{ at: node.block.start + 1, text: 'const __tried=__dare();try{' }];
     const text = (spread.has(node) ? '__items((' : '') + (asked.has(node) ? asked.get(node) + '((' : isPart(index) ? '__part(__open(),(' : '') + (spread.has(node) ? '__all((' : '') + (node.operator === 'typeof' && node.argument.type === 'Identifier' ? '__typeOf(' : '');
     return text ? [{ at: node.start, text: (/[\w$]/.test(code[node.start - 1] ?? '') ? ' ' : '') + text }] : [];
