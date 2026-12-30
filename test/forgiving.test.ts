@@ -236,6 +236,9 @@ test('a question changes nothing about how the code runs', async () => {
 const ids = { get next() { return ++id; }, set next(value) {} }, held = new Proxy({ n: 1 }, { get: (target, key) => (reads++, target[key]) });
 ids.next += 0;
 held.n++;
+let times = 0;
+const z = { enum: (all) => all }, once = { get [Symbol.iterator]() { const at = ++times; return function* () { yield at; yield this === once; }; } };
+export const choices = z.enum(['a', ...once]);
 class Money {
   #cents;
   constructor(cents) { this.#cents = cents; }
@@ -246,7 +249,7 @@ export const next = ids.next, seen = reads, none = Money.of(null), some = Money.
 export const first = undefined || null || 0 || 'first', second = undefined ?? (null ?? 'second'), both = (1 && 0) || (2 && 'both');
 ` });
   assert.deepEqual(failures, []);
-  assert.deepEqual(Object.fromEntries(Object.entries(exports).map(([name, value]) => [name, actual(value)])), { next: 2, seen: 1, none: 0, some: 5, more: 8, first: 'first', second: 'second', both: 'both' });
+  assert.deepEqual(Object.fromEntries(Object.entries(exports).map(([name, value]) => [name, actual(value)])), { choices: ['a', 1, true], next: 2, seen: 1, none: 0, some: 5, more: 8, first: 'first', second: 'second', both: 'both' });
 });
 
 test('packages are left as they are', async () => {

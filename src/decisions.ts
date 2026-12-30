@@ -257,7 +257,9 @@ function items(value: unknown): unknown {
 /** Takes the same list before that. A generator only runs, and asks, while somebody goes through it. */
 function all(value: unknown): unknown {
   if (typeof value !== 'object' || value === null || Array.isArray(value) || types.isProxy(value)) return value;
-  return typeof (value as Iterable<unknown>)[Symbol.iterator] === 'function' ? [...(value as Iterable<unknown>)] : value;
+  // It can come from a getter, which the code itself would ask only once.
+  const method: unknown = (value as Iterable<unknown>)[Symbol.iterator];
+  return typeof method === 'function' ? [...{ [Symbol.iterator]: () => method.call(value) as Iterator<unknown> }] : value;
 }
 
 /** Takes a value after a variable has got it back. There is no other way to ask for what n++ is about to change. */
