@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import type { Comparison } from './compare.ts';
 import { compare } from './compare.ts';
 import { constants } from './constants.ts';
-import { actual, apart, decider, made } from './decisions.ts';
+import { actual, apart, decider, end as endLoading, made } from './decisions.ts';
 import type { Entry } from './instrument.ts';
 import { isSchema, zodOf, type Issue, type Schema } from './model.ts';
 import { start } from './modules.ts';
@@ -140,6 +140,7 @@ async function work(job: Job): Promise<void> {
   const newer = await load(job.newer, job.avoid, failed, lost);
   globalThis.__absent = standIn;
   loaded = true;
+  endLoading();
   const unfit = [...[...older.unfit].map(([file, reason]) => ({ file, reason, older: true })), ...[...newer.unfit].map(([file, reason]) => ({ file, reason }))].filter(({ file }) => !job.hopeless.includes(file));
   const before = (file: string) => job.renamed[file] ?? file;
   const unknown = new Map(older.foreign.map(({ schema: { file, name }, from }) => [file + '#' + name, from]));

@@ -156,6 +156,52 @@ export const keys = z.array(z.string()).max(Object.keys(stored.enum).length);
   }
 });
 
+test('what a package decides in a getter, in a function, in a generator, after an await and with an error', () => {
+  const source = (zod: string, most: number) => `import { z } from '${zod}';
+import { flags } from 'flag-kit';
+const limits = { get most() { return flags.wide ? 100 : ${most}; } };
+export const getter = z.string().max(limits.most);
+let changed = 100;
+const narrow = () => { if (!flags.wide) changed = ${most}; };
+narrow();
+export const variable = z.string().max(changed);
+let skipped = 100;
+const skip = () => { skipped = ${most}; }, skipAll = () => skip();
+if (!flags.wide) skipAll();
+export const uncalled = z.string().max(skipped);
+const state = { most: 100 }, reduce = () => { if (!flags.wide) state.most = ${most}; };
+reduce();
+export const field = z.string().max(state.most);
+function* sizes() { yield 'a'; if (!flags.wide) yield 'b${most}'; }
+export const generator = z.enum([...sizes()]);
+const waiting = sizes();
+export const later = z.enum([...waiting]);
+${zod === 'zod' ? `function* numbers() { yield 1; if (!flags.wide) yield ${most}; }\nexport const literal = z.literal([...numbers()]);` : ''}
+const isWide = async () => flags.wide;
+export const awaited = z.string().max((await isWide()) ? 100 : ${most});
+const mostOf = async () => { await null; return flags.wide ? 100 : ${most}; }, promise = mostOf();
+export const promised = z.string().max(await promise);
+let least = 100;
+try { flags.check('wide'); } catch { least = ${most}; }
+export const caught = z.string().max(least);
+const check = () => flags.check('wide'), attempt = () => { try { check(); return 100; } catch { return ${most}; } };
+export const attempted = z.string().max(attempt());
+let choices = 0;
+for (const one of z.enum(['a', ...(flags.wide ? ['b'] : [])]).options) choices++;
+export const counted = z.string().max(choices + ${most});
+`;
+  for (const zod of ['zod', 'zod/v3']) {
+    const root = repository({ 'a.js': source(zod, 9) }, { 'a.js': source(zod, 5) });
+    const missing = json(root, '--base', 'main');
+    const names = ['getter', 'variable', 'uncalled', 'field', 'generator', 'later', ...(zod === 'zod' ? ['literal'] : []), 'awaited', 'promised', 'caught', 'attempted', 'counted'];
+    assert.deepEqual([missing.findings, missing.notChecked], [[], ['Rules that use flag-kit, which is not installed: getter, variable, uncalled and ' + (names.length - 3) + ' more']]);
+    put({ 'node_modules/flag-kit/index.js': "exports.flags = { wide: false, check(name) { throw new Error(name + ' is off'); } };\n" }, root);
+    const { findings, notChecked } = json(root, '--base', 'main');
+    const payloads: Record<string, string> = { generator: '"b9"', later: '"b9"', literal: '9', counted: '"aaaaaaa"' };
+    assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [names.map((name) => name + ' ' + (payloads[name] ?? '"aaaaaa"')), []]);
+  }
+});
+
 test('a list of choices that Zod can only do with once a package is loaded', () => {
   const source = (most: number) => `import { z } from 'zod/v3';
 import { flags } from 'choice-kit';

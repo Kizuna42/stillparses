@@ -18,6 +18,14 @@ export interface Names {
   variables: Pick<ReadonlySet<string>, 'has'>;
   /** Functions whose answer is a condition somewhere. */
   judges: Pick<ReadonlySet<string>, 'has'>;
+  /** What the functions behind a name do to variables. */
+  effects: Pick<ReadonlyMap<string, Effect>, 'get'>;
+}
+
+/** Variables that get another value, and those whose value changes. */
+export interface Effect {
+  assigned: Set<string>;
+  changed: Set<string>;
 }
 
 interface Edit {
@@ -31,6 +39,8 @@ export interface Questions {
   /** Variables that a statement may give another value to, or change the value of, and that no part of it speaks for. */
   assigned: string[];
   changed: string[];
+  /** The same for the functions that it may call. Whether it does can be up to a stand-in. */
+  later: Effect;
 }
 
 const FUNCTION = /^(?:FunctionDeclaration|FunctionExpression|ArrowFunctionExpression)$/;
@@ -76,6 +86,10 @@ const MASK = /^(?:pick|omit|partial|required|deepPartial)$/;
 /** Methods that leave what they are called on as it is. */
 const READ = /^(?:(?:safe)?parse(?:Async)?|safeParseAsync|map|flatMap|filter|forEach|find|findIndex|findLast|some|every|reduce|includes|indexOf|has|get|at|keys|values|entries|slice|concat|join|bind|call|apply)$/i;
 
+/** Methods that change what they are called on, and functions that change the first thing that they are given. */
+const CHANGE = /^(?:push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin|set|add|delete|clear|append)$/;
+const CHANGE_FIRST = /^(?:Object\.(?:assign|definePropert(?:y|ies))|Reflect\.(?:set|defineProperty|deleteProperty))$/;
+
 /** Methods of a schema that take an object with fields as it is written. */
 const FIELDS = /^(?:object|strictObject|looseObject|interface|extend|safeExtend|merge)$/;
 
@@ -89,7 +103,7 @@ const CHOICES = /^(?:enum|nativeEnum|literal|union|discriminatedUnion)$/;
 const ZOD = /^z(?:od)?\d*$/i;
 
 /** Finds the questions in a statement, in a function or in an expression. In a function, a value is not divided into parts. */
-export function questions(root: Node, code: string, { packages, natives, variables, judges: known }: Names): Questions {
+export function questions(root: Node, code: string, { packages, natives, variables, judges: known, effects }: Names): Questions {
   const all: { node: Node; parent: number }[] = [];
   /** Which function to call with a value: __look() if a stand-in would not show in what comes of it, and otherwise __own(). */
   const asked = new Map<Node, string>();
@@ -104,18 +118,13 @@ export function questions(root: Node, code: string, { packages, natives, variabl
   const dropped = new Set([root]);
   /** Functions whose answer is a condition. */
   const judges = new Set<Node>();
-  const [assigned, changed] = [new Set<string>(), new Set<string>()];
-  const roots = new Map<Node, Node>();
-
-  /** What a chain such as a.b().c begins with. */
-  const rootOf = (node: Node): Node => {
-    const path: Node[] = [];
-    let here = node;
-    for (let next: Node | undefined = here; next && !roots.has(here); next = innerOf(here)) path.push((here = next));
-    const found = roots.get(here) ?? here;
-    for (const one of path) roots.set(one, found);
-    return found;
-  };
+  const effect: Effect = { assigned: new Set(), changed: new Set() };
+  const { assigned, changed } = effect;
+  /** Functions that it may call, by name, and objects that have such functions. */
+  const called = new Set<string>();
+  /** What can run code of the project that has no call around it: a getter, a generator, or a block that goes on after an error. */
+  const running = new Set<Node>();
+  const rootOf = rootFinder();
   const isForeign = (node: Node) => {
     const { type, name } = rootOf(node);
     return type === 'Identifier' && (packages.has(name) || ZOD.test(name));
@@ -168,18 +177,13 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     const { type, name } = rootOf(node);
     if (type === 'Identifier' && variables.has(name)) changed.add(name);
   };
-  const writes = (target: Node) => {
-    for (const name of targets(target)) if (variables.has(name)) assigned.add(name);
-    if (target.type !== 'MemberExpression') return;
-    passed.add(target);
-    changes(target);
-  };
 
   const call = (node: Node, owner: Node | undefined) => {
     const callee: Node = node.callee.type === 'SequenceExpression' ? node.callee.expressions.at(-1) : node.callee;
     const name: string | undefined = callee.type === 'MemberExpression' && !callee.computed ? callee.property.name : undefined;
     const [isOut, given] = [isForeign(callee), (node.arguments as Node[]).filter(({ type }) => type !== 'SpreadElement')];
     const full = callee.type === 'Identifier' ? callee.name : callee.object?.name + '.' + name;
+    for (const one of calledBy(node, rootOf)) called.add(one);
     if (node.optional && callee.type === 'Identifier') ask(callee, OWN);
     if (callee.type === 'MemberExpression' && !READ.test(name ?? '')) changes(callee.object);
     // What is written to the console stays as it is.
@@ -188,8 +192,10 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     if (CONVERT.test(full)) return passed.has(node) ? undefined : given.forEach(askEach);
     if (isNative(callee)) given.forEach((one) => ask(one, OWN));
     if (name !== undefined && MASK.test(name)) given.forEach(askEach);
+    // How often something is called can be all that comes of it.
+    if (name === 'reduce' || name === 'reduceRight') askOwner(callee.object, '__count');
     if (name === 'forEach') {
-      askOwner(callee.object);
+      askOwner(callee.object, '__count');
       if (given[0]?.expression) dropped.add(given[0].body);
     }
     if (!isOut && name !== undefined) {
@@ -226,9 +232,13 @@ export function questions(root: Node, code: string, { packages, natives, variabl
       }
     };
 
+    const target = write(node, effect, variables, rootOf);
+    if (target?.type === 'MemberExpression') passed.add(target);
     switch (node.type) {
       case 'FunctionDeclaration':
         return define(node.id, node);
+      case 'TryStatement':
+        return void (node.handler && running.add(node));
       case 'IfStatement':
       case 'WhileStatement':
       case 'DoWhileStatement':
@@ -246,8 +256,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
         for (let left: Node = node.left; ; left = left.right) if (left.type !== 'LogicalExpression') return ask(left, OWN);
       case 'UnaryExpression':
         if (node.operator === '!') condition(node.argument);
-        else if (node.operator === 'delete') writes(node.argument.expression ?? node.argument);
-        else if (node.operator !== 'void' && !(node.operator === 'typeof' && node.argument.type === 'Identifier')) ask(node.argument);
+        else if (node.operator !== 'void' && node.operator !== 'delete' && !(node.operator === 'typeof' && node.argument.type === 'Identifier')) ask(node.argument);
         return;
       case 'BinaryExpression':
         return [node.left, node.right].forEach((one) => ask(one, node.operator === '+' ? OWN : undefined));
@@ -261,14 +270,11 @@ export function questions(root: Node, code: string, { packages, natives, variabl
         return void (node.test && ask(node.test));
       case 'ForInStatement':
       case 'ForOfStatement':
-        if (node.left.type !== 'VariableDeclaration') writes(node.left);
-        return ask(node.right, node.type === 'ForInStatement' ? OWN : undefined);
+        return ask(node.right, node.type === 'ForInStatement' ? OWN : '__count');
       case 'UpdateExpression':
-        askSelf(node.argument, '__look');
-        return writes(node.argument);
+        return askSelf(node.argument, '__look');
       case 'AssignmentExpression': {
         define(node.left, node.right);
-        writes(node.left);
         if (isPattern(node.left)) return ask(node.right, OWN);
         if (node.operator === '=') return void ((!owner || variables.has(rootOf(node.left).name)) && divide(node.right));
         const by = /^(?:\+|&&|\|\||\?\?)=$/.test(node.operator) ? OWN : '__look';
@@ -277,7 +283,6 @@ export function questions(root: Node, code: string, { packages, natives, variabl
       }
       case 'VariableDeclarator':
         define(node.id, node.init);
-        writes(node.id);
         if (!node.init) return;
         if (isPattern(node.id)) return ask(node.init, OWN);
         return void (!owner && divide(node.init));
@@ -287,6 +292,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
           else if (!passed.has(node)) ask(one.argument);
           else {
             spread.add(one.argument);
+            running.add(one.argument);
             if (!owner) divide(one.argument);
           }
         }
@@ -304,6 +310,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
         if (node.optional) ask(node.object, OWN);
         // Nothing but the object itself has a private field.
         if (node.property.type === 'PrivateIdentifier') askOwner(node.object, OWN);
+        if (!owner && !isForeign(node) && !isNative(node)) running.add(node);
         return isLength(node) ? askOwner(node.object, passed.has(node) ? undefined : '__count') : undefined;
       case 'ClassDeclaration':
       case 'ClassExpression':
@@ -339,15 +346,18 @@ export function questions(root: Node, code: string, { packages, natives, variabl
   for (let index = all.length; index--; ) {
     const { node: { type, end, callee, tag, operator, argument }, node, parent } = all[index]!;
     const isType = operator === 'typeof' && argument.type === 'Identifier';
-    if (isType || asked.has(node) || ((callee ?? tag) && !isForeign(callee ?? tag))) isOpen[index] = true;
+    if (isType || asked.has(node) || running.has(node) || ((callee ?? tag) && !isForeign(callee ?? tag))) isOpen[index] = true;
     // A variable that does not exist has a type, but it cannot be read.
     if (isType) ends.push({ at: end, text: ',()=>' + argument.name + ')' });
+    if (spread.has(node)) ends.push({ at: end, text: '))' });
+    if (type === 'TryStatement' && running.has(node)) ends.push({ at: node.block.end - 1, text: '}finally{__dared(__tried)}' });
     if (asked.has(node) || isPart(index)) ends.push({ at: end, text: '))' });
     if (spread.has(node)) ends.push({ at: end, text: '))' });
     if (parent >= 0 && isOpen[index] && !isPart(index) && !FUNCTION.test(type)) isOpen[parent] = true;
   }
   const starts = all.flatMap(({ node }, index): Edit[] => {
-    const text = (spread.has(node) ? '__items((' : '') + (asked.has(node) ? asked.get(node) + '((' : isPart(index) ? '__part(__open(),(' : '') + (node.operator === 'typeof' && node.argument.type === 'Identifier' ? '__typeOf(' : '');
+    if (node.type === 'TryStatement' && running.has(node)) return [{ at: node.block.start + 1, text: 'const __tried=__dare();try{' }];
+    const text = (spread.has(node) ? '__items((' : '') + (asked.has(node) ? asked.get(node) + '((' : isPart(index) ? '__part(__open(),(' : '') + (spread.has(node) ? '__all((' : '') + (node.operator === 'typeof' && node.argument.type === 'Identifier' ? '__typeOf(' : '');
     return text ? [{ at: node.start, text: (/[\w$]/.test(code[node.start - 1] ?? '') ? ' ' : '') + text }] : [];
   });
   // Where one ends and another one begins, the first one comes first. This keeps the order of those at the same place.
@@ -363,7 +373,101 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     }
     return text + code.slice(done, end);
   };
-  return isOpen[0] ? { source, assigned: [...assigned], changed: [...changed].filter((name) => !assigned.has(name)) } : { source, assigned: [], changed: [] };
+  const later: Effect = { assigned: new Set(), changed: new Set() };
+  if (!isOpen[0]) return { source, assigned: [], changed: [], later };
+  for (const name of called) join(later, effects.get(name));
+  return { source, assigned: [...assigned], changed: [...changed].filter((name) => !assigned.has(name)), later };
+}
+
+/** Finds out what the functions behind each name do to variables, also by way of others that they call. */
+export function effectsOf(defined: Iterable<[name: string, node: Node]>, variables: Names['variables']): Map<string, Effect> {
+  const effects = new Map<string, Effect>();
+  const callers = new Map<string, Set<string>>();
+  for (const [name, root] of defined) {
+    const rootOf = rootFinder();
+    const effect = effects.get(name) ?? { assigned: new Set(), changed: new Set() };
+    effects.set(name, effect);
+    const waiting = [{ node: root, isInside: false }];
+    while (waiting.length) {
+      const { node, isInside } = waiting.pop()!;
+      if (isInside) {
+        write(node, effect, variables, rootOf);
+        if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+          const { callee, arguments: [first] } = node;
+          const method = callee.type === 'MemberExpression' && !callee.computed ? callee.property.name : undefined;
+          const changed = CHANGE.test(method) ? callee.object : first && CHANGE_FIRST.test(callee.object?.name + '.' + method) ? first : undefined;
+          const owner = changed && rootOf(changed);
+          if (owner?.type === 'Identifier' && variables.has(owner.name)) effect.changed.add(owner.name);
+          for (const one of calledBy(node, rootOf)) callers.set(one, (callers.get(one) ?? new Set()).add(name));
+        }
+      }
+      const isNext = isInside || FUNCTION.test(node.type);
+      for (const key in node) {
+        const value = node[key];
+        if (typeof value === 'object') for (const one of Array.isArray(value) ? value : [value]) if (typeof one?.type === 'string') waiting.push({ node: one, isInside: isNext });
+      }
+    }
+  }
+  const waiting = [...effects.keys()];
+  while (waiting.length) {
+    const name = waiting.pop()!;
+    for (const caller of callers.get(name) ?? []) if (join(effects.get(caller)!, effects.get(name))) waiting.push(caller);
+  }
+  return effects;
+}
+
+/** Adds one to another, and says whether there was something new in it. */
+function join(effect: Effect, other: Effect | undefined): boolean {
+  if (!other || other === effect) return false;
+  const size = effect.assigned.size + effect.changed.size;
+  for (const name of other.assigned) effect.assigned.add(name);
+  for (const name of other.changed) effect.changed.add(name);
+  return effect.assigned.size + effect.changed.size > size;
+}
+
+/** The names of what a call may run: the function itself, or the object that has it, and functions that it is given. */
+function calledBy({ callee, arguments: given }: Node, rootOf: (node: Node) => Node): string[] {
+  return [rootOf(callee), ...given].filter(({ type }) => type === 'Identifier').map(({ name }) => name);
+}
+
+/** Takes note of the variables that a node itself gives another value to, or changes the value of. The result is where it writes to. */
+function write(node: Node, { assigned, changed }: Effect, variables: Names['variables'], rootOf: (node: Node) => Node): Node | undefined {
+  const target = targetOf(node);
+  if (!target) return undefined;
+  for (const name of targets(target)) if (variables.has(name)) assigned.add(name);
+  const { type, name } = target.type === 'MemberExpression' ? rootOf(target) : target;
+  if (target.type === 'MemberExpression' && type === 'Identifier' && variables.has(name)) changed.add(name);
+  return target;
+}
+
+function targetOf(node: Node): Node | undefined {
+  switch (node.type) {
+    case 'AssignmentExpression':
+      return node.left;
+    case 'VariableDeclarator':
+      return node.id;
+    case 'UpdateExpression':
+      return node.argument;
+    case 'UnaryExpression':
+      return node.operator === 'delete' ? node.argument.expression ?? node.argument : undefined;
+    case 'ForInStatement':
+    case 'ForOfStatement':
+      return node.left.type === 'VariableDeclaration' ? undefined : node.left;
+  }
+  return undefined;
+}
+
+/** Finds what a chain such as a.b().c begins with. It remembers that for each part of one, as some are very long. */
+function rootFinder(): (node: Node) => Node {
+  const roots = new Map<Node, Node>();
+  return (node) => {
+    const path: Node[] = [];
+    let here = node;
+    for (let next: Node | undefined = here; next && !roots.has(here); next = innerOf(here)) path.push((here = next));
+    const found = roots.get(here) ?? here;
+    for (const one of path) roots.set(one, found);
+    return found;
+  };
 }
 
 const OWN = '__own';
