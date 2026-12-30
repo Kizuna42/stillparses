@@ -215,6 +215,7 @@ test('what functions do to a variable of the module when a package has a say in 
     given: (most) => narrow(most) + `set(flags.wide ? 100 : ${most});`,
     chosen: (most) => narrow(most) + `export const done = flags.wide ? 1 : set(${most});`,
     written: (most) => `let most = 100;\nexport const done = flags.wide ? 1 : (most = ${most});`,
+    merged: (most) => `const limits = { most: 100 };\nexport const done = flags.wide ? 1 : Object.assign(limits, { most: ${most} });\nconst most = limits.most;`,
     alias: (most) => narrow(most) + 'const other = narrow;\nother();',
     instance: (most) => `let most = 100;\nclass Limits { narrow() { if (!flags.wide) most = ${most}; } }\nconst limits = new Limits();\nlimits.narrow();`,
     awaited: (most) => `const isWide = async () => { await null; return flags.wide; }, one = isWide(), two = isWide();\nconst [isOne] = await Promise.all([one]), most = await two.then((value) => value || isOne ? 100 : ${most});`,
@@ -224,7 +225,7 @@ test('what functions do to a variable of the module when a package has a say in 
   const root = repository(files(9), files(5));
   const missing = json(root, '--base', 'main');
   assert.deepEqual([missing.findings, missing.notChecked.length], [[], 1]);
-  assert.match(missing.notChecked[0]!, /^Rules that use flag-kit, which is not installed: \w+, \w+, \w+ and 8 more$/);
+  assert.match(missing.notChecked[0]!, /^Rules that use flag-kit, which is not installed: \w+, \w+, \w+ and 9 more$/);
   put({ 'node_modules/flag-kit/index.js': kit }, root);
   const { findings, notChecked } = json(root, '--base', 'main');
   assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code).sort(), notChecked], [Object.keys(cases).map((name) => name + ' "aaaaaa"').sort(), []]);
@@ -237,6 +238,8 @@ test('schemas that a package only seems to have a say in', () => {
     text: (most) => `const t = (key) => { try { return flags.t(key); } catch { return key; } }, text = (error) => z.string({ error });\nexport const S = text(t('name')).max(${most});`,
     again: (most) => `const make = () => { try { const one = z.string().max(${most}); flags.register(one); return one; } catch (cause) { throw new Error('no', { cause }); } };\nexport const S = make();`,
     seen: (most) => `const seen = new Set(), define = (name, schema) => { if (seen.has(name)) throw new Error('twice'); seen.add(name); return schema; };\nexport const other = define('a', z.string().max(flags.wide ? 1 : 2));\nexport const S = define('b', z.string().max(${most}));`,
+    read: (most) => `const forms = { S: z.string().max(${most}) };\nexport const names = Object.entries(forms).map(([name]) => (flags.wide ? name : 1));\nexport const S = forms.S.min(0);`,
+    handed: (most) => `const forms = { S: z.string().max(${most}) }, list = (all) => Object.keys(all).filter(() => flags.wide);\nexport const names = list(forms);\nexport const S = forms.S.min(0);`,
     promise: (most) => `const start = () => Object.assign(Promise.resolve(1), { most: ${most} }), started = start();\nexport const S = z.string().max(started.most);`,
     rule: (most) => `const limits = { get most() { return Promise.resolve(${most}); } };\nexport const other = z.string().refine((text) => !flags.wide || text !== 'x');\nexport const S = z.string().refine(async (text) => text.length <= await limits.most);`,
   };

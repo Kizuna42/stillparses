@@ -130,7 +130,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
   const [assigned, changed] = [new Set<string>(), new Set<string>()];
   /** Functions that a node may call, by name, and objects that have such functions. */
   const called = new Map<Node, string[]>();
-  /** What a node itself does to variables. */
+  /** What a node itself does to variables, as far as that is certain. A function may only read what it is handed. */
   const written = new Map<Node, Effect>();
   /** What can run code of the project that has no call around it: a getter, a generator, or a block that goes on after an error. */
   const running = new Set<Node>();
@@ -189,7 +189,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
   let own: Effect = { assigned: new Set(), changed: new Set() };
   const changes = (node: Node) => {
     const { type, name } = rootOf(node);
-    if (type === 'Identifier' && variables.has(name)) own.changed.add(name);
+    if (type === 'Identifier' && variables.has(name)) changed.add(name);
   };
 
   const call = (node: Node, owner: Node | undefined) => {
@@ -252,6 +252,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     };
 
     const target = write(node, own, variables, rootOf);
+    alter(node, own, variables, rootOf);
     if (target?.type === 'MemberExpression') passed.add(target);
     switch (node.type) {
       case 'FunctionDeclaration':
@@ -452,12 +453,8 @@ export function effectsOf(defined: Iterable<[name: string, node: Node]>, variabl
       const { node, isInside } = waiting.pop()!;
       if (isInside) {
         write(node, effect, variables, rootOf);
+        alter(node, effect, variables, rootOf);
         if (node.type === 'CallExpression' || node.type === 'NewExpression') {
-          const { callee, arguments: [first] } = node;
-          const method = callee.type === 'MemberExpression' && !callee.computed ? callee.property.name : undefined;
-          const changed = CHANGE.test(method) ? callee.object : first && CHANGE_FIRST.test(callee.object?.name + '.' + method) ? first : undefined;
-          const owner = changed && rootOf(changed);
-          if (owner?.type === 'Identifier' && variables.has(owner.name)) effect.changed.add(owner.name);
           for (const one of calledBy(node, rootOf)) callers.set(one, (callers.get(one) ?? new Set()).add(name));
         }
       }
@@ -517,6 +514,15 @@ function write(node: Node, { assigned, changed }: Effect, variables: Names['vari
   const { type, name } = target.type === 'MemberExpression' ? rootOf(target) : target;
   if (target.type === 'MemberExpression' && type === 'Identifier' && variables.has(name)) changed.add(name);
   return target;
+}
+
+/** The same for a call of something that is there to change a value, such as push(). */
+function alter({ type, callee, arguments: given }: Node, { changed }: Effect, variables: Names['variables'], rootOf: (node: Node) => Node): void {
+  if (type !== 'CallExpression' || callee.type !== 'MemberExpression' || callee.computed) return;
+  const method = callee.property.name;
+  const altered = CHANGE.test(method) ? callee.object : CHANGE_FIRST.test(callee.object.name + '.' + method) ? given[0] : undefined;
+  const owner = altered && rootOf(altered);
+  if (owner?.type === 'Identifier' && variables.has(owner.name)) changed.add(owner.name);
 }
 
 function targetOf(node: Node): Node | undefined {
