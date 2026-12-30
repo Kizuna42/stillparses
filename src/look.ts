@@ -129,7 +129,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
         there,
         reason: explained(issue.message),
         value: CHOICE.test(code) ? (isListed(written.length ? written.at(-1)!.inner : writer) ? show(there, true) : undefined) : code === 'invalid_type' && isPlace ? typeOf(there) : undefined,
-        open: isOpen([writer, written]),
+        open: isOpen([writer, written]) || (isAboutKey(place.at(-1), at(payload, place), steps.at(-1)) && doubtsOf(keysOf(written.at(-1))).some(isRaised)),
         said: isSaid ? { message: issue.message, by } : undefined,
       });
     }
@@ -331,11 +331,22 @@ type Side = [Model, Steps];
 function isUncertain(key: unknown, value: unknown, { code, there }: Issue, written: Steps[number] | undefined, step: Steps[number] | undefined): boolean {
   // This one is about something in the value.
   if (there === STRANGER) return false;
-  const [ours, theirs] = [written, step].map((one) => (one?.outer?.kind === 'record' || one?.outer?.kind === 'map' ? one.outer.key() : undefined));
+  const [ours, theirs] = [keysOf(written), keysOf(step)];
   const isUnsure = (model: Model | undefined) => doubtsOf(model).some(isRaised);
   // The schema for the keys takes any if a stand-in is one of them. But then Zod still looks for the others in a list.
   if (code === 'unrecognized_keys') return isUnsure(ours) || isUnsure(theirs);
-  return !isMatched(doubtsOf(ours), doubtsOf(theirs)) && (value === undefined || (!!theirs && !accepts(theirs, key)));
+  return !isMatched(doubtsOf(ours), doubtsOf(theirs)) && isAboutKey(key, value, step);
+}
+
+/** Whether an issue is about the key and not about the value, as far as anybody can tell. */
+function isAboutKey(key: unknown, value: unknown, step: Steps[number] | undefined): boolean {
+  const keys = keysOf(step);
+  return value === undefined || (!!keys && !accepts(keys, key));
+}
+
+/** The schema for the keys, if this is a step into a record or into a map. */
+function keysOf(step: Steps[number] | undefined): Model | undefined {
+  return step?.outer?.kind === 'record' || step?.outer?.kind === 'map' ? step.outer.key() : undefined;
 }
 
 function isMissing(model: Model): boolean {
