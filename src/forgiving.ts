@@ -146,7 +146,7 @@ function protect(statement: Node, code: string, file: string, names: Names): str
   const asked = (node: Node) => {
     const { source, assigned, changed, later } = questions(node, code, names);
     const after = (some: Iterable<string>, by: string) => Array.from(some, (name) => ' ' + name + ' = ' + by + '(' + name + ');').join('');
-    return { source, after: after(assigned, '__made') + after(changed, '__changed') + after(later.assigned, '__later') + after(later.changed, '__changedLater') };
+    return { source, after: after(assigned, '__made') + after(changed, '__changed') + Array.from(later, ([name, { isAssigned, places }]) => ' ' + name + ' = ' + (isAssigned ? '__later(' : '__changedLater(') + name + ',' + [...places] + ');').join('') };
   };
 
   if (statement.type === 'ExpressionStatement') {

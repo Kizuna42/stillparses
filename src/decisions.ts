@@ -13,17 +13,18 @@ interface Statement {
   parts: (string | undefined)[];
   /** The first of all, also in a part that is done. */
   first: string | undefined;
-  /** The same without what decorators keep on Reflect. They ask for that each time, and then they add to it. */
-  other: string | undefined;
+  /** Who was asked in the parts that have a number, once they are done. */
+  numbered?: Map<number, string>;
   /** How many blocks it is in that go on after an error. */
   tries: number;
 }
 
-const fresh = (): Statement => ({ parts: [undefined], first: undefined, other: undefined, tries: 0 });
+const fresh = (): Statement => ({ parts: [undefined], first: undefined, tries: 0 });
 
 /** The statement that runs. What waits for something still belongs to the same one afterwards, whatever has run meanwhile. */
 const statements = new AsyncLocalStorage<Statement>();
 let outside = fresh();
+let isLoading = true;
 const current = (): Statement => statements.getStore() ?? outside;
 
 /** Says that another statement begins. */
@@ -35,6 +36,7 @@ export function begin(): void {
 export function end(): void {
   statements.disable();
   outside = fresh();
+  isLoading = false;
 }
 
 /** Runs what has statements of its own, such as another module, in the middle of one. */
@@ -54,7 +56,6 @@ function note(label: string, isGuess: boolean): void {
 
 function credit(statement: Statement, label: string): void {
   statement.first ??= label;
-  if (label !== 'reflect-metadata') statement.other ??= label;
   statement.parts[statement.parts.length - 1] ??= label;
 }
 
@@ -285,15 +286,31 @@ function open(): number {
 }
 
 /** Says that it ends, and what came of it. After an error that the code itself takes care of, smaller ones may still be open. */
-function part(at: number, value: unknown): unknown {
+function part(at: number, value: unknown, place?: number): unknown {
   const statement = current();
   let label: string | undefined;
   for (const one of statement.parts.splice(at)) label ??= one;
-  if (label !== undefined) return guess(label, value);
-  // What has yet to finish can still ask.
-  if (!types.isPromise(value) || Object.getPrototypeOf(value) !== Promise.prototype) return value;
-  return value.then((item) => (statement.first === undefined ? item : guess(statement.first, item)));
+  if (label === undefined) {
+    // What has yet to finish can still ask.
+    if (isLoading && types.isPromise(value)) promises.set(value, statement);
+    return value;
+  }
+  if (place !== undefined) (statement.numbered ??= new Map()).set(place, label);
+  return guess(label, value);
 }
+
+/** The statements that promises come from. */
+const promises = new WeakMap<object, Statement>();
+
+/** Takes what is about to be awaited. The promise itself stays as it is, as somebody may know it, or have put something on it. */
+function wait(value: unknown): unknown {
+  const statement = types.isPromise(value) ? promises.get(value) : undefined;
+  if (!statement) return value;
+  return (value as Promise<unknown>).then((item) => (statement.first === undefined ? item : guess(statement.first, item)));
+}
+
+/** The same for a list of them. */
+const waitEach = (value: unknown): unknown => (Array.isArray(value) && value.some((one) => types.isPromise(one) && promises.has(one)) ? value.map(wait) : value);
 
 /** Runs what is in a getter. */
 function got(run: () => unknown): unknown {
@@ -313,13 +330,18 @@ function changed(value: unknown, other = made(value)): unknown {
   return other !== value && typeof value === 'object' && value !== null && (types.isProxy(value) || !isSchema(value)) ? other : value;
 }
 
-/** The same for a variable that a function gives another value to, if the statement may have called it. Any part of it can have done so. */
-function later(value: unknown): unknown {
-  const { other } = current();
-  return other === undefined ? value : guess(other, value);
+/**
+ * The same for a variable that a function gives another value to. It takes the parts of the statement that may have called
+ * it, with 0 for the statement itself. What decorators keep on Reflect does not count: they ask for that each time, and
+ * then they add to it.
+ */
+function later(value: unknown, ...places: number[]): unknown {
+  const { parts, numbered } = current();
+  const label = places.flatMap((place) => (place ? [numbered?.get(place)] : parts)).find((one) => one !== undefined && one !== 'reflect-metadata');
+  return label === undefined ? value : guess(label, value);
 }
 
 /** And for what such a function may have changed. */
-const changedLater = (value: unknown): unknown => changed(value, later(value));
+const changedLater = (value: unknown, ...places: number[]): unknown => changed(value, later(value, ...places));
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __dare: dare, __dared: dared });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __dare: dare, __dared: dared });

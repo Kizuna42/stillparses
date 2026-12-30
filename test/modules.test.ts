@@ -77,7 +77,9 @@ export const upper = z.object({ event: z.literal(\`\${prefix}_x\`.toUpperCase())
     const root = repository({ 'a.js': source(zod, 9) }, { 'a.js': source(zod, 5) });
     const missing = json(root, '--base', 'main');
     assert.deepEqual(missing.findings.map(({ schema, code, missing }) => [schema, code, missing]), [['User', '{"name":"aaaaaa"}', []], ['upper', '{"event":"a","name":"aaaaaa"}', ['choice-kit']]]);
-    assert.equal(missing.notChecked[0], 'Schemas from choice-kit, which is not installed: forms, chosen, derived and 5 more');
+    assert.equal(missing.notChecked[0], 'Schemas from choice-kit, which is not installed: forms, chosen, derived and 4 more');
+    // Only the limit of this one is up to the package.
+    assert.deepEqual(json(root, '--base', 'main', '--only', 'filtered').notChecked[0], 'Rules that use choice-kit, which is not installed: filtered');
     // An object like this counts as one, whatever is in it.
     assert.deepEqual(json(root, '--base', 'main', '--only', 'chosen.User').notChecked[0], 'Schemas from choice-kit, which is not installed: chosen');
 
@@ -115,7 +117,7 @@ export const pattern = z.string().regex(new RegExp(\`^v\${base}$\`));
     const root = repository({ 'a.js': source(zod, 9) }, { 'a.js': source(zod, 5) });
     const missing = json(root, '--base', 'main');
     assert.deepEqual([missing.findings, notesOf(missing)], [[], [
-      'Schemas from choice-kit, which is not installed: Team, first, others and 5 more', 'Rules that use choice-kit, which is not installed: file, tag, pattern',
+      'Schemas from choice-kit, which is not installed: Team, first, others and 4 more', 'Rules that use choice-kit, which is not installed: sum, file, tag and 1 more',
     ]]);
     put({ 'node_modules/choice-kit/index.js': 'exports.flags = { on: true };\n' }, root);
     const there = json(root, '--base', 'main');
@@ -201,6 +203,46 @@ export const counted = z.string().max(choices + ${most});
     const payloads: Record<string, string> = { shape: '{"a":"aaaaaa"}', generator: '"b9"', later: '"b9"', literal: '9', counted: '"aaaaaaa"' };
     assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [names.map((name) => name + ' ' + (payloads[name] ?? '"aaaaaa"')), []]);
   }
+});
+
+test('what functions do to a variable of the module when a package has a say in it', () => {
+  const kit = "exports.flags = { wide: false, check(name) { throw new Error(name + ' is off'); } };\n";
+  const narrow = (most: number) => `let most = 100;\nconst narrow = () => { if (!flags.wide) most = ${most}; return 1; }, set = (value) => { most = value; };\n`;
+  const cases: Record<string, (most: number) => string> = {
+    kept: (most) => narrow(most) + 'export const done = narrow();',
+    inside: (most) => narrow(most) + 'export const done = [narrow()];',
+    inSchema: (most) => narrow(most) + 'export const other = z.number().max(narrow());',
+    given: (most) => narrow(most) + `set(flags.wide ? 100 : ${most});`,
+    chosen: (most) => narrow(most) + `export const done = flags.wide ? 1 : set(${most});`,
+    written: (most) => `let most = 100;\nexport const done = flags.wide ? 1 : (most = ${most});`,
+    alias: (most) => narrow(most) + 'const other = narrow;\nother();',
+    instance: (most) => `let most = 100;\nclass Limits { narrow() { if (!flags.wide) most = ${most}; } }\nconst limits = new Limits();\nlimits.narrow();`,
+    awaited: (most) => `const isWide = async () => { await null; return flags.wide; }, one = isWide(), two = isWide();\nconst [isOne] = await Promise.all([one]), most = await two.then((value) => value || isOne ? 100 : ${most});`,
+    rejected: (most) => `let most = 100;\nconst check = async () => { await null; flags.check('wide'); };\ntry { await check(); } catch { most = ${most}; }`,
+  };
+  const files = (most: number) => Object.fromEntries(Object.entries(cases).map(([name, make]) => [name + '.js', `import { z } from 'zod';\nimport { flags } from 'flag-kit';\n${make(most)}\nexport const ${name} = z.string().max(most);\n`]));
+  const root = repository(files(9), files(5));
+  const missing = json(root, '--base', 'main');
+  assert.deepEqual([missing.findings, missing.notChecked.length], [[], 1]);
+  assert.match(missing.notChecked[0]!, /^Rules that use flag-kit, which is not installed: \w+, \w+, \w+ and 8 more$/);
+  put({ 'node_modules/flag-kit/index.js': kit }, root);
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code).sort(), notChecked], [Object.keys(cases).map((name) => name + ' "aaaaaa"').sort(), []]);
+});
+
+test('schemas that a package only seems to have a say in', () => {
+  const cases: Record<string, (most: number) => string> = {
+    empty: (most) => `const get = () => { try { /* later */ } catch {} return ${most}; };\nexport const S = z.string().max(get());`,
+    log: (most) => `const log = (text) => { try { flags.info(text); } catch {} }, field = (name, schema) => { log(name); return schema; };\nexport const S = field('a', z.string().max(${most}));`,
+    text: (most) => `const t = (key) => { try { return flags.t(key); } catch { return key; } }, text = (error) => z.string({ error });\nexport const S = text(t('name')).max(${most});`,
+    again: (most) => `const make = () => { try { const one = z.string().max(${most}); flags.register(one); return one; } catch (cause) { throw new Error('no', { cause }); } };\nexport const S = make();`,
+    seen: (most) => `const seen = new Set(), define = (name, schema) => { if (seen.has(name)) throw new Error('twice'); seen.add(name); return schema; };\nexport const other = define('a', z.string().max(flags.wide ? 1 : 2));\nexport const S = define('b', z.string().max(${most}));`,
+    promise: (most) => `const start = () => Object.assign(Promise.resolve(1), { most: ${most} }), started = start();\nexport const S = z.string().max(started.most);`,
+    rule: (most) => `const limits = { get most() { return Promise.resolve(${most}); } };\nexport const other = z.string().refine((text) => !flags.wide || text !== 'x');\nexport const S = z.string().refine(async (text) => text.length <= await limits.most);`,
+  };
+  const files = (most: number) => Object.fromEntries(Object.entries(cases).map(([name, make]) => [name + '.js', `import { z } from 'zod';\nimport { flags } from 'flag-kit';\n${make(most)}\n`]));
+  const { findings } = json(repository(files(9), files(5)), '--base', 'main', '--only', 'S');
+  assert.deepEqual(findings.filter(({ schema }) => schema === 'S').map(({ file, code, missing }) => [file, code, ...missing].join(' ')).sort(), Object.keys(cases).map((name) => name + '.js "aaaaaa"').sort());
 });
 
 test('a list of choices that Zod can only do with once a package is loaded', () => {

@@ -42,8 +42,14 @@ export interface Questions {
   /** Variables that a statement may give another value to, or change the value of, and that no part of it speaks for. */
   assigned: string[];
   changed: string[];
-  /** The same for the functions that it may call. Whether it does can be up to a stand-in. */
-  later: Effect;
+  /** The same for the functions that it may call, and for what is written to within a part of it. */
+  later: Map<string, Later>;
+}
+
+export interface Later {
+  isAssigned: boolean;
+  /** The numbers of the parts that this depends on. */
+  places: Set<number>;
 }
 
 const FUNCTION = /^(?:FunctionDeclaration|FunctionExpression|ArrowFunctionExpression)$/;
@@ -121,10 +127,11 @@ export function questions(root: Node, code: string, { packages, natives, variabl
   const dropped = new Set([root]);
   /** Functions whose answer is a condition. */
   const judges = new Set<Node>();
-  const effect: Effect = { assigned: new Set(), changed: new Set() };
-  const { assigned, changed } = effect;
-  /** Functions that it may call, by name, and objects that have such functions. */
-  const called = new Set<string>();
+  const [assigned, changed] = [new Set<string>(), new Set<string>()];
+  /** Functions that a node may call, by name, and objects that have such functions. */
+  const called = new Map<Node, string[]>();
+  /** What a node itself does to variables. */
+  const written = new Map<Node, Effect>();
   /** What can run code of the project that has no call around it: a getter, a generator, or a block that goes on after an error. */
   const running = new Set<Node>();
   /** The bodies of getters. Zod can ask for a field long after the statement, so each one keeps track of what has decided about it. */
@@ -178,9 +185,11 @@ export function questions(root: Node, code: string, { packages, natives, variabl
   const define = (target: Node | null, value: Node | null) => void (value && FUNCTION.test(value.type) && known.has(target?.name) && askJudge(value));
   // Nothing is asked in a function before somebody calls it. What a class is called comes from the variable, unless there is a call in between.
   const divide = (node: Node) => void (!FUNCTION.test(node.type) && node.type !== 'ClassExpression' && parts.add(node));
+  /** The same for the node that is being looked at. */
+  let own: Effect;
   const changes = (node: Node) => {
     const { type, name } = rootOf(node);
-    if (type === 'Identifier' && variables.has(name)) changed.add(name);
+    if (type === 'Identifier' && variables.has(name)) own.changed.add(name);
   };
 
   const call = (node: Node, owner: Node | undefined) => {
@@ -188,11 +197,17 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     const name: string | undefined = callee.type === 'MemberExpression' && !callee.computed ? callee.property.name : undefined;
     const [isOut, given] = [isForeign(callee), (node.arguments as Node[]).filter(({ type }) => type !== 'SpreadElement')];
     const full = callee.type === 'Identifier' ? callee.name : callee.object?.name + '.' + name;
-    for (const one of calledBy(node, rootOf)) called.add(one);
+    called.set(node, calledBy(node, rootOf));
+    // What a function of the project is given shows what a stand-in has decided, so that does not count for all that it does.
+    const isOurs = !owner && !isOut && callee.type === 'Identifier' && !isNative(callee);
+    if (isOurs) given.forEach(divide);
     if (node.optional && callee.type === 'Identifier') ask(callee, OWN);
     if (callee.type === 'MemberExpression' && !READ.test(name ?? '')) changes(callee.object);
     // What is written to the console stays as it is.
     if (callee.object?.name !== 'console') for (const one of given) if (one.type === 'Identifier') changes(one);
+    // A promise may have asked for something since its own statement was done.
+    if (/^Promise\.(?:all|allSettled|any|race)$/.test(full)) given.slice(0, 1).forEach((one) => asked.set(one, '__waitEach'));
+    if (!isOut && /^(?:then|catch|finally)$/.test(name ?? '')) askOwner(callee.object, '__wait');
     if (KEYED.test(full)) return given.slice(0, 1).forEach((one) => asked.set(one, '__ownKeys'));
     if (CONVERT.test(full)) return passed.has(node) ? undefined : given.forEach(askEach);
     if (isNative(callee)) given.forEach((one) => ask(one, OWN));
@@ -237,13 +252,16 @@ export function questions(root: Node, code: string, { packages, natives, variabl
       }
     };
 
-    const target = write(node, effect, variables, rootOf);
+    own = { assigned: new Set(), changed: new Set() };
+    const target = write(node, own, variables, rootOf);
     if (target?.type === 'MemberExpression') passed.add(target);
     switch (node.type) {
       case 'FunctionDeclaration':
         return define(node.id, node);
       case 'TryStatement':
-        return void (node.handler && running.add(node));
+        return void (node.handler && node.block.body.length && goesOn(node.handler) && !isShown(node, isForeign) && running.add(node));
+      case 'AwaitExpression':
+        return void asked.set(node.argument, '__wait');
       case 'Property':
       case 'MethodDefinition':
         return void (node.kind === 'get' && getters.add(node.value.body));
@@ -339,6 +357,9 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     const one = waiting.pop()!;
     const parent = all.push(one) - 1;
     visit(one.node, one.owner);
+    if (own!.assigned.size || own!.changed.size) written.set(one.node, own!);
+    for (const name of own!.assigned) assigned.add(name);
+    for (const name of own!.changed) changed.add(name);
     const owner = FUNCTION.test(one.node.type) ? one.node : one.owner;
     const add = (node: Node | null) => void (typeof node?.type === 'string' && waiting.push({ node, parent, owner }));
     for (const key in one.node) {
@@ -349,20 +370,48 @@ export function questions(root: Node, code: string, { packages, natives, variabl
 
   // From the inside out: where there is a question that no smaller part has around it.
   const isOpen = new Array<boolean>(all.length).fill(false);
-  const isPart = (index: number) => isOpen[index]! && parts.has(all[index]!.node);
+  const isPart = (index: number) => isOpen[index]! && parts.has(all[index]!.node) && !asked.has(all[index]!.node);
+  const isTypeOf = ({ operator, argument }: Node) => operator === 'typeof' && argument.type === 'Identifier';
+  for (let index = all.length; index--; ) {
+    const { node: { type, callee, tag }, node, parent } = all[index]!;
+    if (isTypeOf(node) || asked.has(node) || running.has(node) || ((callee ?? tag) && !isForeign(callee ?? tag))) isOpen[index] = true;
+    if (parent >= 0 && isOpen[index] && !isPart(index) && !FUNCTION.test(type)) isOpen[parent] = true;
+  }
+  // From the outside in: which part has to speak for what a node does to variables. The statement itself is number 0.
+  const later = new Map<string, Later>();
+  const places = new Array<number>(all.length).fill(0);
+  const numbered = new Set<number>();
+  const speak = (names: Iterable<string>, isAssigned: boolean, place: number) => {
+    for (const name of names) {
+      const one = later.get(name) ?? { isAssigned, places: new Set() };
+      later.set(name, one);
+      one.isAssigned ||= isAssigned;
+      one.places.add(place);
+      numbered.add(place);
+    }
+  };
+  all.forEach(({ node, parent }, index) => {
+    const place = (places[index] = isPart(index) ? index : (places[parent] ?? 0));
+    if (!place && !isOpen[0]) return;
+    for (const name of called.get(node) ?? []) {
+      const effect = effects.get(name);
+      if (effect) speak(effect.assigned, true, place), speak(effect.changed, false, place);
+    }
+    const own = place ? written.get(node) : undefined;
+    if (own) speak(own.assigned, true, place), speak(own.changed, false, place);
+  });
+
   const ends: Edit[] = [];
   for (let index = all.length; index--; ) {
-    const { node: { type, end, callee, tag, operator, argument }, node, parent } = all[index]!;
-    const isType = operator === 'typeof' && argument.type === 'Identifier';
-    if (isType || asked.has(node) || running.has(node) || ((callee ?? tag) && !isForeign(callee ?? tag))) isOpen[index] = true;
+    const { type, end, argument, block } = all[index]!.node;
+    const { node } = all[index]!;
     // A variable that does not exist has a type, but it cannot be read.
-    if (isType) ends.push({ at: end, text: ',()=>' + argument.name + ')' });
+    if (isTypeOf(node)) ends.push({ at: end, text: ',()=>' + argument.name + ')' });
     if (spread.has(node)) ends.push({ at: end, text: '))' });
     if (getters.has(node) && isOpen[index]) ends.push({ at: end - 1, text: '})' });
-    if (type === 'TryStatement' && running.has(node)) ends.push({ at: node.block.end - 1, text: '}finally{__dared(__tried)}' });
-    if (asked.has(node) || isPart(index)) ends.push({ at: end, text: '))' });
+    if (type === 'TryStatement' && running.has(node)) ends.push({ at: block.end - 1, text: '}finally{__dared(__tried)}' });
+    if (asked.has(node) || isPart(index)) ends.push({ at: end, text: isPart(index) && numbered.has(index) ? '),' + index + ')' : '))' });
     if (spread.has(node)) ends.push({ at: end, text: '))' });
-    if (parent >= 0 && isOpen[index] && !isPart(index) && !FUNCTION.test(type)) isOpen[parent] = true;
   }
   const starts = all.flatMap(({ node }, index): Edit[] => {
     if (getters.has(node) && isOpen[index]) return [{ at: node.start + 1, text: 'return __got(()=>{' }];
@@ -383,9 +432,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     }
     return text + code.slice(done, end);
   };
-  const later: Effect = { assigned: new Set(), changed: new Set() };
   if (!isOpen[0]) return { source, assigned: [], changed: [], later };
-  for (const name of called) join(later, effects.get(name));
   return { source, assigned: [...assigned], changed: [...changed].filter((name) => !assigned.has(name)), later };
 }
 
@@ -395,6 +442,9 @@ export function effectsOf(defined: Iterable<[name: string, node: Node]>, variabl
   const callers = new Map<string, Set<string>>();
   for (const [name, root] of defined) {
     const rootOf = rootFinder();
+    // Another name for the same thing, or an object of a class.
+    const from = /^(?:Identifier|MemberExpression|NewExpression)$/.test(root.type) ? rootOf(root.type === 'NewExpression' ? root.callee : root) : undefined;
+    if (from?.type === 'Identifier') callers.set(from.name, (callers.get(from.name) ?? new Set()).add(name));
     const effect = effects.get(name) ?? { assigned: new Set(), changed: new Set() };
     effects.set(name, effect);
     const waiting = [{ node: root, isInside: false }];
@@ -418,21 +468,40 @@ export function effectsOf(defined: Iterable<[name: string, node: Node]>, variabl
       }
     }
   }
-  const waiting = [...effects.keys()];
-  while (waiting.length) {
-    const name = waiting.pop()!;
-    for (const caller of callers.get(name) ?? []) if (join(effects.get(caller)!, effects.get(name))) waiting.push(caller);
+  for (const kind of ['assigned', 'changed'] as const) {
+    const direct = new Map<string, string[]>();
+    for (const [name, effect] of effects) for (const variable of effect[kind]) direct.set(variable, [...(direct.get(variable) ?? []), name]);
+    for (const [variable, waiting] of direct) {
+      for (const name of waiting) {
+        for (const caller of callers.get(name) ?? []) {
+          const known = effects.get(caller)![kind];
+          if (known.has(variable)) continue;
+          known.add(variable);
+          waiting.push(caller);
+        }
+      }
+    }
   }
   return effects;
 }
 
-/** Adds one to another, and says whether there was something new in it. */
-function join(effect: Effect, other: Effect | undefined): boolean {
-  if (!other || other === effect) return false;
-  const size = effect.assigned.size + effect.changed.size;
-  for (const name of other.assigned) effect.assigned.add(name);
-  for (const name of other.changed) effect.changed.add(name);
-  return effect.assigned.size + effect.changed.size > size;
+/** Whether the code goes on after an error, and not only with another one. */
+function goesOn({ body: { body } }: Node): boolean {
+  return body.at(-1)?.type !== 'ThrowStatement' || body.slice(0, -1).some(({ type }: Node) => !/^(?:ExpressionStatement|VariableDeclaration)$/.test(type));
+}
+
+/**
+ * Whether nothing depends on an error in a block, other than what a package gives. That goes for a call that writes to a
+ * log, and for one like "try { return t(key); } catch { return key; }", where whoever uses it sees a stand-in.
+ */
+function isShown({ block, handler }: Node, isForeign: (node: Node) => boolean): boolean {
+  const valueOf = (node: Node): Node => (node.type === 'AwaitExpression' ? node.argument : node);
+  const last = block.body.at(-1);
+  const isGiven = last.type === 'ReturnStatement' && !!last.argument && isForeign(valueOf(last.argument));
+  const isCall = (one: Node) => one.type === 'ExpressionStatement' && valueOf(one.expression).type === 'CallExpression' && isForeign(valueOf(one.expression));
+  const [first, ...others] = handler.body.body as Node[];
+  if (others.length || (first && !(first.type === 'ReturnStatement' && isGiven))) return false;
+  return (block.body as Node[]).every((one) => isCall(one) || (one === last && isGiven));
 }
 
 /** The names of what a call may run: the function itself, or the object that has it, and functions that it is given. */
