@@ -186,7 +186,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
   // Nothing is asked in a function before somebody calls it. What a class is called comes from the variable, unless there is a call in between.
   const divide = (node: Node) => void (!FUNCTION.test(node.type) && node.type !== 'ClassExpression' && parts.add(node));
   /** The same for the node that is being looked at. */
-  let own: Effect;
+  let own: Effect = { assigned: new Set(), changed: new Set() };
   const changes = (node: Node) => {
     const { type, name } = rootOf(node);
     if (type === 'Identifier' && variables.has(name)) own.changed.add(name);
@@ -199,8 +199,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     const full = callee.type === 'Identifier' ? callee.name : callee.object?.name + '.' + name;
     called.set(node, calledBy(node, rootOf));
     // What a function of the project is given shows what a stand-in has decided, so that does not count for all that it does.
-    const isOurs = !owner && !isOut && callee.type === 'Identifier' && !isNative(callee);
-    if (isOurs) given.forEach(divide);
+    if (!owner && !isOut && callee.type === 'Identifier' && !isNative(callee)) given.forEach(divide);
     if (node.optional && callee.type === 'Identifier') ask(callee, OWN);
     if (callee.type === 'MemberExpression' && !READ.test(name ?? '')) changes(callee.object);
     // What is written to the console stays as it is.
@@ -252,7 +251,6 @@ export function questions(root: Node, code: string, { packages, natives, variabl
       }
     };
 
-    own = { assigned: new Set(), changed: new Set() };
     const target = write(node, own, variables, rootOf);
     if (target?.type === 'MemberExpression') passed.add(target);
     switch (node.type) {
@@ -357,9 +355,12 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     const one = waiting.pop()!;
     const parent = all.push(one) - 1;
     visit(one.node, one.owner);
-    if (own!.assigned.size || own!.changed.size) written.set(one.node, own!);
-    for (const name of own!.assigned) assigned.add(name);
-    for (const name of own!.changed) changed.add(name);
+    if (own.assigned.size || own.changed.size) {
+      written.set(one.node, own);
+      for (const name of own.assigned) assigned.add(name);
+      for (const name of own.changed) changed.add(name);
+      own = { assigned: new Set(), changed: new Set() };
+    }
     const owner = FUNCTION.test(one.node.type) ? one.node : one.owner;
     const add = (node: Node | null) => void (typeof node?.type === 'string' && waiting.push({ node, parent, owner }));
     for (const key in one.node) {
@@ -397,14 +398,13 @@ export function questions(root: Node, code: string, { packages, natives, variabl
       const effect = effects.get(name);
       if (effect) speak(effect.assigned, true, place), speak(effect.changed, false, place);
     }
-    const own = place ? written.get(node) : undefined;
-    if (own) speak(own.assigned, true, place), speak(own.changed, false, place);
+    const effect = place ? written.get(node) : undefined;
+    if (effect) speak(effect.assigned, true, place), speak(effect.changed, false, place);
   });
 
   const ends: Edit[] = [];
   for (let index = all.length; index--; ) {
-    const { type, end, argument, block } = all[index]!.node;
-    const { node } = all[index]!;
+    const { node: { type, end, argument, block }, node } = all[index]!;
     // A variable that does not exist has a type, but it cannot be read.
     if (isTypeOf(node)) ends.push({ at: end, text: ',()=>' + argument.name + ')' });
     if (spread.has(node)) ends.push({ at: end, text: '))' });
