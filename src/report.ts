@@ -73,7 +73,8 @@ export function ignoring(report: Report, entries: string[], forward: boolean): {
   const checked = report.checked.map((one) => {
     const names = namesOf(one.schema);
     const findings = one.comparison.findings.filter(({ path, kind }) => matters([one.schema.file, ...names, ...names.map((name) => name + ':' + path)], forward || kind !== 'accepted'));
-    return { ...one, comparison: { ...one.comparison, findings } };
+    const onesided = one.onesided.length && matters([one.schema.file, ...names]) ? one.onesided : [];
+    return { ...one, onesided, comparison: { ...one.comparison, findings } };
   });
   const [stuck, foreign] = [report.stuck.filter(({ schema }) => matters([schema.file, ...namesOf(schema)])), report.foreign.filter(({ schema }) => matters([schema.file, ...namesOf(schema)]))];
   const [gone, failed] = [report.gone.filter((schema) => matters([schema.file, ...namesOf(schema)])), report.failed.filter(({ file }) => matters([file]))];

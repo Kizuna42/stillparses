@@ -113,7 +113,7 @@ const HELPERS = new Map<string, (code: string) => string>([
 
 function protect(statement: Node, code: string, file: string, names: Names): string | undefined {
   if (statement.directive) return undefined;
-  const attempt = (text: string, names: string[] = []) => 'try { globalThis.__step(); ' + text + ' } catch (__error) { ' + names.map((name) => name + ' = ').join('') + 'globalThis.__lost(' + file + ', __error); }';
+  const attempt = (text: string, names: string[] = []) => 'try { globalThis.__step(); ' + text + ' } catch (__error) { ' + names.map((name) => name + ' = ').join('') + 'globalThis.__lost(' + file + ', __error' + (names.length ? ', ' + JSON.stringify(names) : '') + '); }';
   // See instrument.ts. Each schema is worked out later, like a statement of its own. The code after it is only read.
   if (code.startsWith('globalThis.__stillparses?.(', statement.start)) {
     let [text, done] = ['', statement.start];

@@ -194,6 +194,40 @@ test('the exit code when nothing was compared', () => {
   assert.match(run(removed, '--base', 'main').out, /\n1 schema has no counterpart in the new version\.\n[^]*Schemas that were removed: User\n$/);
 });
 
+test('the exit code when a statement that a schema needs fails in one of the versions only', () => {
+  const user = "import { z } from 'zod';\nimport { words } from './words.ts';\nexport const Name = z.string().refine((name) => !words.includes(name));\nexport const Age = z.number();\n";
+  const [plain, reads] = ["export const words = ['root'];\n", "import { readFileSync } from 'node:fs';\nexport const words = JSON.parse(readFileSync('words.json', 'utf8'));\n"];
+  const between = (older: Files, newer: Files) => repository({ 'user.ts': user, 'words.ts': plain, ...older }, newer);
+  const codeOf = (older: Files, newer: Files) => run(between(older, newer), '--base', 'main').code;
+
+  const root = between({}, { 'words.ts': reads });
+  const { code, out } = run(root, '--base', 'main');
+  assert.equal(code, 2, out);
+  assert.match(out, /^No difference found in 2 schemas .*\nSomething that changed could not be checked, so this ends with exit code 2\.\n/m);
+  assert.match(out, /\n {2}Rules that use words\.ts, where something failed \(it needs to read .*words\.json\): Name\n/);
+  assert.equal(run(root, '--base', 'main', '--only', 'Age').code, 0);
+  assert.equal(run(root, '--base', 'main', '--ignore', 'Name').code, 0);
+  assert.equal(codeOf({ 'words.ts': reads }, { 'words.ts': plain }), 2);
+  // Another statement in there has always failed.
+  const env = "if (!process.env.HOME_PAGE) throw new Error('no page');\nexport const page = new URL(process.env.HOME_PAGE!);\n";
+  assert.equal(codeOf({ 'words.ts': plain + env }, { 'words.ts': reads + env }), 2);
+
+  // If it fails in both, nothing is worse than before, also if it is not the same rule or the file has another name.
+  const more = 'export const more = 1;\n';
+  assert.equal(codeOf({ 'words.ts': reads }, { 'words.ts': reads + more }), 0);
+  assert.equal(codeOf({ 'words.ts': reads }, { 'user.ts': user.replace('z.number()', 'z.number().refine((age) => !words.includes(age))') }), 0);
+  assert.equal(codeOf({ 'words.ts': reads }, { 'words.ts': null, 'list.ts': reads, 'user.ts': user.replace('words.ts', 'list.ts') }), 0);
+  // Two files with the same name in them make esbuild call one of them words2.
+  const both = "import { words as others } from './others.ts';\n" + user.replace('z.number()', 'z.number().refine((age) => !others.includes(age))');
+  assert.equal(codeOf({ 'words.ts': reads }, { 'others.ts': plain, 'user.ts': both }), 0);
+  // It has moved to a file that was there before, or the old version had no use for it yet.
+  const moved = { 'user.ts': user.replace('words.ts', 'others.ts'), 'others.ts': reads + more };
+  assert.equal(codeOf({ 'words.ts': reads, 'others.ts': more }, { ...moved, 'words.ts': more }), 0);
+  assert.equal(codeOf({ 'user.ts': user.replace(/import.*words.*\n/, '').replace(/\.refine.*(?=;)/, ''), 'words.ts': reads }, { 'user.ts': user }), 0);
+  // No schema needs this one.
+  assert.equal(codeOf({}, { 'words.ts': plain + reads.replace('words =', 'other =') }), 0);
+});
+
 test('names and messages of the project do not get to control the terminal', () => {
   const source = (rule: string) => "import { z } from 'zod';\nexport const routes = { '\\x1b[31mred': z.string()" + rule + ' };\n';
   const root = installZod(put({ 'old.ts': source(''), 'new.ts': source(".max(1, '::error::made up')") }));

@@ -223,7 +223,7 @@ function isUnknown(report: Report, { newer, packaged, constants, changed = new S
   // Whatever was in a file that is gone, nothing takes its place. In a package, that may well have another name.
   const isGone = ({ file, now = file, older }: Failure) => !!older && !packaged && !newer.files.includes(now);
   const failed = report.failed.filter((one) => !isGone(one) && [one.file, one.now ?? one.file].some((name) => isAsked(options.only, name)));
-  if (report.stuck.length || report.foreign.some(({ onesided }) => onesided) || failed.some(({ file, now = file }) => changed.has(now))) return true;
+  if (report.stuck.length || report.foreign.some(({ onesided }) => onesided) || report.checked.some(({ onesided }) => onesided.length) || failed.some(({ file, now = file }) => changed.has(now))) return true;
   if (report.checked.some(isCompared)) return false;
   // There was something to compare, or something that may be the same schema under another name.
   if (missed(report) || failed.length || (report.gone.length && report.added.length) || twoFiles) return true;

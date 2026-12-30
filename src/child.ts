@@ -19,7 +19,7 @@ import { actual, apart, decider, made } from './decisions.ts';
 import type { Entry } from './instrument.ts';
 import { isSchema, zodOf, type Issue, type Schema } from './model.ts';
 import { start } from './modules.ts';
-import { isAsked, keyOf, namesAround, pair, type Name, type Named } from './pair.ts';
+import { isAsked, keyOf, namesAround, onesided, pair, type Loss, type Name, type Named } from './pair.ts';
 import { remade, show, showPath } from './show.ts';
 import { aside, blame, deny, explained, messages, origins, standIn, standInLabel } from './stand-in.ts';
 import { isPlain } from './walk.ts';
@@ -76,7 +76,7 @@ declare global {
   var __inherit: (target: object, module: unknown) => void;
   var __zod: Record<string, Record<string, any>>;
   var __zod_globalRegistry: unknown;
-  var __lost: (file: string, error: unknown) => unknown;
+  var __lost: (file: string, error: unknown, names?: string[]) => unknown;
   var __broken: (file: string, reason: string) => unknown;
 }
 
@@ -98,6 +98,8 @@ export interface Result {
   upgraded: boolean;
   /** Its source is the same. */
   untouched: boolean;
+  /** Files with a statement that it needs, and that failed in one of the versions but not in the other one. */
+  onesided: string[];
 }
 
 /** Something that looks like a schema, but comes from a package that was not loaded, or from code that failed. */
@@ -138,6 +140,7 @@ async function work(job: Job): Promise<void> {
   const [failedBefore, failed, lost] = [new Map<string, string>(), new Map<string, string>(), new Map<string, Failure>()];
   const older = await load(job.older, job.avoid, failedBefore, lost);
   const newer = await load(job.newer, job.avoid, failed, lost);
+  const losses = onesided(older.losses, newer.losses, job.renamed);
   globalThis.__absent = standIn;
   loaded = true;
   const unfit = [...[...older.unfit].map(([file, reason]) => ({ file, reason, older: true })), ...[...newer.unfit].map(([file, reason]) => ({ file, reason }))].filter(({ file }) => !job.hopeless.includes(file));
@@ -198,7 +201,7 @@ async function work(job: Job): Promise<void> {
     try {
       const comparison = await compare(older.schema, newer.schema, { recorded, first: wanted?.get(keyOf(schema))?.flatMap(remade), constants: job.constants[schema.file], mentions, most: job.most, time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)), zod: job.zod });
       const upgraded = zodOf(older.schema, job.zod[0]) !== zodOf(newer.schema, job.zod[1]);
-      await tell({ type: 'result', schema, comparison, upgraded, untouched: older.hash === newer.hash });
+      await tell({ type: 'result', schema, comparison, upgraded, untouched: older.hash === newer.hash, onesided: [...new Set(losses.filter(({ label }) => comparison.missing.includes(label)).map(({ file }) => file))] });
     } catch (error) {
       await tell({ type: 'stuck', schema, reason: reasonOf(error) });
     }
@@ -295,23 +298,26 @@ function isolate(): void {
   }
 }
 
-async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; unfit: Map<string, string> }> {
+async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; unfit: Map<string, string>; losses: Loss[] }> {
   // A module gets here before it has given a value to anything, so its schemas have to wait.
   const found = new Map<string, { place: number; entries: Entry[]; lines: number[] }>();
   const places = new Map(files.map((file, index) => [file, index]));
   let place = 0;
   globalThis.__stillparses = (file, entries, lines) => void found.set(file, { place: places.get(file) ?? place, entries, lines });
   const unfit = new Map<string, string>();
+  // A module can run more than once. See modules.ts.
+  const losses = new Map<string, Loss>();
   /** Takes note of what fails first in a file, or first without a package that had decided something. */
   const lose = (one: Failure) => {
     const before = lost.get(one.file);
     if (!before || (before.by !== undefined && one.by === undefined)) lost.set(one.file, one);
   };
   // See forgiving.ts.
-  globalThis.__lost = (file, error) => {
+  globalThis.__lost = (file, error, names = []) => {
     const [origin, by, reason] = [origins.get(error as object), decider(), reasonOf(error)];
     if (origin) unfit.set(origin, reason);
     lose({ file, reason, by });
+    for (const name of names) losses.set(file + '#' + name, { file, name, reason, label: by ?? file });
     return standIn(by ?? file);
   };
   // Files that esbuild could not compile.
@@ -377,7 +383,7 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
   }
   // Two on one line can have the same name, and even the same source. What they were before can still differ.
   for (const some of Map.groupBy(schemas, (one) => keyOf({ ...one, id: one.hash })).values()) some.forEach((one, index) => (one.id = one.hash + (index ? '-' + index : '')));
-  return { schemas, foreign, local, unfit };
+  return { schemas, foreign, local, unfit, losses: [...losses.values()] };
 }
 
 /** Takes a schema, or those in an object of schemas. What a package has decided about, or something that failed, counts as foreign. */

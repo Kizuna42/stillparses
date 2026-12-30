@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Schema } from '../src/model.ts';
-import { pair, type Named } from '../src/pair.ts';
+import { onesided, pair, type Loss, type Named } from '../src/pair.ts';
 
 let line = 1;
 const named = (file: string, name: string, hash = '', schema = {} as Schema): Named => ({ file, name, hash, schema, line: line++ });
@@ -47,3 +47,15 @@ test('one schema under two names is one pair, and not gone if one name goes away
 });
 
 test('removed or renamed, which only a reader can tell', () => check([named('a.ts', 'A')], [named('a.ts', 'B')], [], [0], [0]));
+
+test('variables that only one of the versions had to do without', () => {
+  const loss = (file: string, name: string, reason = file + name): Loss => ({ file, name, reason, label: file });
+  const left = (older: Loss[], newer: Loss[], renamed = {}) => onesided(older, newer, renamed).map(({ file, name }) => file + '#' + name);
+  assert.deepEqual(left([loss('a.ts', 'A')], [loss('a.ts', 'A'), loss('a.ts', 'B'), loss('b.ts', 'A')]), ['a.ts#B', 'b.ts#A']);
+  assert.deepEqual(left([loss('a.ts', 'A'), loss('a.ts', 'B')], []), ['a.ts#A', 'a.ts#B']);
+  assert.deepEqual(left([loss('a.ts', 'A', 'one')], [loss('a.ts', 'A2', 'two')]), []);
+  assert.deepEqual(left([loss('a.ts', 'A1')], [loss('a.ts', 'A1'), loss('a.ts', 'A2')]), ['a.ts#A2']);
+  assert.deepEqual(left([loss('old.ts', 'A', 'one')], [loss('new.ts', 'A', 'two')], { 'new.ts': 'old.ts' }), []);
+  // For the same reason, each one stands for one other.
+  assert.deepEqual(left([loss('a.ts', 'A', 'one')], [loss('b.ts', 'B', 'one'), loss('b.ts', 'C', 'one')]), ['b.ts#C']);
+});
