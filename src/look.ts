@@ -328,14 +328,16 @@ type Side = [Model, Steps];
  * The same for a key of a record or of a map, and the value that it has there. An issue does not say which of the two it is
  * about. Without a value, the key is one that the reader wants, and that the writer may want as well.
  */
-function isUncertain(key: unknown, value: unknown, { code, there }: Issue, written: Steps[number] | undefined, step: Steps[number] | undefined): boolean {
+function isUncertain(key: unknown, value: unknown, { code, there, rule, issues }: Issue, written: Steps[number] | undefined, step: Steps[number] | undefined): boolean {
   // This one is about something in the value.
   if (there === STRANGER) return false;
   const [ours, theirs] = [keysOf(written), keysOf(step)];
   const isUnsure = (model: Model | undefined) => doubtsOf(model).some(isRaised);
   // The schema for the keys takes any if a stand-in is one of them. But then Zod still looks for the others in a list.
   if (code === 'unrecognized_keys') return isUnsure(ours) || isUnsure(theirs);
-  return !isMatched(doubtsOf(ours), doubtsOf(theirs)) && isAboutKey(key, value, step);
+  // Zod 4 has one issue for the key, with those of its rules inside. One rule that is known to differ is enough.
+  const culprits = code === 'invalid_key' && Array.isArray(issues) && issues.length ? (issues as Issue[]).map((one) => one.rule) : [rule];
+  return !culprits.some((culprit) => isMatched(doubtsOf(ours), doubtsOf(theirs), culprit)) && isAboutKey(key, value, step);
 }
 
 /** Whether an issue is about the key and not about the value, as far as anybody can tell. */

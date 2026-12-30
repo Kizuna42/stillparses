@@ -232,6 +232,13 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     silent.push([z.string().max(limit), z.string().max(9).refine((text: string) => !isTaken(text))], [z.string().max(limit), z.string().max(9).min(limit)]);
     if (z !== z3) silent.push([z.string().overwrite(clean).max(5), z.string().overwrite(clean).max(3)]);
     for (const [index, [older, newer]] of silent.entries()) assert.deepEqual((await run(older, newer)).findings, [], String(index));
+    // The same for two keys of a record. A limit next to that rule is another matter.
+    const keys = (text: any, rule: (text: string) => boolean) => z.record(text.refine(rule), z.number());
+    const older = keys(z.string(), (text) => !isTaken(text));
+    const found = async (newer: unknown) => (await run(older, newer, { recorded: [{ '': 1, a: 1 }] })).findings.map(({ kind, path }) => kind + ' ' + path);
+    assert.deepEqual(await found(keys(z.string(), (text) => text.length > 0 && !isTaken(text))), []);
+    assert.deepEqual(await found(keys(z.string().min(1), (text) => !isTaken(text))), ['rejected *']);
+    assert.deepEqual(await found(keys(z.string().min(1), (text) => text.length > 0 && !isTaken(text))), ['rejected *']);
   });
 
   test(version + ': nor what an option of a union does that was not loaded', async () => {
