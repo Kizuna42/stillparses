@@ -21,7 +21,7 @@ console.log('| Repository | Modules | Did not load | Schemas | Compared | With a
 const sums = [0, 0, 0, 0, 0, 0, 0];
 for (const line of readFileSync(list, 'utf8').split('\n')) {
   const [name, from, to] = line.trim().split(/\s+/);
-  if (!name || !from || !to) continue;
+  if (!name || !from || !to || !name.includes('infisical')) continue;
   const root = resolve(directory, name.replace('/', '__'));
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
   if (!existsSync(root)) {
@@ -45,6 +45,7 @@ for (const line of readFileSync(list, 'utf8').split('\n')) {
     const row = numbers(report, seconds);
     row.forEach((value, index) => (sums[index]! += value));
     print(name, row);
+    for (const { schema, from, parts = [] } of report.foreign) if (parts.length > 3) console.log(['OBJECT', schema.file + ':' + schema.line, schema.name, from, parts.length, parts.slice(0, 3)].join(' '));
     appendFileSync(results, JSON.stringify({ name, from, to, seconds: Math.round(seconds * 10) / 10, files: newer.files.length, ...details(report) }) + '\n');
   } catch (error) {
     console.log('| ' + name + ' | ' + String(error).slice(0, 500) + ' |');
