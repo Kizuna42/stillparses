@@ -3,14 +3,14 @@ import { isBuiltin } from 'node:module';
 
 const LABEL = Symbol.for('stillparses.stand-in');
 
-/** Behind the name in a label, this can say which statement failed, as nobody needs all of those in a file. Only the name is for people. */
+/** Behind the name in a label, this can say which variable has no value, as nobody needs all of those in a file. Only the name is for people. */
 const MARK = '\0';
 const failures = new Map<string, string>();
 
-/** The label for what a statement should have defined. It is the same in both versions if the statement is. */
-export function labelFor(name: string, statement: string): string {
-  const number = failures.get(statement) ?? String(failures.size);
-  failures.set(statement, number);
+/** The label for a variable whose statement failed. It is the same in both versions if the variable is. */
+export function labelFor(name: string, variable: string): string {
+  const number = failures.get(variable) ?? String(failures.size);
+  failures.set(variable, number);
   return name + MARK + number;
 }
 

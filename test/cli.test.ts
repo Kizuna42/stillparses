@@ -228,6 +228,9 @@ test('the exit code when a statement that a schema needs fails in one of the ver
   const url = (name: string) => 'export const ' + name + ' = new URL(process.env.' + name.toUpperCase() + '!).host;\n';
   assert.equal(codeOf({ 'words.ts': url('words') }, { 'words.ts': url('words') + url('page') }), 0);
   assert.equal(codeOf({ 'words.ts': plain + url('page') }, { 'words.ts': url('words') }), 2);
+  const two = (names: string) => reads.replace('words =', '{ ' + names + ' } =');
+  assert.equal(codeOf({ 'words.ts': two('words, page') }, { 'words.ts': two('words') }), 0);
+  assert.equal(codeOf({ 'words.ts': plain + two('page') }, { 'words.ts': two('page, words') }), 2);
   // The label goes through a text and a pattern as well.
   const pattern = user.replace('!words.includes(name)', 'new RegExp(words.join()).test(name)').replace('./words.ts', './src/words.ts');
   const inside = between({ 'user.ts': pattern, 'src/words.ts': plain }, { 'src/words.ts': reads });

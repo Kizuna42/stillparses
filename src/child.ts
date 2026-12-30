@@ -76,7 +76,7 @@ declare global {
   var __inherit: (target: object, module: unknown) => void;
   var __zod: Record<string, Record<string, any>>;
   var __zod_globalRegistry: unknown;
-  var __lost: (file: string, error: unknown, names?: string[], code?: string) => unknown;
+  var __lost: (file: string, error: unknown, name?: string, code?: string) => unknown;
   var __broken: (file: string, reason: string) => unknown;
 }
 
@@ -315,13 +315,14 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
     if (!before || (before.by !== undefined && one.by === undefined)) lost.set(one.file, one);
   };
   // See forgiving.ts.
-  globalThis.__lost = (file, error, names = [], code = '') => {
+  globalThis.__lost = (file, error, name, code = '') => {
     const [origin, first, reason] = [origins.get(error as object), decider(), reasonOf(error)];
     const by = first === undefined ? undefined : nameIn(first);
     if (origin) unfit.set(origin, reason);
     lose({ file, reason, by });
-    const label = names.length ? labelFor(by ?? file, file + '#' + names) : first ?? file;
-    for (const name of names) losses.set(file + '#' + name, { file, name, code, label });
+    if (name === undefined) return standIn(first ?? file);
+    const label = labelFor(by ?? file, file + '#' + name);
+    losses.set(file + '#' + name, { file, name, code, label });
     return standIn(label);
   };
   // Files that esbuild could not compile.
