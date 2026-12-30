@@ -90,7 +90,6 @@ function details(report: Report) {
     barren: names(checked.filter(({ comparison }) => !comparison.same && !comparison.accepted)),
     missing: [...new Set(checked.flatMap(({ comparison }) => comparison.missing))],
     partly: names(checked.filter(({ comparison }) => comparison.missing.length)),
-    every: checked.flatMap(({ schema, comparison: { findings, missing } }) => findings.map(({ kind, path, reason, short }) => ({ kind, schema: schema.name, file: schema.file, line: schema.line, path, reason: reason.slice(0, 150), payload: short.slice(0, 300), missing }))),
     found: troubles(checked).map(({ kind, schema, path, reason, short, also }) => ({ kind, schema: schema.name, file: schema.file, path, reason: reason.slice(0, 200), payload: short.slice(0, 400), also: also.length })),
   };
 }
