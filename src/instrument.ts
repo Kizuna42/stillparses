@@ -1,7 +1,7 @@
 import { parse } from 'acorn';
 import { transform, type Loader } from 'esbuild';
 import { hash } from 'node:crypto';
-import { SourceMap } from 'node:module';
+import { isBuiltin, SourceMap } from 'node:module';
 import { basename, extname } from 'node:path';
 
 type Node = { type: string; start: number; end: number } & Record<string, any>;
@@ -18,6 +18,18 @@ export const DERIVE: ReadonlySet<string> = new Set((
 /** The ones that are telling enough to try on a name that may or may not be a schema. */
 const TELLING = new Set('extend safeExtend merge pick omit partial deepPartial required strict strip passthrough catchall superRefine nullish optional nullable'.split(' '));
 
+/** Those that a promise, a list, a text or a server has as well. */
+export const VAGUE = /^(?:catch|includes|normalize|register|with)$/;
+
+/** Those that every text has, or that only document something, as the ones of tRPC do as well. They do not tell what they are called on. */
+const SILENT = /^(?:trim|toLowerCase|toUpperCase|startsWith|endsWith|includes|normalize|meta|describe|openapi)$/;
+
+/** Packages with methods of the same names, such as semver.gt(), faker.internet.url() and test.describe(). */
+export const OTHERS = /^(?:semver|@?faker(?:-js)?(?:\/.*)?|@playwright\/test)$/;
+
+/** More packages with such methods, none of which makes a schema of Zod. */
+const TOOLS = /^(?:lodash(?:-es|[./].*)?|underscore|ramda|remeda|es-toolkit|d3(?:-.*)?|dayjs|moment|luxon|date-fns|joi|yup|valibot|superstruct|effect(?:\/.*)?|@effect\/.*)$/;
+
 /** The ones that run a schema. */
 const USE = /^(?:parse|decode|encode|safeParse|safeDecode|safeEncode)(?:Async)?$/;
 
@@ -31,8 +43,15 @@ const BLOCK = /^(?:BlockStatement|ForStatement|ForInStatement|ForOfStatement|Swi
  * What a module hands over for one schema, or for a variable that may hold one. "hash" is of its source, "likely" says that
  * it looks like a schema, "own" that it is what a variable holds and not a copy of a schema that stands in the code, and
  * "code" gives the functions in it and what these use, or is null if this is just another name for something.
+ *
+ * "base" gives what has to be a schema for this to be one, as Email in Email.max(9). Without that, this is something else that
+ * has such a method, and must not be evaluated. "within" has the same for what this is an argument of. If one of these is a
+ * schema, this is a part of another one that is handed over as well.
  */
-export type Entry = [name: string, line: number, hash: string, likely: boolean, own: boolean, get: () => unknown, code?: (() => unknown[]) | null];
+export type Entry = [name: string, line: number, hash: string, likely: boolean, own: boolean, get: () => unknown, code?: (() => unknown[]) | null, base?: () => unknown, within?: (() => unknown)[]];
+
+/** The line of a schema that depends on the function around it. For the rest see Entry. */
+export type Line = number | [line: number, base: (() => unknown) | undefined, within: (() => unknown)[]];
 
 interface Found {
   name: string;
@@ -41,7 +60,12 @@ interface Found {
   node: Node;
   /** What to evaluate. */
   text: string;
+  /** See Entry. */
+  base?: string;
+  within?: string[];
 }
+
+type Local = Pick<Found, 'node' | 'base' | 'within'>;
 
 /**
  * Lets a module hand over every schema in it: the named ones, and those written in the middle of a route, a procedure or
@@ -68,16 +92,23 @@ export async function instrument(source: string, file: string, name: string): Pr
   const names = new Set([...declared(program)].filter((one) => !roots.has(one)));
   // Helpers of the compiler come from nowhere.
   const lineOf = (node: Node) => originOf(node)?.line;
-  const entries = schemas.flatMap(({ name, likely, own, node, text }) => {
+  const given = (text: string) => '() => (' + text + ')';
+  const entries = schemas.flatMap(({ name, likely, own, node, text, base, within = [] }) => {
     const line = lineOf(node);
     if (line === undefined) return [];
     const functions = hidden(node, code, names);
-    return '[' + [JSON.stringify(name), line, JSON.stringify(hash('sha1', code.slice(node.start, node.end)).slice(0, 12)), likely, own, '() => (' + text + ')', ...(node.type === 'Identifier' ? ['null'] : functions ? ['() => [' + functions + ']'] : [])].join(', ') + ']';
+    const parts = [JSON.stringify(name), line, JSON.stringify(hash('sha1', code.slice(node.start, node.end)).slice(0, 12)), likely, own, given(text), node.type === 'Identifier' ? 'null' : functions && '() => [' + functions + ']', base && given(base), within.length ? '[' + within.map(given).join(', ') + ']' : ''];
+    return '[' + parts.slice(0, parts.findLastIndex((one) => one !== undefined && one !== '') + 1).map((one) => (one === undefined || one === '' ? 'undefined' : one)).join(', ') + ']';
+  });
+  const lines = local.flatMap(({ node, base, within = [] }) => {
+    const line = lineOf(node);
+    if (line === undefined) return [];
+    return base || within.length ? '[' + [line, base ? given(base) : 'undefined', '[' + within.map(given).join(', ') + ']'].join(', ') + ']' : line;
   });
   const itself = entries.some((entry) => entry.includes(ITSELF)) ? 'import * as ' + ITSELF + ' from ' + JSON.stringify('./' + basename(file)) + ';' : '';
   // All in the first line, so that the others keep their numbers.
   const start = source.startsWith('#!') ? source.indexOf('\n') + 1 : 0;
-  return source.slice(0, start) + itself + 'globalThis.__stillparses?.(' + JSON.stringify(name) + ', [' + entries.join(', ') + '], ' + JSON.stringify(local.map(lineOf).filter((line) => line !== undefined)) + ');' + source.slice(start);
+  return source.slice(0, start) + itself + 'globalThis.__stillparses?.(' + JSON.stringify(name) + ', [' + entries.join(', ') + '], [' + lines.join(', ') + ']);' + source.slice(start);
 }
 
 /** Where each line of a text starts. */
@@ -113,14 +144,17 @@ export function loaderFor(file: string): Loader {
 }
 
 /** "sourceOf" gives the source from where a node comes from up to its end. */
-function find(program: Node, code: string, sourceOf: (node: Node) => string): { schemas: Found[]; local: Node[] } {
+function find(program: Node, code: string, sourceOf: (node: Node) => string): { schemas: Found[]; local: Local[] } {
   const roots = zodNames(program);
   const schemas: Found[] = [];
-  const local: Node[] = [];
+  const local: Local[] = [];
   /** Zod, and the variables that seem to hold a schema. */
   const known = new Set(roots.keys());
+  /** Everything else that the module has. Any of it can hold a schema. */
+  const others = new Set([...declared(program)].filter((one) => !roots.has(one)));
+  const imported = importedNames(program);
   /** What a variable can be another name for. */
-  const names = new Set([...declared(program)].filter((one) => !roots.has(one)));
+  const names = new Set(others);
 
   // Anything that has a value can hold a schema, or an object of schemas.
   const add = (name: string, node: Node, text = name) => {
@@ -130,7 +164,7 @@ function find(program: Node, code: string, sourceOf: (node: Node) => string): { 
     // Zod itself is no schema, and neither is anything global.
     const isAlias = node.type === 'Identifier';
     if (isAlias && !names.has(node.name)) return void names.delete(name);
-    const isSchema = isAlias ? known.has(node.name) || /schema/i.test(node.name) : chainOf(node, roots) === node && isLikely(node, known);
+    const isSchema = isAlias ? known.has(node.name) || /schema/i.test(node.name) : chainOf(node, roots, others) === node && isLikely(node, known, imported);
     if (isSchema) known.add(name);
     schemas.push({ name, likely: /schema/i.test(name) || isSchema, own: true, node, text });
   };
@@ -173,13 +207,18 @@ function find(program: Node, code: string, sourceOf: (node: Node) => string): { 
     isThis: (node) => /^this\b/.test(sourceOf(node)),
   };
 
-  const visit = (node: Node, around: Node[]) => {
+  // "within" is for the schemas in here that can be compared, and "beside" for the lines of the others. See Entry.
+  const visit = (node: Node, around: Node[], within: string[] = [], beside = within) => {
     const outer = around.at(-1);
     // A longer chain is looked at before its parts.
-    const schema = chainOf(node, roots);
-    if (schema) {
+    const certain = chainOf(node, roots);
+    const schema = certain ?? chainOf(node, roots, others);
+    // A parameter can have the name of something that the module has.
+    if (schema && (certain || !around.some((one) => (FUNCTION.test(one.type) || BLOCK.test(one.type)) && startsWith(schema, declared(one))))) {
       const after = [...links(node, schema)];
-      const visitArguments = (some: Iterable<Node>) => [...some].forEach((link) => (link.arguments ?? []).forEach((one: Node) => visit(one, [...around, link])));
+      const base = certain ? undefined : baseOf(schema);
+      const text = base && code.slice(base.start, base.end);
+      const visitArguments = (some: Iterable<Node>, ...how: string[][]) => [...some].forEach((link) => (link.arguments ?? []).forEach((one: Node) => visit(one, [...around, link], ...(how.length ? how : [within, beside]))));
       const names = after.map(({ property }) => property?.name);
       const isUsed = names.some((name) => USE.test(name));
       const isProperty = node.type === 'MemberExpression';
@@ -188,33 +227,116 @@ function find(program: Node, code: string, sourceOf: (node: Node) => string): { 
       if (isProperty && !isUsed && (names.includes('shape') ? isInVariable(around) : !startsWith(node, roots))) return visitArguments(links(node));
       // A module-level variable has been added by its name already, unless it is for what the schema returns.
       const isVariable = outer?.type === 'VariableDeclarator' && outer.id.type === 'Identifier' && !isProperty && !isUsed;
-      if (isVariable && !around.some(({ type }) => BLOCK.test(type) || FUNCTION.test(type))) return;
-      if (isClosed(schema, around)) schemas.push({ name: nameOf(around, node, naming) || 'schema', likely: isLikely(schema, known), own: false, node: schema, text: code.slice(schema.start, schema.end) });
+      const isOwn = isVariable && !around.some(({ type }) => BLOCK.test(type) || FUNCTION.test(type));
+      if (isOwn && !text) return;
+      const isFree = isClosed(schema, around);
+      if (text) {
+        // Something else than a schema can have such a method, and then there may be schemas in what it is given.
+        if (!isOwn && outer?.type !== 'ExportDefaultDeclaration') {
+          if (isFree) schemas.push({ name: nameOf(around, node, naming) || 'schema', likely: isLikely(schema, known, imported), own: false, node: schema, text: code.slice(schema.start, schema.end), base: text, within });
+          else local.push({ node: schema, base: text, within: beside });
+        }
+        visitArguments(links(schema), isFree ? [...within, text] : within, [...beside, text]);
+      } else if (isFree) schemas.push({ name: nameOf(around, node, naming) || 'schema', likely: isLikely(schema, known, imported), own: false, node: schema, text: code.slice(schema.start, schema.end), within });
       else {
         // Some of its fields can still be compared. The others need no line of their own.
         const count = local.length;
         if (isProperty) visitArguments(links(schema));
         local.length = count;
-        local.push(schema);
+        local.push({ node: schema, within: beside });
       }
       // There may be more schemas after this one, as in schema.parse(other.parse(input)).
       visitArguments(after);
       return;
     }
-    for (const child of children(node)) visit(child, [...around, node]);
+    // What a function does with a schema is not a part of the one that the function is given to, as in User.transform((user) => Name.parse(user.name)).
+    const isCode = FUNCTION.test(node.type);
+    for (const child of children(node)) visit(child, [...around, node], isCode ? [] : within, isCode ? [] : beside);
   };
   for (const statement of program.body as Node[]) visit(statement, []);
   return { schemas, local };
 }
 
 /** Lodash has pick() and merge() too, and the plugins of an editor can be extended. "known" has names that tell what it is about. */
-function isLikely(schema: Node, known: Set<string>): boolean {
-  const method = schema.callee.property?.name;
-  const [first] = schema.arguments as Node[];
+function isLikely(schema: Node, known: ReadonlySet<string>, imported: ReadonlyMap<string, Origin>): boolean {
+  const base = baseOf(schema);
+  const origin = imported.get(([...links(base)].at(-1)?.object ?? base).name);
+  if (origin === 'tool') return false;
+  if (isTelling(schema)) return true;
+  if (namesIn(schema).used.some((name) => known.has(name) || /schema/i.test(name) || /^[zZ][A-Z]/.test(name))) return true;
+  // What another module has can be a schema, but not the whole module.
+  if (!origin || (base.type === 'Identifier' && origin === 'module')) return false;
+  const start = [...links(schema)].findLast(({ type }) => type === 'CallExpression')!;
+  const [given, ...rest] = start.arguments as Node[];
+  const isValue = (one: Node | undefined) => /^(?:Identifier|CallExpression|MemberExpression)$/.test(one?.type ?? '');
+  switch (start.callee.property.name) {
+    case 'extend':
+      return !rest.length && given?.type === 'ObjectExpression' && given.properties.some(({ value }: Node) => isValue(value)) && given.properties.every(({ type, value }: Node) => type === 'SpreadElement' || isValue(value));
+    case 'merge':
+      return !rest.length && isValue(given);
+    case 'optional':
+    case 'nullable':
+      return !given;
+    case 'catch':
+      // A promise is given a function.
+      return /^(?:Literal|TemplateLiteral|ObjectExpression|ArrayExpression)$/.test(given?.type ?? '');
+    case 'pipe':
+      // A stream is given what a function makes for it. Schemas of Zod in there have been found above.
+      return !rest.length && /^(?:Identifier|MemberExpression)$/.test(given?.type ?? '');
+    default:
+      // Something has to come after a method that says nothing.
+      return isTelling(start) || (!VAGUE.test(start.callee.property.name) && derives(start) && [...links(schema)].some(({ callee }) => callee && !SILENT.test(callee.property.name)));
+  }
+}
+
+/** Whether a call of a method can hardly be meant for anything else than a schema. */
+function isTelling({ callee, arguments: [first] }: Node): boolean {
+  const method = callee.property?.name;
   if (/^(?:safeExtend|superRefine|deepPartial|passthrough|catchall|nullish)$/.test(method)) return true;
   if (/^(?:partial|required|strict|strip)$/.test(method) && !first) return true;
-  if (/^(?:pick|omit|partial|required)$/.test(method) && first?.type === 'ObjectExpression' && first.properties.every(({ value }: Node) => value?.value === true)) return true;
-  return namesIn(schema).used.some((name) => known.has(name) || /schema/i.test(name) || /^[zZ][A-Z]/.test(name));
+  return /^(?:pick|omit|partial|required)$/.test(method) && first?.type === 'ObjectExpression' && first.properties.every(({ value }: Node) => value?.value === true);
+}
+
+/** What the first method of a chain is called on, as User.shape.name in User.shape.name.max(9).optional(). */
+function baseOf(chain: Node): Node {
+  const { callee } = [...links(chain)].findLast(({ type }) => type === 'CallExpression')!;
+  return callee.object ?? callee;
+}
+
+/** Whether a call of a method can be one that makes a schema out of another one. Many other things have methods of these names. */
+function derives({ callee, arguments: given }: Node): boolean {
+  const method: string = callee.property.name;
+  const [first] = given as Node[];
+  const isFixed = /^(?:Literal|TemplateLiteral)$/.test(first?.type ?? '');
+  if (!DERIVE.has(method) || TELLING.has(method)) return false;
+  if (CODE.test(method)) return !!first && !isFixed && !/^(?:Object|Array)Expression$/.test(first.type);
+  if (/^(?:and|or|pipe|rest)$/.test(method)) return given.length === 1 && !isFixed;
+  if (/^(?:array|keyof|unwrap)$/.test(method)) return !first;
+  if (/^(?:default|prefault|catch|register|with)$/.test(method)) return !!first;
+  // A log can have steps with a text.
+  if (/^(?:step|multipleOf|gte?|lte?|min|max|length|size)$/.test(method) && (typeof first?.value === 'string' || first?.type === 'TemplateLiteral')) return false;
+  // An animation has a duration in milliseconds, and a schema for one in a text only has options.
+  if (/^(?:date|time|datetime|duration)$/.test(method) && typeof first?.value === 'number') return false;
+  return given.length < 3 && given.every(({ type }: Node) => !FUNCTION.test(type) && (type !== 'ArrayExpression' || /^(?:extract|exclude)$/.test(method)));
+}
+
+/** What an imported name stands for: a whole module, a part of one, or something from a package that has no schemas of Zod. */
+type Origin = 'module' | 'part' | 'tool';
+
+/** The names of what a module gets from others. */
+function importedNames(program: Node): Map<string, Origin> {
+  const names = new Map<string, Origin>();
+  const originOf = ({ value }: Node, isWhole: boolean) => (typeof value === 'string' && (isBuiltin(value) || OTHERS.test(value) || TOOLS.test(value)) ? 'tool' : isWhole ? 'module' : 'part');
+  for (const node of program.body as Node[]) {
+    if (node.type === 'ImportDeclaration') for (const { type, local } of node.specifiers) names.set(local.name, originOf(node.source, type === 'ImportNamespaceSpecifier'));
+    const declaration = node.type === 'ExportNamedDeclaration' ? node.declaration : node;
+    if (declaration?.type !== 'VariableDeclaration') continue;
+    for (const { id, init } of declaration.declarations) {
+      const from = init?.type === 'AwaitExpression' && init.argument.type === 'ImportExpression' ? init.argument.source : init?.callee?.name === 'require' ? init.arguments[0] : undefined;
+      if (from) for (const name of bound(id)) names.set(name, originOf(from, id.type === 'Identifier'));
+    }
+  }
+  return names;
 }
 
 /** Local names of everything imported from Zod, and of anything called z, each with what it is called over there. */
@@ -250,8 +372,11 @@ function startsWith(chain: Node, names: { has(name: string): boolean }): boolean
   return names.has((first.callee ?? first.object).name);
 }
 
-/** The schema that a chain of calls builds, without a final .parse(), .shape or anything else that is not a schema. */
-function chainOf(node: Node, roots: Map<string, string>): Node | undefined {
+/**
+ * The schema that a chain of calls builds, without a final .parse(), .shape or anything else that is not a schema. "others"
+ * are names that can hold anything, so what begins with one is only a schema if that is one.
+ */
+function chainOf(node: Node, roots: Map<string, string>, others?: ReadonlySet<string>): Node | undefined {
   const calls: { node: Node; method: string }[] = [];
   let here = node;
   for (;;) {
@@ -273,7 +398,7 @@ function chainOf(node: Node, roots: Map<string, string>): Node | undefined {
   if (here.type === 'Identifier' || here.type === 'CallExpression') {
     const first = calls.length - 1;
     const fromZod = here.type === 'CallExpression' || roots.has(here.name);
-    if (!fromZod && !TELLING.has(calls[first]!.method)) return undefined;
+    if (!fromZod && !TELLING.has(calls[first]!.method) && !(others?.has(here.name) && derives(calls[first]!.node))) return undefined;
     // Keep the part of the chain up to the first method that does not give a schema.
     let last = fromZod ? first : first + 1;
     while (last > 0 && DERIVE.has(calls[last - 1]!.method)) last--;

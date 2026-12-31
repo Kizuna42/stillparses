@@ -17,6 +17,8 @@ export interface Outcome {
   foreign: Foreign[];
   /** Where the schemas are that depend on values from the function around them. */
   local: string[];
+  /** Schemas that are a part of another one, which was compared as a whole. */
+  covered: Name[];
   results: Result[];
   stuck: Stuck[];
   /** Modules of packages that failed. If there are any, nothing has been compared yet. */
@@ -45,7 +47,7 @@ export interface Resources {
 
 /** Compares the schemas of two compiled versions in some child processes. */
 export async function run(job: Omit<Job, 'share' | 'avoid' | 'skip' | 'uncounted'>, resources: Resources, report: (done: number, total: number) => void = () => {}): Promise<Outcome> {
-  const outcome: Outcome = { failed: [], lost: [], gone: [], added: [], foreign: [], local: [], results: [], stuck: [], unfit: [] };
+  const outcome: Outcome = { failed: [], lost: [], gone: [], added: [], foreign: [], local: [], covered: [], results: [], stuck: [], unfit: [] };
   const seen = new Map<string, Name>();
   const left = () => {
     const done = new Set([...outcome.results, ...outcome.stuck].map(({ schema }) => keyOf(schema)));
