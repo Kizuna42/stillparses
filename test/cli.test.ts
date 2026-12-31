@@ -165,6 +165,68 @@ export const shape = z.object({ id: z.string()${shape} }).shape;
   }
 });
 
+test('a variable that is another name for a schema', () => {
+  for (const zod of ['zod', 'zod/v3']) {
+    const head = `import { z } from '${zod}';\n`;
+    const events = head + 'export const V1 = z.object({ id: z.string() });\nexport const V2 = V1.extend({ at: z.number() });\n';
+    const both = (name: string) => ({
+      'events.ts': events,
+      'variable.ts': events + `export const Event = ${name};\n`,
+      'default.ts': events + `export default ${name};\n`,
+      'parts.ts': events + `const [one, two] = [{ body: V1 }, { body: V2 }];\nexport const { body } = ${name === 'V1' ? 'one' : 'two'};\n`,
+      'cast.ts': events + `export const Event = ${name} as z.ZodType;\n`,
+      'imported.ts': head + `import { V1, V2 } from './events';\nexport const id = z.string();\nexport const Event = ${name};\n`,
+      'list.ts': events + `export { ${name} as Event };\n`,
+    });
+    const root = installZod(put({ ...prefixed('a', both('V1')), ...prefixed('b', both('V2')) }));
+    assert.deepEqual(brief(json(root, 'a', 'b')), [
+      'rejected Event cast.ts:4 at {"id":"a"}',
+      'rejected Event imported.ts:4 at {"id":"a"}',
+      'rejected Event list.ts:4 at {"id":"a"}',
+      'rejected Event variable.ts:4 at {"id":"a"}',
+      'rejected body parts.ts:5 at {"id":"a"}',
+      'rejected default default.ts:4 at {"id":"a"}',
+    ], zod);
+    assert.equal(run(root, 'a/variable.ts', 'b/variable.ts').code, 1);
+  }
+});
+
+test('a schema that becomes another name, one with several names, and other names for something else', () => {
+  const root = installZod(put({
+    'a/update.ts': "import { z } from 'zod';\nexport const Base = z.object({ id: z.string() });\nexport const Update = Base.extend({ n: z.number() });\n",
+    'b/update.ts': "import { z } from 'zod';\nexport const Base = z.object({ id: z.string() });\nexport const Update = Base;\n",
+    'a/several.ts': "import { z } from 'zod';\nexport { User as Person };\nconst User = z.string();\nexport const Member = User;\nexport default User;\n",
+    'b/several.ts': "import { z } from 'zod';\nexport { User as Person };\nconst User = z.string().max(5);\nexport const Member = User;\nexport default User;\n",
+    'a/other.ts': "import { z } from 'zod';\nimport { schema, limit } from 'somewhere';\nconst five = 5;\nexport const id = z.string();\nexport const most = five;\nexport const wide = limit;\nexport default five;\n",
+    'b/other.ts': "import { z } from 'zod';\nimport { schema, limit } from 'somewhere';\nconst five = 6;\nexport const id = z.string();\nexport const most = five;\nexport const wide = limit;\nexport default five;\n",
+  }));
+  const found = json(root, 'a', 'b');
+  assert.deepEqual(brief(found), ['changed Update update.ts:3 n {"id":"a","n":1}', 'rejected User several.ts:3  "aaaaaa"']);
+  assert.equal(found.compared, 4);
+  assert.deepEqual(found.notChecked.filter((note: string) => !/^Zod /.test(note)), []);
+});
+
+test('a default export keeps the schema that its variable had, unless it stands in a list', () => {
+  const source = (first: string, later: string, list = '') => `import { z } from 'zod';\nlet current: z.ZodType = z.string()${first};\n${list || 'export default current;'}\ncurrent = z.number()${later};\n`;
+  const list = 'export { current as default };';
+  const root = installZod(put({
+    'a/first.ts': source('', ''), 'b/first.ts': source('.max(5)', ''),
+    'a/later.ts': source('', ''), 'b/later.ts': source('', '.max(5)'),
+    'a/list.ts': source('', '', list), 'b/list.ts': source('.max(5)', '.max(5)', list),
+  }));
+  assert.deepEqual(brief(json(root, 'a', 'b')), [
+    // What stands in the last line is found there as well.
+    ...['later.ts:2', 'later.ts:4', 'list.ts:2', 'list.ts:4'].map((place) => 'rejected current ' + place + '  6'),
+    'rejected default first.ts:3  "aaaaaa"',
+  ]);
+});
+
+test('the constants in a rule are still tried if the schema has a second name', () => {
+  const source = "import { z } from 'zod';\nimport { closed } from './closed';\nconst isSpecial = (seat: number) => seat === 4711;\nexport const seat = z.number().refine((one) => !closed || !isSpecial(one));\nexport const place = seat;\nexport { seat as chair };\n";
+  const root = installZod(put({ 'a/seat.ts': source, 'a/closed.ts': 'export const closed = false;\n', 'b/seat.ts': source, 'b/closed.ts': 'export const closed = true;\n' }));
+  assert.deepEqual(brief(json(root, 'a', 'b')), ['rejected seat seat.ts:4  4711']);
+});
+
 test('one cause is one entry in the text, however many fields and schemas it affects', () => {
   const source = (zod: string, max: string) => `import { z } from '${zod}';
 export const one = z.object({ limit: z.number().int(), offset: z.number().int() });
@@ -356,6 +418,33 @@ test('the exit code when nothing was compared', () => {
   const removed = repository({ 'user.ts': user('User') }, { 'user.ts': "import { z } from 'zod';\nexport const limit = 9;\n" });
   assert.equal(run(removed, '--base', 'main').code, 0);
   assert.match(run(removed, '--base', 'main').out, /\n1 schema has no counterpart in the new version\.\n[^]*Schemas that were removed: User\n$/);
+});
+
+test('a commit without any code', () => {
+  const root = repository({ 'README.md': '# app\n' }, {});
+  git(root, 'rm', '-q', 'package.json');
+  git(root, 'commit', '-qm', 'no code');
+  git(root, 'branch', '-f', 'main');
+  put({ 'user.ts': "import { z } from 'zod';\nexport const User = z.object({ name: z.string() });\n" }, root);
+  const { code, out, err } = run(root, '--base', 'main');
+  assert.deepEqual([code, err], [0, '']);
+  assert.match(out, /^No schema to compare in the 1 module that changed\.$/m);
+  const { findings, compared, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual([findings, compared, notChecked], [[], 0, []]);
+
+  // The other way round, and with a commit that has no files at all.
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'two');
+  git(root, 'tag', 'v1');
+  for (const tag of ['v2', 'v3']) {
+    git(root, 'rm', '-q', tag === 'v2' ? 'user.ts' : '*');
+    git(root, 'commit', '-qm', tag);
+    git(root, 'tag', tag);
+    const { code, out, err } = run(root, 'v1..' + tag);
+    assert.deepEqual([code, err], [0, ''], tag);
+    assert.match(out, /Schemas that were removed: User\n$/, tag);
+  }
+  assert.equal(run(root, 'v3..v1').code, 0);
 });
 
 test('names and messages of the project do not get to control the terminal', () => {

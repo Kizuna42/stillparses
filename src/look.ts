@@ -1,11 +1,11 @@
 import { ask, askLater, clock, TooSlow } from './ask.ts';
-import { begin, isMatched, isRaised, type Doubt } from './doubt.ts';
+import { begin, isMatched, isRaised, isStandIn, type Doubt } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
 import { blame, explained, standInLabel } from './stand-in.ts';
 import { isByChance, restart } from './steady.ts';
-import { accepts, along, at, CHOICE, choicesOf, isPlain, isWaiting, own, ranked, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, own, ranked, set, STRANGER, unwrap } from './walk.ts';
 
 /**
  * rejected: the old version accepts a payload that the new one rejects. Data written before the change is at risk.
@@ -87,13 +87,14 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const strange = path.includes(STRANGER);
       const sides: [Side, Side] = [[older, steps], [newer, along(newer, difference.path, payload)]];
       if (isDoubtful(...sides) || isDoubtful(sides[1], sides[0]) || sides.some((side) => isAlong(...side, isGuess) || isAlong(...side, isCaught))) continue;
+      if (isMistaken(...sides, difference.path, payload) || isMistaken(sides[1], sides[0], difference.path, payload)) continue;
       const how = !('after' in difference) ? 'dropped' : !('before' in difference) ? 'added' : 'changed';
       const there = at(payload, difference.path);
       const reason = how === 'added' ? (there === undefined ? 'was missing' : 'was dropped') + ', is now ' + show(difference.after, true)
         : how === 'changed' ? show(difference.before, true) + ' is now ' + show(difference.after, true)
         : there === undefined ? 'was ' + show(difference.before, true) + ', is now missing' : 'is now dropped';
       const end = strange ? path.indexOf(STRANGER) : path.length;
-      notes.set(['changed', how, strange, ...path.slice(0, end).map(String)].join('|'), {
+      notes.set(['changed', how, strange, ...sides.map(([, steps]) => optionsOf(steps)), ...path.slice(0, end).map(String)].join('|'), {
         kind: 'changed',
         path: named.slice(0, end),
         there: strange ? STRANGER : there,
@@ -113,6 +114,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const [written, steps] = [along(writer, place, payload), along(reader, place, payload)];
       // The writer only accepted this if a guess was right, or the reader rejects what may have been a wrong one.
       if (isDoubtful([writer, written], [reader, steps], issue.rule) || isAlong(writer, written, isJudged) || isAlong(reader, steps, isGuess)) continue;
+      if (isMistaken([writer, written], [reader, steps], place, payload)) continue;
       // The name of a field may come from a package, and be this one.
       if (steps.some(({ inner }, index) => inner && isMissing(inner) && place[index] !== STRANGER) || isUncertain(place.at(-1), at(payload, place), issue, written.at(-1), steps.at(-1))) continue;
       const path = general(place, steps);
@@ -121,7 +123,9 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const code = String(issue.code);
       // Several rules can say the same, such as two patterns, or two refinements without a message.
       const rule = issue.rule ?? issue.pattern ?? (issue.validation === 'regex' ? issue.message : '');
-      const by = [kind, code, rule, typeof limit === 'object' ? show(limit) : limit, ...path.map(String)].join('|');
+      // The option that rejects a key does not have it, so the one that had it has to do.
+      const option = optionsOf((code === 'unrecognized_keys' ? written : steps).slice(0, steps.length - tagOf(issue)));
+      const by = [kind, code, rule, typeof limit === 'object' ? show(limit) : limit, option, ...path.map(String)].join('|');
       const isSaid = code === 'custom';
       // A payload can hold JSON as a text, in which there are no places.
       const isPlace = !place.length || typeof (at(payload, place.slice(0, -1)) ?? '') === 'object';
@@ -141,7 +145,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
 }
 
 /** What an issue has that depends on the payload, or that is given elsewhere. */
-const NOT_RULE = new Set('path message input received keys there fatal unionErrors errors issues'.split(' '));
+const NOT_RULE = new Set('path message input received keys there fatal unionErrors errors issues tag'.split(' '));
 
 /** Issues of Zod 3 that do not have everything the rule goes by, such as the pattern or the version of an address. */
 const VAGUE = /^(?:regex|ip|cidr|datetime|time|jwt)$/;
@@ -267,7 +271,7 @@ function explain(issue: Issue, model: Model | undefined, value: unknown): Issue[
   const { path } = issue;
   if (issue.code === 'unrecognized_keys') return (issue.keys as string[]).map((key) => (key === STRANGER ? { ...issue, message: 'undeclared keys are rejected', there: STRANGER } : { ...issue, path: [...path, key], message: 'Unrecognized key' }));
   if (issue.code !== 'invalid_union') return [issue];
-  if (issue.discriminator && Array.isArray(issue.options)) return [choose(path, issue.options)];
+  if (issue.discriminator && Array.isArray(issue.options)) return [{ ...choose(path, issue.options), tag: 1 }];
   // Zod 3 gives nested issues their full path, Zod 4 a path from the union on.
   const nested = (issue.unionErrors as { issues: Issue[] }[] | undefined)?.map(({ issues }) => issues.map((one) => cut(one, path.length)));
   const all = (issue.errors as Issue[][] | undefined) ?? nested ?? [];
@@ -282,7 +286,7 @@ function explain(issue: Issue, model: Model | undefined, value: unknown): Issue[
   const choices = reasons.map((issues) => issues.filter((one) => CHOICE.test(String(one.code)) && one.path.length <= 1));
   const isAt = (key: PropertyKey | undefined) => (one: Issue) => one.path[0] === key;
   const shared = choices[0]!.find((one) => choices.every((some) => some.some(isAt(one.path[0]))));
-  if (shared) return [choose([...path, ...shared.path], choices.flatMap((some) => some.filter(isAt(shared.path[0])).flatMap(choicesOf)))];
+  if (shared) return [{ ...choose([...path, ...shared.path], choices.flatMap((some) => some.filter(isAt(shared.path[0])).flatMap(choicesOf))), tag: shared.path.length }];
 
   // An option that does not even want this type of value says nothing about it.
   const [closest] = ranked(reasons, options, here).filter((index) => reasons[index]!.some((one) => one.path.length));
@@ -411,8 +415,56 @@ function doubtsOf(model: Model | undefined): Doubt[] {
 
 type Steps = ReturnType<typeof along>;
 
+const numbers = new WeakMap<Model, number>();
+let last = 0;
+
+/** Tells apart the options of a union that have the same place. Each may have changed in its own way. */
+function optionsOf(steps: Steps): string {
+  return steps.map(({ outer }) => (outer ? (numbers.get(outer) ?? (numbers.set(outer, ++last), last)) : 0)).join();
+}
+
+/** How many steps at the end of the path are about the tag that no option of a union has. That is no matter of one of them. */
+function tagOf({ code, tag, discriminator }: Issue): number {
+  return code === 'invalid_value' && typeof tag === 'number' ? tag : code === 'invalid_union_discriminator' || discriminator ? 1 : 0;
+}
+
 /** A version, and what it has for each step to a place in the payload. */
 type Side = [Model, Steps];
+
+/**
+ * Whether one side may have taken the wrong option of a discriminated union. That is so if it only has this tag where one was
+ * not loaded, and the other side knows it, or takes it for another one that was not loaded. What else is in this option then
+ * says nothing about the one that is meant.
+ */
+function isMistaken([model, steps]: Side, [other, others]: Side, path: PropertyKey[], payload: unknown): boolean {
+  return [model, ...steps.map(({ inner }) => inner)].some((one, index) => {
+    const here = at(payload, path.slice(0, index));
+    if (!isPlain(here)) return false;
+    const guessed = tagsFor(one, here).filter(({ open }) => open.length);
+    if (!guessed.length) return false;
+    const theirs = tagsFor(index ? others[index - 1]!.inner : other, here);
+    return guessed.some(({ key, open }) => theirs.some((tag) => tag.key === key && !tag.open.some((name) => open.includes(name))));
+  });
+}
+
+/**
+ * The tags by which a value gets to an option, or that an object asks for. If one is not known, "open" has the names of
+ * those that were not loaded in the option that was taken.
+ */
+function tagsFor(model: Model | undefined, here: Record<string, unknown>, depth = 0): { key: string; open: string[] }[] {
+  const inner = model && unwrap(model);
+  if (!inner || depth > 20) return [];
+  const further = (next: Model | undefined) => tagsFor(next, here, depth + 1);
+  if (inner.kind === 'both') return inner.sides.flatMap((side) => further(side()));
+  if (inner.kind === 'object') return [...inner.keys].filter(([key, choice]) => isListed(choice()) && accepts(choice(), own(here, key))).map(([key]) => ({ key, open: [] }));
+  if (inner.kind !== 'union') return [];
+  const options = inner.options.map((option) => option());
+  const tags = inner.tag?.of() ?? [];
+  const known = tags.findIndex((some) => some.includes(own(here, inner.tag!.key)));
+  const taken = options[known] ?? options.find((option) => accepts(option, here)) ?? fit(here)(options)[0];
+  const open = known < 0 ? (tags[options.indexOf(taken!)] ?? []).filter(isStandIn).map((tag) => (typeof tag === 'string' ? tag : standInLabel(tag)!)) : [];
+  return [...(known >= 0 || open.length ? [{ key: inner.tag!.key, open }] : []), ...further(taken)];
+}
 
 /**
  * The same for a key of a record or of a map, and the value that it has there. An issue does not say which of the two it is

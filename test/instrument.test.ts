@@ -27,6 +27,24 @@ export const parse = (input: unknown) => Post.parse(input);
   assert.deepEqual(local, []);
 });
 
+test('another name for something that the module has', async () => {
+  const own = async (rest: string, file?: string) => (await read("import { z } from 'zod';\nimport { V1 } from './events';\nconst one = { body: z.string() };\n" + rest + '\n', file)).entries.filter(([, line]) => line > 3);
+  assert.deepEqual(await own('export const Event = V1;'), [['Event', 4, 'Event']]);
+  assert.deepEqual(await own('export const Event = V1 as z.ZodType;'), [['Event', 4, 'Event']]);
+  assert.deepEqual(await own('export const { body, other: [first] } = one;'), [['body', 4, 'body'], ['first', 4, 'first']]);
+  assert.deepEqual(await own('export default V1;'), [['default', 4, '__stillparses_itself.default']]);
+  assert.deepEqual(await own('export {\n  V1 as Event,\n  one as default,\n  one as "other-name",\n};'), [['Event', 5, 'V1'], ['default', 6, 'one'], ['other-name', 7, 'one']]);
+  // It has been found by this name already.
+  assert.deepEqual(await own('export { V1, one };'), []);
+  // The first name of a schema is the one in the report, so this comes after the variable.
+  assert.deepEqual(await names("import { z } from 'zod'; export { V1 as Event }; const V1 = z.string();"), ['V1', 'Event']);
+  // Neither Zod nor anything that every module has.
+  assert.deepEqual(await own('export const zod = z; export const { string } = z; export { z as Zod }; export const store = globalThis as any;'), []);
+  assert.deepEqual((await own('let late: any = null; late = z.string(); export { late as Late };')).map(([name]) => name), ['Late', 'late']);
+  // The compiler gives a class with a decorator a second name.
+  assert.deepEqual(await own('const run = () => 1; export { run as go }; export default run; @Entity() export class User { static of = User; }'), []);
+});
+
 test('schemas in the middle of a router, a route, a function, a class and a default export', async () => {
   const { entries } = await read(`import { z } from 'zod';
 export const posts = router({
