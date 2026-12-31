@@ -36,6 +36,28 @@ const USE = /^(?:parse|decode|encode|safeParse|safeDecode|safeEncode)(?:Async)?$
 /** Zod itself, and packages whose functions make Zod schemas out of tables. */
 const ZOD = /^(?:zod|@zod\/mini|drizzle-zod|drizzle-orm\/zod)(?:\/|$)/;
 
+/** What makes a schema in one of the versions of Zod. */
+const FACTORY = new Set((
+  '_default any array base64 base64url bigint boolean catchall cidrv4 cidrv6 codec creditCard cuid cuid2 currencyCode custom date datetime ' +
+  'discriminatedUnion duration e164 effect email emoji enum exactOptional exactPartial extend file float32 float64 fromJSONSchema function guid hash hex ' +
+  'hostname httpUrl iban instanceof int int32 int64 intersection ipv4 ipv6 json jwt keyof ksuid lazy literal looseObject looseRecord mac map merge nan ' +
+  'nanoid nativeEnum never nonoptional null nullable nullish number object oboolean omit onumber optional ostring partial partialRecord pick pipe pipeline ' +
+  'prefault preprocess promise readonly record required safeExtend set strictObject string stringFormat stringbool success symbol templateLiteral time ' +
+  'transform transformer tuple uint32 uint64 ulid undefined union unknown url uuid uuidv4 uuidv6 uuidv7 void xid xor'
+).split(' '));
+
+/** What a module can call Zod when it passes it on. */
+const PASSED = /^z(?:od)?$/i;
+
+/** What a variable for a whole module is called if that is Zod, also after a compiler: z_1, import_zod. */
+const WHOLE = /^(?:import_)?z(?:od)?(?:_\d+)?$/i;
+
+/** Properties of Zod that have more of it. */
+const INNER = /^(?:z|zod|default|coerce|iso)$/i;
+
+/** What compilers put around require(), so that it gives the same as an import. */
+const INTEROP = /^_*(?:importStar|importDefault|toESM|interop_?require_?(?:default|wildcard))$/i;
+
 const FUNCTION = /^(?:FunctionDeclaration|FunctionExpression|ArrowFunctionExpression)$/;
 const BLOCK = /^(?:BlockStatement|ForStatement|ForInStatement|ForOfStatement|SwitchStatement|CatchClause|StaticBlock)$/;
 
@@ -88,8 +110,8 @@ export async function instrument(source: string, file: string, name: string): Pr
   const { schemas, local } = find(program, code, sourceOf);
   if (!schemas.length && !local.length) return source;
 
-  const roots = zodNames(program);
-  const names = new Set([...declared(program)].filter((one) => !roots.has(one)));
+  const zod = zodNames(program.body);
+  const names = new Set([...declared(program)].filter((one) => !zod.names.has(one)));
   // Helpers of the compiler come from nowhere.
   const lineOf = (node: Node) => originOf(node)?.line;
   const given = (text: string) => '() => (' + text + ')';
@@ -145,13 +167,13 @@ export function loaderFor(file: string): Loader {
 
 /** "sourceOf" gives the source from where a node comes from up to its end. */
 function find(program: Node, code: string, sourceOf: (node: Node) => string): { schemas: Found[]; local: Local[] } {
-  const roots = zodNames(program);
+  let zod = zodNames(program.body);
   const schemas: Found[] = [];
   const local: Local[] = [];
   /** Zod, and the variables that seem to hold a schema. */
-  const known = new Set(roots.keys());
+  const known = new Set(zod.names.keys());
   /** Everything else that the module has. Any of it can hold a schema. */
-  const others = new Set([...declared(program)].filter((one) => !roots.has(one)));
+  const others = new Set([...declared(program)].filter((one) => !zod.names.has(one)));
   const imported = importedNames(program);
   /** What a variable can be another name for. */
   const names = new Set(others);
@@ -159,19 +181,19 @@ function find(program: Node, code: string, sourceOf: (node: Node) => string): { 
   // Anything that has a value can hold a schema, or an object of schemas.
   const add = (name: string, node: Node, text = name) => {
     // A variable that begins with null can get a schema later.
-    if (node.type === 'Literal') return;
+    if (node.type === 'Literal' || zod.names.has(name)) return;
     if (FUNCTION.test(node.type) || /^Class(?:Declaration|Expression)$/.test(node.type)) return void names.delete(name);
     // Zod itself is no schema, and neither is anything global.
     const isAlias = node.type === 'Identifier';
     if (isAlias && !names.has(node.name)) return void names.delete(name);
-    const isSchema = isAlias ? known.has(node.name) || /schema/i.test(node.name) : chainOf(node, roots, others) === node && isLikely(node, known, imported);
+    const isSchema = isAlias ? known.has(node.name) || /schema/i.test(node.name) : chainOf(node, zod, others) === node && isLikely(node, zod, known, imported);
     if (isSchema) known.add(name);
     schemas.push({ name, likely: /schema/i.test(name) || isSchema, own: true, node, text });
   };
   for (const statement of program.body as Node[]) {
     // An export like this without a name is copied below if it is a schema as it stands. If it is only a name, the variable
     // can get another value later, but the export stays the same.
-    if (statement.type === 'ExportDefaultDeclaration' && !chainOf(statement.declaration, roots)) add('default', statement.declaration, ITSELF + '.default');
+    if (statement.type === 'ExportDefaultDeclaration' && !chainOf(statement.declaration, zod)) add('default', statement.declaration, ITSELF + '.default');
     const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
     if (declaration?.type !== 'VariableDeclaration') continue;
     for (const { id, init } of declaration.declarations) {
@@ -211,8 +233,8 @@ function find(program: Node, code: string, sourceOf: (node: Node) => string): { 
   const visit = (node: Node, around: Node[], within: string[] = [], beside = within) => {
     const outer = around.at(-1);
     // A longer chain is looked at before its parts.
-    const certain = chainOf(node, roots);
-    const schema = certain ?? chainOf(node, roots, others);
+    const certain = chainOf(node, zod);
+    const schema = certain ?? chainOf(node, zod, others);
     // A parameter can have the name of something that the module has.
     if (schema && (certain || !around.some((one) => (FUNCTION.test(one.type) || BLOCK.test(one.type)) && startsWith(schema, declared(one))))) {
       const after = [...links(node, schema)];
@@ -224,7 +246,7 @@ function find(program: Node, code: string, sourceOf: (node: Node) => string): { 
       const isProperty = node.type === 'MemberExpression';
       // The fields of a shape have been added along with the variable that they are in, and only their lines are missing. What
       // did not start with Zod and is not used like a schema may be none, but there can be some in it.
-      if (isProperty && !isUsed && (names.includes('shape') ? isInVariable(around) : !startsWith(node, roots))) return visitArguments(links(node));
+      if (isProperty && !isUsed && (names.includes('shape') ? isInVariable(around) : !isFromZod(schema, zod))) return visitArguments(links(node));
       // A module-level variable has been added by its name already, unless it is for what the schema returns.
       const isVariable = outer?.type === 'VariableDeclarator' && outer.id.type === 'Identifier' && !isProperty && !isUsed;
       const isOwn = isVariable && !around.some(({ type }) => BLOCK.test(type) || FUNCTION.test(type));
@@ -233,11 +255,11 @@ function find(program: Node, code: string, sourceOf: (node: Node) => string): { 
       if (text) {
         // Something else than a schema can have such a method, and then there may be schemas in what it is given.
         if (!isOwn && outer?.type !== 'ExportDefaultDeclaration') {
-          if (isFree) schemas.push({ name: nameOf(around, node, naming) || 'schema', likely: isLikely(schema, known, imported), own: false, node: schema, text: code.slice(schema.start, schema.end), base: text, within });
+          if (isFree) schemas.push({ name: nameOf(around, node, naming) || 'schema', likely: isLikely(schema, zod, known, imported), own: false, node: schema, text: code.slice(schema.start, schema.end), base: text, within });
           else local.push({ node: schema, base: text, within: beside });
         }
         visitArguments(links(schema), isFree ? [...within, text] : within, [...beside, text]);
-      } else if (isFree) schemas.push({ name: nameOf(around, node, naming) || 'schema', likely: isLikely(schema, known, imported), own: false, node: schema, text: code.slice(schema.start, schema.end), within });
+      } else if (isFree) schemas.push({ name: nameOf(around, node, naming) || 'schema', likely: isLikely(schema, zod, known, imported), own: false, node: schema, text: code.slice(schema.start, schema.end), within });
       else {
         // Some of its fields can still be compared. The others need no line of their own.
         const count = local.length;
@@ -251,17 +273,22 @@ function find(program: Node, code: string, sourceOf: (node: Node) => string): { 
     }
     // What a function does with a schema is not a part of the one that the function is given to, as in User.transform((user) => Name.parse(user.name)).
     const isCode = FUNCTION.test(node.type);
+    const outside = zod;
+    // A function can get Zod on its own. What it makes with that cannot be copied, but it has a line.
+    if (node.type === 'BlockStatement') zod = zodNames(node.body, zod);
     for (const child of children(node)) visit(child, [...around, node], isCode ? [] : within, isCode ? [] : beside);
+    zod = outside;
   };
   for (const statement of program.body as Node[]) visit(statement, []);
   return { schemas, local };
 }
 
 /** Lodash has pick() and merge() too, and the plugins of an editor can be extended. "known" has names that tell what it is about. */
-function isLikely(schema: Node, known: ReadonlySet<string>, imported: ReadonlyMap<string, Origin>): boolean {
+function isLikely(schema: Node, zod: Zod, known: ReadonlySet<string>, imported: ReadonlyMap<string, Origin>): boolean {
   const base = baseOf(schema);
   const origin = imported.get(([...links(base)].at(-1)?.object ?? base).name);
   if (origin === 'tool') return false;
+  if (isFromZod(schema, zod)) return true;
   if (isTelling(schema)) return true;
   if (namesIn(schema).used.some((name) => known.has(name) || /schema/i.test(name) || /^[zZ][A-Z]/.test(name))) return true;
   // What another module has can be a schema, but not the whole module.
@@ -339,21 +366,78 @@ function importedNames(program: Node): Map<string, Origin> {
   return names;
 }
 
-/** Local names of everything imported from Zod, and of anything called z, each with what it is called over there. */
-function zodNames(program: Node): Map<string, string> {
-  const names = new Map<string, string>();
-  for (const node of program.body as Node[]) {
-    if (node.type === 'ImportDeclaration') {
-      const direct = ZOD.test(node.source.value);
-      // Some modules pass z on, along with other things.
-      for (const { local, imported } of node.specifiers) if (direct || /^z(?:od)?$/i.test(imported?.name)) names.set(local.name, imported?.name ?? local.name);
-    } else if (node.type === 'VariableDeclaration') {
-      for (const { id, init } of node.declarations) {
-        if (init?.type === 'CallExpression' && init.callee.name === 'require' && ZOD.test(init.arguments[0]?.value ?? '')) for (const name of bound(id)) names.set(name, name);
+/** What stands for Zod in a module. */
+interface Zod {
+  /** Zod itself, and what was taken out of it, each with what it is called over there. */
+  names: ReadonlyMap<string, string>;
+  /** Other modules as a whole, which may pass Zod on. They can have anything else as well. */
+  modules: ReadonlySet<string>;
+}
+
+/** What some statements get from Zod, and what they call z or zod, on top of what is there already. */
+function zodNames(statements: Node[], { names: outerNames, modules: outerModules }: Zod = { names: new Map(), modules: new Set() }): Zod {
+  const names = new Map(outerNames);
+  const modules = new Set(outerModules);
+  /** "called" is what a value has as its name over there. */
+  const take = (pattern: Node, from: 'zod' | 'module' | undefined, called?: string): void => {
+    if (pattern.type === 'Identifier' && from === 'zod') names.set(pattern.name, called ?? pattern.name);
+    else if (pattern.type === 'Identifier' && from) modules.add(pattern.name);
+    else if (pattern.type === 'AssignmentPattern') take(pattern.left, from, called);
+    else if (pattern.type === 'ObjectPattern') {
+      for (const { type, argument, key, computed, value } of pattern.properties) {
+        if (type === 'RestElement') take(argument, from);
+        else if (!computed) take(value, partOf(from, key.name ?? key.value), key.name ?? key.value);
       }
     }
+  };
+  const partOf = (from: 'zod' | 'module' | undefined, name: string) => (from === 'module' && name !== 'default' ? (PASSED.test(name) ? 'zod' : undefined) : from);
+  const moduleAt = (source: Node | undefined) => (typeof source?.value !== 'string' ? undefined : ZOD.test(source.value) ? 'zod' : 'module');
+  /** What the value of an expression is, whatever a compiler has put around it, and its name if it is a part of Zod. */
+  const read = (node: Node): [from?: 'zod' | 'module', called?: string] => {
+    switch (node.type) {
+      case 'Identifier':
+        return names.has(node.name) ? ['zod', names.get(node.name)] : [modules.has(node.name) ? 'module' : undefined];
+      case 'MemberExpression': {
+        const [from] = read(node.object);
+        const name: string = node.property.name;
+        return node.computed || (from === 'zod' && !INNER.test(name) && !FACTORY.has(name)) ? [] : [partOf(from, name), name];
+      }
+      case 'ObjectExpression':
+        return node.properties.length && node.properties.every(({ value }: Node) => value && read(value)[0] === 'zod') ? ['zod'] : [];
+      case 'AwaitExpression':
+        return node.argument.type === 'ImportExpression' ? [moduleAt(node.argument.source)] : [];
+      case 'CallExpression': {
+        const callee: Node = node.callee.type === 'SequenceExpression' ? node.callee.expressions.at(-1) : node.callee;
+        if (callee.name === 'require') return [moduleAt(node.arguments[0])];
+        return [callee.name, callee.property?.name, callee.object?.name].some((name) => INTEROP.test(name)) && node.arguments.length ? read(node.arguments[0]) : [];
+      }
+      default:
+        return [];
+    }
+  };
+  for (const node of statements) {
+    if (node.type === 'ImportDeclaration') {
+      const from = moduleAt(node.source);
+      for (const { type, local, imported } of node.specifiers) {
+        const called = type === 'ImportDefaultSpecifier' ? 'default' : imported && (imported.name ?? imported.value);
+        take(local, called ? partOf(from, called) : from, called);
+      }
+    }
+    const declaration = node.type === 'ExportNamedDeclaration' ? node.declaration : node;
+    if (declaration?.type === 'VariableDeclaration') for (const { id, init } of declaration.declarations) if (init) take(id, ...read(init));
   }
-  return names;
+  return { names, modules };
+}
+
+/** Whether a chain begins with a function of Zod. Of a module that may pass it on, only what Zod has as well can be meant. */
+function isFromZod(chain: Node, { names, modules }: Zod): boolean {
+  const { callee } = [...links(chain)].findLast(({ type }) => type === 'CallExpression')!;
+  if (callee.type === 'Identifier') return names.has(callee.name);
+  const steps = [...links(callee.object)];
+  const start: Node = steps.at(-1)?.object ?? callee.object;
+  if (names.has(start.name)) return true;
+  const path = steps.map(({ property }) => property.name);
+  return modules.has(start.name) && FACTORY.has(callee.property.name) && path.every((name) => INNER.test(name)) && (WHOLE.test(start.name) || path.some((name) => PASSED.test(name)));
 }
 
 /** Whether something is what a variable of the module holds, or stands in an object that it holds. */
@@ -376,7 +460,7 @@ function startsWith(chain: Node, names: { has(name: string): boolean }): boolean
  * The schema that a chain of calls builds, without a final .parse(), .shape or anything else that is not a schema. "others"
  * are names that can hold anything, so what begins with one is only a schema if that is one.
  */
-function chainOf(node: Node, roots: Map<string, string>, others?: ReadonlySet<string>): Node | undefined {
+function chainOf(node: Node, zod: Zod, others?: ReadonlySet<string>): Node | undefined {
   const calls: { node: Node; method: string }[] = [];
   let here = node;
   for (;;) {
@@ -384,8 +468,8 @@ function chainOf(node: Node, roots: Map<string, string>, others?: ReadonlySet<st
       const callee: Node = here.callee;
       if (callee.type === 'Identifier') {
         // import { object } from 'zod/mini'; object({ ... })
-        if (!roots.has(callee.name)) return undefined;
-        calls.push({ node: here, method: roots.get(callee.name)! });
+        if (!zod.names.has(callee.name)) return undefined;
+        calls.push({ node: here, method: zod.names.get(callee.name)! });
         break;
       }
       if (callee.type !== 'MemberExpression' || callee.computed) return undefined;
@@ -397,7 +481,7 @@ function chainOf(node: Node, roots: Map<string, string>, others?: ReadonlySet<st
   if (!calls.length) return undefined;
   if (here.type === 'Identifier' || here.type === 'CallExpression') {
     const first = calls.length - 1;
-    const fromZod = here.type === 'CallExpression' || roots.has(here.name);
+    const fromZod = here.type === 'CallExpression' || isFromZod(node, zod);
     if (!fromZod && !TELLING.has(calls[first]!.method) && !(others?.has(here.name) && derives(calls[first]!.node))) return undefined;
     // Keep the part of the chain up to the first method that does not give a schema.
     let last = fromZod ? first : first + 1;

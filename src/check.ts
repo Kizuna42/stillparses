@@ -92,7 +92,7 @@ export const TEST = new RegExp([
 ].join('|'));
 
 /** An import of Zod, something that is called on it, and methods that hardly anything else has. */
-const LIKELY = /from\s*['"](?:zod|@zod\/mini|@hono\/zod-openapi|zod-openapi|drizzle-zod)['"/]|require\(\s*['"]zod|\b[zZ](?:od)?\s*\.\s*(?:(?:coerce|iso)\s*\.\s*)?\w+(?:<[^]{0,2000}?(?<!=)>)?\s*\(|\.(?:extend|safeExtend|merge|pick|omit|partial|deepPartial|superRefine|safeParse|strictObject)\s*\(/;
+const LIKELY = /(?:from\s*|\b(?:require|import)\(\s*)['"](?:zod|@zod\/mini|@hono\/zod-openapi|zod-openapi|drizzle-zod)['"/]|\b(?:import_)?[zZ](?:od)?(?:_\d+)?\s*\.\s*(?:(?:default|coerce|iso)\s*\.\s*)*\w+(?:<[^]{0,2000}?(?<!=)>)?\s*\(|\.(?:extend|safeExtend|merge|pick|omit|partial|deepPartial|superRefine|safeParse|strictObject)\s*\(/;
 
 /**
  * Other methods that make a schema out of the one that they are called on. Anything may have methods of these names, so they
