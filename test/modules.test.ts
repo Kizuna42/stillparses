@@ -628,6 +628,22 @@ test('modules that import something broken', () => {
   assert.match(json(repository(chain(9), chain(5)), '--base', 'main').notChecked.join('\n'), /between\.ts did not load: .*\n.*between\.ts.*: a$/);
 });
 
+test('a file that does not load is not taken for a package, wherever it is', () => {
+  const uses = (most: number) => `import { z } from 'zod';\nimport { L1 } from './l1';\nimport { L2 } from './more/l2';\nimport { isDecimal } from 'decimal.js';
+export const One = z.object({ l: L1, n: z.number().max(${most}) });\nexport const Two = z.object({ l: L2, n: z.number().max(${most}) });\nexport const Three = z.number().max(${most}).refine((value) => isDecimal(value));\n`;
+  const broken = (name: string) => "import { z } from 'zod';\nexport const " + name + ' = z.string(;\n';
+  const root = repository({ 'l1.ts': broken('L1'), 'more/l2.ts': broken('L2'), 'uses.ts': uses(9) }, { 'uses.ts': uses(5) });
+  const rules = ['Rules that use l1.ts, which did not load: One', 'Rules that use more/l2.ts, which did not load: Two', 'Rules that use decimal.js, which is not installed: Three'];
+  const found = json(root, '--base', 'main');
+  assert.equal(found.findings.length, 3);
+  assert.deepEqual(found.notChecked, [...['l1.ts', 'more/l2.ts'].map((file) => file + ' did not load: Unexpected ";" in line 2'), ...rules]);
+  // Nothing else tells about the file here.
+  assert.deepEqual(json(root, '--base', 'main', '--only', 'One').notChecked, rules.slice(0, 1));
+  // It is enough if one version of it does not load.
+  put({ 'l1.ts': "import { z } from 'zod';\nexport const L1 = z.string();\n" }, root);
+  assert.deepEqual(json(root, '--base', 'main', '--only', 'One').notChecked, ['Rules that use l1.ts, which did not load in the old version: One']);
+});
+
 test('modules that wait for an answer until they get one, or that do not come to an end at all', () => {
   const files = (most: number): Files => ({
     'ask.ts': "import prompt from 'prompt-sync';\nexport const before = 1;\nexport const answer = (() => { for (;;) if (prompt('Yes or no? ') === 'yes') return true; })();\n",
