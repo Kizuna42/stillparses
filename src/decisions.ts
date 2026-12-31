@@ -247,12 +247,43 @@ function own(value: unknown): unknown {
   return actual(value) === value ? value : look(value);
 }
 
-/** The same for what is in a list, or for what stands first in each part of it: the keys of a set, a map or an object. */
+/** The same for what is in a list, or for what stands first in each part of it: the keys of a set or a map. */
 function ownKeys(value: unknown): unknown {
   const items = look(value);
   const isGuess = (one: unknown) => actual(one) !== one;
   if (!Array.isArray(items) || !items.some((one) => isGuess(one) || (Array.isArray(one) && isGuess(one[0])))) return items;
   return items.map((one) => (Array.isArray(one) ? [own(one[0]), ...one.slice(1)] : own(one)));
+}
+
+/**
+ * Takes the names and values that Object.fromEntries() makes an object of. A stand-in among the names does not show when
+ * something looks for another one, so that counts as a question. Each pair is read when its turn comes, as it may be
+ * another one after that.
+ */
+function lookKeys(value: unknown): unknown {
+  const pairs = look(value);
+  return typeof pairs === 'object' && pairs !== null && Symbol.iterator in pairs ? eachLooked(pairs as Iterable<unknown>) : pairs;
+}
+
+/** A generator would not do. Node.js closes what it goes through after any error in there, and it would not pass that on. */
+const eachLooked = (pairs: Iterable<unknown>): Iterable<unknown> => ({
+  [Symbol.iterator]() {
+    const from = pairs[Symbol.iterator]();
+    const { next } = from;
+    return {
+      next() {
+        const step = next.call(from);
+        if (Object(step) !== step) return step;
+        return step.done ? { done: true, value: undefined } : { done: false, value: lookPair(step.value) };
+      },
+      return: () => from.return?.() ?? { done: true, value: undefined },
+    };
+  },
+});
+
+function lookPair(value: unknown): unknown {
+  const pair = look(value) as unknown[];
+  return (typeof pair === 'object' && pair !== null) || typeof pair === 'function' ? [look(pair[0]), pair[1]] : pair;
 }
 
 /**
@@ -371,4 +402,4 @@ function later(value: unknown, ...places: number[]): unknown {
 /** And for what such a function may have changed. */
 const changedLater = (value: unknown, ...places: number[]): unknown => changed(value, later(value, ...places));
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __lookKeys: lookKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });
