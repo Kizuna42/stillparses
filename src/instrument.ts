@@ -21,14 +21,14 @@ const TELLING = new Set('extend safeExtend merge pick omit partial deepPartial r
 /** Those that a promise, a list, a text or a server has as well. */
 export const VAGUE = /^(?:catch|includes|normalize|register|with)$/;
 
-/** Those that every text has. */
-const IN_TEXT = /^(?:trim|toLowerCase|toUpperCase|startsWith|endsWith|includes|normalize)$/;
+/** Those that every text has, or that only document something, as the ones of tRPC do as well. They do not tell what they are called on. */
+const SILENT = /^(?:trim|toLowerCase|toUpperCase|startsWith|endsWith|includes|normalize|meta|describe|openapi)$/;
 
 /** Packages with methods of the same names, such as semver.gt(), faker.internet.url() and test.describe(). */
 export const OTHERS = /^(?:semver|@?faker(?:-js)?(?:\/.*)?|@playwright\/test)$/;
 
 /** More packages with such methods, none of which makes a schema of Zod. */
-const TOOLS = /^(?:lodash(?:-es|[./].*)?|underscore|ramda|remeda|es-toolkit|d3(?:-.*)?|dayjs|moment|luxon|date-fns|joi|yup|valibot|superstruct)$/;
+const TOOLS = /^(?:lodash(?:-es|[./].*)?|underscore|ramda|remeda|es-toolkit|d3(?:-.*)?|dayjs|moment|luxon|date-fns|joi|yup|valibot|superstruct|effect(?:\/.*)?|@effect\/.*)$/;
 
 /** The ones that run a schema. */
 const USE = /^(?:parse|decode|encode|safeParse|safeDecode|safeEncode)(?:Async)?$/;
@@ -258,12 +258,14 @@ function find(program: Node, code: string, sourceOf: (node: Node) => string): { 
 }
 
 /** Lodash has pick() and merge() too, and the plugins of an editor can be extended. "known" has names that tell what it is about. */
-function isLikely(schema: Node, known: ReadonlySet<string>, imported: ReadonlyMap<string, boolean>): boolean {
+function isLikely(schema: Node, known: ReadonlySet<string>, imported: ReadonlyMap<string, Origin>): boolean {
+  const base = baseOf(schema);
+  const origin = imported.get(([...links(base)].at(-1)?.object ?? base).name);
+  if (origin === 'tool') return false;
   if (isTelling(schema)) return true;
   if (namesIn(schema).used.some((name) => known.has(name) || /schema/i.test(name) || /^[zZ][A-Z]/.test(name))) return true;
   // What another module has can be a schema, but not the whole module.
-  const base = baseOf(schema);
-  if (!startsWith(schema, imported) || (base.type === 'Identifier' && imported.get(base.name))) return false;
+  if (!origin || (base.type === 'Identifier' && origin === 'module')) return false;
   const start = [...links(schema)].findLast(({ type }) => type === 'CallExpression')!;
   const [given, ...rest] = start.arguments as Node[];
   const isValue = (one: Node | undefined) => /^(?:Identifier|CallExpression|MemberExpression)$/.test(one?.type ?? '');
@@ -281,15 +283,9 @@ function isLikely(schema: Node, known: ReadonlySet<string>, imported: ReadonlyMa
     case 'pipe':
       // A stream is given what a function makes for it. Schemas of Zod in there have been found above.
       return !rest.length && /^(?:Identifier|MemberExpression)$/.test(given?.type ?? '');
-    case 'trim':
-    case 'toLowerCase':
-    case 'toUpperCase':
-    case 'startsWith':
-    case 'endsWith':
-      // Most often this is a text. There has to be something after it that a text does not have.
-      return [...links(schema)].some(({ callee }) => callee && DERIVE.has(callee.property.name) && !IN_TEXT.test(callee.property.name));
     default:
-      return isTelling(start) || (!VAGUE.test(start.callee.property.name) && derives(start));
+      // Something has to come after a method that says nothing.
+      return isTelling(start) || (!VAGUE.test(start.callee.property.name) && derives(start) && [...links(schema)].some(({ callee }) => callee && !SILENT.test(callee.property.name)));
   }
 }
 
@@ -311,28 +307,33 @@ function baseOf(chain: Node): Node {
 function derives({ callee, arguments: given }: Node): boolean {
   const method: string = callee.property.name;
   const [first] = given as Node[];
-  const isText = /^(?:Literal|TemplateLiteral)$/.test(first?.type ?? '');
+  const isFixed = /^(?:Literal|TemplateLiteral)$/.test(first?.type ?? '');
   if (!DERIVE.has(method) || TELLING.has(method)) return false;
-  if (CODE.test(method)) return !!first && !isText && !/^(?:Object|Array)Expression$/.test(first.type);
-  if (/^(?:and|or|pipe|rest)$/.test(method)) return given.length === 1 && !isText;
+  if (CODE.test(method)) return !!first && !isFixed && !/^(?:Object|Array)Expression$/.test(first.type);
+  if (/^(?:and|or|pipe|rest)$/.test(method)) return given.length === 1 && !isFixed;
   if (/^(?:array|keyof|unwrap)$/.test(method)) return !first;
   if (/^(?:default|prefault|catch|register|with)$/.test(method)) return !!first;
+  // A log can have steps with a text.
+  if (/^(?:step|multipleOf|gte?|lte?|min|max|length|size)$/.test(method) && (typeof first?.value === 'string' || first?.type === 'TemplateLiteral')) return false;
   // An animation has a duration in milliseconds, and a schema for one in a text only has options.
   if (/^(?:date|time|datetime|duration)$/.test(method) && typeof first?.value === 'number') return false;
   return given.length < 3 && given.every(({ type }: Node) => !FUNCTION.test(type) && (type !== 'ArrayExpression' || /^(?:extract|exclude)$/.test(method)));
 }
 
-/** The names of what a module gets from others that may have schemas, and whether each stands for all that the other one has. */
-function importedNames(program: Node): Map<string, boolean> {
-  const names = new Map<string, boolean>();
-  const isOther = (source: Node | undefined) => typeof source?.value !== 'string' || isBuiltin(source.value) || OTHERS.test(source.value) || TOOLS.test(source.value);
+/** What an imported name stands for: a whole module, a part of one, or something from a package that has no schemas of Zod. */
+type Origin = 'module' | 'part' | 'tool';
+
+/** The names of what a module gets from others. */
+function importedNames(program: Node): Map<string, Origin> {
+  const names = new Map<string, Origin>();
+  const originOf = ({ value }: Node, isWhole: boolean) => (typeof value === 'string' && (isBuiltin(value) || OTHERS.test(value) || TOOLS.test(value)) ? 'tool' : isWhole ? 'module' : 'part');
   for (const node of program.body as Node[]) {
-    if (node.type === 'ImportDeclaration' && !isOther(node.source)) for (const { type, local } of node.specifiers) names.set(local.name, type === 'ImportNamespaceSpecifier');
+    if (node.type === 'ImportDeclaration') for (const { type, local } of node.specifiers) names.set(local.name, originOf(node.source, type === 'ImportNamespaceSpecifier'));
     const declaration = node.type === 'ExportNamedDeclaration' ? node.declaration : node;
     if (declaration?.type !== 'VariableDeclaration') continue;
     for (const { id, init } of declaration.declarations) {
       const from = init?.type === 'AwaitExpression' && init.argument.type === 'ImportExpression' ? init.argument.source : init?.callee?.name === 'require' ? init.arguments[0] : undefined;
-      if (!isOther(from)) for (const name of bound(id)) names.set(name, id.type === 'Identifier');
+      if (from) for (const name of bound(id)) names.set(name, originOf(from, id.type === 'Identifier'));
     }
   }
   return names;
