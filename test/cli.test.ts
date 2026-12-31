@@ -106,16 +106,17 @@ test('a limit in a file that is imported, among many other values that changed',
 
 test('it says so if more values changed than can be tried', () => {
   const settings = (from: number) => 'export const PRICES = [' + Array.from({ length: 2_000 }, (_, index) => from + index) + '];\nconst MAX_LENGTH = ' + from + ';\nexport const isShort = (text: string) => text.length <= MAX_LENGTH;\n';
-  const schemas = "import { z } from 'zod';\nimport { isShort } from './settings';\nexport const Title = z.string().refine(isShort);\nexport const Post = z.object({ title: Title });\nexport const Name = z.string().max(9);\n";
+  const schemas = "import { z } from 'zod';\nimport { isShort } from './settings';\nexport const Title = z.string().refine(isShort);\nexport const Post = z.object({ title: Title });\nexport const Name = z.string().max(9);\nexport const Trimmed = z.object({ name: z.string().trim().max(9) });\n";
   const rest = (settings: string, schemas: string): Files => ({ 'settings.ts': settings, 'schemas.ts': schemas });
-  const root = repository(rest(settings(10_000), schemas), rest(settings(20_000), schemas.replace('max(9)', 'max(8)')));
-  // A schema without code in it has no use for them.
+  const root = repository(rest(settings(10_000), schemas), rest(settings(20_000), schemas.replaceAll('max(9)', 'max(8)')));
+  // A schema without rules of its own has no use for them.
   assert.deepEqual(json(root, '--base', 'main').notChecked, ['Schemas with a rule that may compare with a value that was not tried, as there are too many: Title, Post']);
 
   // Of a list in a rule, the first items are tried. The lines that changed do not help if they are not code.
-  const names = (last: string) => JSON.stringify([...Array.from({ length: 60 }, (_, index) => 'name' + index), last]);
+  const names = (last: string, ...first: string[]) => JSON.stringify([...first, ...Array.from({ length: 60 }, (_, index) => 'name' + index), last]);
   const rule = (name: string) => "import { z } from 'zod';\nimport NAMES from './" + name + ".json';\nimport './limit';\nexport const " + name + ' = z.string().refine((text) => !NAMES.includes(text));\n';
-  const lists = (last: string, limit: number): Files => ({ 'changed.ts': rule('changed'), 'changed.json': names(last), 'same.ts': rule('same'), 'same.json': names('root'), 'limit.ts': 'export const LIMIT = ' + limit + ';\n' });
+  // What was among the first items in one version, and is behind them now, has been tried.
+  const lists = (last: string, limit: number): Files => ({ 'moved.ts': rule('moved'), 'moved.json': limit === 1 ? names('root') : names('root', 'admin'), 'changed.ts': rule('changed'), 'changed.json': names(last), 'same.ts': rule('same'), 'same.json': names('root'), 'limit.ts': 'export const LIMIT = ' + limit + ';\n' });
   assert.deepEqual(json(repository(lists('admin', 1), lists('owner', 2)), '--base', 'main').notChecked, ['Schemas with a rule that may compare with a value that was not tried, as there are too many: changed']);
 });
 

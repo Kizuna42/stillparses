@@ -4,7 +4,9 @@ import { takeTurns } from './turns.ts';
 /** Values worth trying, the most promising ones first. */
 export interface Constants {
   values: unknown[];
-  /** There were too many, so some are not among them. */
+  /** The numbers right before and after those, which matter less. */
+  near: number[];
+  /** There were too many, so some are not among the values. */
   cut: boolean;
 }
 
@@ -12,12 +14,12 @@ export interface Constants {
  * Collects values worth trying from the source of a function such as a refinement. A rule like
  * (text) => text.length <= 280 && text !== 'none' only gives itself away through its constants.
  *
- * Every constant itself comes before what is around the first one. Whichever way a limit moves, one of its two values
- * is accepted by only one version.
+ * Whichever way a limit moves, one of its two values is accepted by only one version. So what is next to a number is
+ * not as important as the number.
  */
 export function constants(source: string): Constants {
   const seen = new Set<string>();
-  const all: Iterator<unknown>[] = [];
+  const all: Iterable<unknown>[] = [];
   const numbers = new Set<number>();
   let cut = false;
   for (const [literal, , quoted, template, minus, digits, big] of source.matchAll(LITERAL)) {
@@ -31,11 +33,11 @@ export function constants(source: string): Constants {
       break;
     }
     seen.add(sign);
-    if (text !== undefined) all.push([unescape(text), ...moments(text)].values());
-    else if (big) all.push([BigInt(digits!.replaceAll('_', '')) * (minus ? -1n : 1n)].values());
+    if (text !== undefined) all.push([unescape(text), ...moments(text)]);
+    else if (big) all.push([BigInt(digits!.replaceAll('_', '')) * (minus ? -1n : 1n)]);
     else if (digits !== undefined) {
       const number = numberOf(digits) * (minus ? -1 : 1);
-      all.push(around(number));
+      all.push([number]);
       numbers.add(number);
     } else all.push(examples(literal));
   }
@@ -47,8 +49,8 @@ export function constants(source: string): Constants {
     else if (/\*/.test(whole)) products.add(resultOf(product!));
   }
   const guesses = [...units].slice(0, 4).flatMap((unit) => [...numbers].slice(0, 12).map((number) => number * unit));
-  const first = limited(takeTurns([...[...products].map(around), ...all, ...guesses.map(around)]));
-  return { ...first, cut: cut || first.cut };
+  const found = limited(takeTurns([products, ...all, guesses].map((some) => some[Symbol.iterator]())), MOST);
+  return { ...found, near: [...new Set([...products, ...numbers, ...guesses].flatMap((number) => [number + 1, number - 1]))].slice(0, 2 * MOST), cut: cut || found.cut };
 }
 
 const known = new WeakMap<Function, Constants>();
@@ -60,21 +62,18 @@ export function constantsIn(fn: Function): Constants {
 
 /** Puts together the constants of several files. They take turns, so that a long list in one does not hide a limit in the next. */
 export function together(files: Constants[]): Constants {
-  const first = limited(takeTurns(files.map(({ values }) => values.values())));
-  return { ...first, cut: first.cut || files.some(({ cut }) => cut) };
+  const found = limited(takeTurns(files.map(({ values }) => values.values())), MOST_CHANGED);
+  const near = limited(takeTurns(files.map(({ near }) => near.values())), MOST_CHANGED - found.values.length);
+  return { values: found.values, near: near.values, cut: found.cut || files.some(({ cut }) => cut) };
 }
 
-function limited(all: Iterable<unknown>): Constants {
-  const values = new Set<unknown>();
+function limited<T>(all: Iterable<T>, most: number): { values: T[]; cut: boolean } {
+  const values = new Set<T>();
   for (const value of all) {
-    if (values.size === MOST && !values.has(value)) return { values: [...values], cut: true };
+    if (values.size >= most && !values.has(value)) return { values: [...values], cut: true };
     values.add(value);
   }
   return { values: [...values], cut: false };
-}
-
-function around(number: number): Iterator<unknown> {
-  return [number, number + 1, number - 1].values();
 }
 
 function* examples(literal: string): Generator<string> {
@@ -88,7 +87,12 @@ function* examples(literal: string): Generator<string> {
   }
 }
 
-/** The same for the lines that only one of two versions of a file has. */
+/** All that is worth trying. */
+export function toTry({ values, near }: Constants): unknown[] {
+  return [...new Set([...values, ...near])];
+}
+
+/** The constants on the lines that only one of two versions of a file has. */
 export function changedConstants(older: string, newer: string): Constants {
   const [before, after] = [older.split('\n'), newer.split('\n')];
   const [old, young] = [new Set(before), new Set(after)];
@@ -99,8 +103,12 @@ export function constantsOfLines(lines: string[]): Constants {
   return constants(lines.filter((line) => !BORING.test(line)).join('\n'));
 }
 
-/** How many to try. Each one is tried in every place that a rule gets to see, so with more of them there is no time for the last fields of an object. */
+/**
+ * How many to take from one source, and how many to try because they are on lines that changed. Those are tried in every
+ * place that any rule gets to see, so with more of them there is no time for the last fields of an object.
+ */
 const MOST = 200;
+const MOST_CHANGED = 100;
 
 /** Lines of a comment, and imports. */
 const BORING = /^\s*(?:\/?\*|\/\/|import\b|export\b.*\bfrom\b|\}\s*from\b)/;

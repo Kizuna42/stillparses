@@ -1,6 +1,6 @@
 import { hash } from 'node:crypto';
 import { clock, LONG, miss, misses } from './ask.ts';
-import { constantsIn } from './constants.ts';
+import { constantsIn, toTry } from './constants.ts';
 import { remembered } from './doubt.ts';
 import { fileValues } from './files.ts';
 import { glance } from './look.ts';
@@ -603,7 +603,7 @@ export class Payloads {
     if (!model.functions.length) return { ...outer, around, mentioned, refined: nested, watched: outer.watched || opaque };
     let used = this.#used.get(model);
     if (!used) {
-      used = [...model.functions.flatMap((fn) => constantsIn(fn).values), ...this.#constants];
+      used = [...model.functions.flatMap((fn) => toTry(constantsIn(fn))), ...this.#constants];
       this.#used.set(model, used);
     }
     return { ...outer, around, mentioned, constants: [...new Set([...outer.constants, ...used, ...mentioned])], refined: true, watched: true };

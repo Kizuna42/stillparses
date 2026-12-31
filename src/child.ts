@@ -14,7 +14,7 @@ import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import type { Comparison } from './compare.ts';
 import { compare } from './compare.ts';
-import { constants, type Constants } from './constants.ts';
+import { constants, toTry, type Constants } from './constants.ts';
 import { actual, apart, decider, made } from './decisions.ts';
 import type { Entry } from './instrument.ts';
 import { isSchema, zodOf, type Issue, type Schema } from './model.ts';
@@ -197,8 +197,9 @@ async function work(job: Job): Promise<void> {
     const schema = nameOf(newer);
     if (job.skip.includes(keyOf(schema))) continue;
     await tell({ type: 'start', schema });
+    const changed = job.constants[schema.file];
     try {
-      const comparison = await compare(older.schema, newer.schema, { recorded, first: wanted?.get(keyOf(schema))?.flatMap(remade), constants: job.constants[schema.file]?.values, cut: job.constants[schema.file]?.cut, mentions, untried, most: job.most, time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)), zod: job.zod });
+      const comparison = await compare(older.schema, newer.schema, { recorded, first: wanted?.get(keyOf(schema))?.flatMap(remade), constants: changed && toTry(changed), cut: changed?.cut, mentions, untried, most: job.most, time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)), zod: job.zod });
       const upgraded = zodOf(older.schema, job.zod[0]) !== zodOf(newer.schema, job.zod[1]);
       await tell({ type: 'result', schema, comparison, upgraded, untouched: older.hash === newer.hash });
     } catch (error) {
@@ -435,8 +436,8 @@ function constantsOf({ code }: Named): Mentioned {
     return aside(() => {
       const all = (code?.() ?? []).map(literals);
       const source = '(' + all.map((items) => items.slice(0, ITEMS).join(', ')).join(', ') + ')';
-      const { values, cut } = constants(source);
-      return { values, rest: [...all.flatMap((items) => items.slice(ITEMS)), ...(cut ? [source] : [])] };
+      const found = constants(source);
+      return { values: toTry(found), rest: [...all.flatMap((items) => items.slice(ITEMS)), ...(found.cut ? [source] : [])] };
     });
   } catch {
     return NOTHING;
