@@ -240,13 +240,19 @@ test('a getter for an item of a list that is looked through', () => {
     // The first question is no reason to take the list for one without a stand-in.
     twice: (most) => start + `const isOne = options.includes(3);\nexport const S = z.string().max(options.includes(2) ? 9 : ${most});`,
     frozen: (most) => start + `options.push(flags.wide ? 3 : 4);\nObject.freeze(options);\nexport const S = z.string().max(options.includes(2) && options.includes(4) ? 9 : ${most});`,
+    renamed: (most) => start + `options.has = Array.prototype.includes;\nexport const S = z.string().max(options.has(2) ? 9 : ${most});`,
   };
+  const simple = 'const options = [];\nObject.defineProperty(options, 0, { get: () => 2, enumerable: true });\n';
   const known: Record<string, (most: number) => string> = {
     // Only an item that nobody gets to is up to the package.
     before: (most) => `const options = [2];\nObject.defineProperty(options, 1, { get: () => (flags.wide ? 1 : 2) });\nexport const S = z.string().max(options.includes(2) ? ${most} : 100);`,
     reads: (most) => `let reads = 0;\nconst options = [];\nObject.defineProperty(options, 0, { get: () => ++reads });\nObject.defineProperty(options, 1, { get: () => ++reads });\noptions.push(flags.wide);\nexport const other = options.includes(1);\nexport const S = z.string().max(reads + ${most} - 1);`,
     // A method of the project gets the list itself.
     own: (most) => `class Limits extends Array { #most = ${most}; includes() { return this.#most; } }\nconst options = new Limits();\nObject.defineProperty(options, 0, { get: () => 1 });\nexport const S = z.string().max(options.includes(1));`,
+    // The files share one Array.prototype, so each of these cleans up.
+    added: (most) => simple + `Array.prototype.has = function (one) { return Object.values(this).includes(one); };\nexport const S = z.string().max(options.has(2) ? ${most} : 100);\ndelete Array.prototype.has;`,
+    readOnce: (most) => simple + `let reads = 0;\nObject.defineProperty(Array.prototype, 'has', { configurable: true, get() { reads++; return () => true; } });\noptions.has(2);\nexport const S = z.string().max(reads === 1 ? ${most} : 100);\ndelete Array.prototype.has;`,
+    unbound: (most) => simple + `options.has = Object.assign((one) => one === 2, { bind: null });\nexport const S = z.string().max(options.has(2) ? ${most} : 100);`,
   };
   const files = (most: number) => Object.fromEntries(Object.entries({ ...unknown, ...known }).map(([name, make]) => [name + '.js', `import { z } from 'zod';\nimport { flags } from 'flag-kit';\n${make(most)}\n`]));
   const root = repository(files(5), files(3));
@@ -255,7 +261,7 @@ test('a getter for an item of a list that is looked through', () => {
     const { findings, notChecked } = json(root, '--base', 'main', '--only', 'S');
     return [findings.map(({ file, code }) => file + ' ' + code).sort(), notChecked];
   };
-  assert.deepEqual(list(), [found, ['Rules that use flag-kit, which is not installed: S, S, S and 1 more']]);
+  assert.deepEqual(list(), [found, ['Rules that use flag-kit, which is not installed: S, S, S and 2 more']]);
   put({ 'node_modules/flag-kit/index.js': 'exports.flags = { wide: false };\n' }, root);
   assert.deepEqual(list(), [found, []]);
 });

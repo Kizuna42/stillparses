@@ -255,16 +255,19 @@ function lookIn(value: unknown, isCounted = false): unknown {
   return Array.isArray(value) && (known.left -= size) >= 0 ? value.map(actual) : value;
 }
 
+/** What the language itself looks something up with. The project can put methods of its own under these names. */
+const LOOKUPS = new Set<unknown>([Array.prototype.includes, Array.prototype.indexOf, Array.prototype.lastIndexOf]);
+
 /**
  * Stands for a list with a getter in it while something is looked up in there. So each getter runs when its turn comes, if
- * it does at all, and what it gives is looked at then. Only a method of the language can do with that instead of the list.
+ * it does at all, and what it gives is looked at then. A method of the project still gets the list itself.
  */
 function lookEach(list: unknown[]): unknown {
   return new Proxy([], {
     get(_, key) {
       const item: unknown = Reflect.get(list, key);
       if (typeof key === 'string' && /^\d+$/.test(key)) return look(item);
-      return typeof item === 'function' && item !== Reflect.get(Array.prototype, key) ? item.bind(list) : item;
+      return typeof item !== 'function' || LOOKUPS.has(item) ? item : (...input: unknown[]) => Reflect.apply(item, list, input);
     },
     has: (_, key) => Reflect.has(list, key),
   });
