@@ -3,9 +3,9 @@ import { begin, isMatched, isRaised, isStandIn, type Doubt } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
-import { blame, explained, standInLabel } from './stand-in.ts';
+import { blame, explained, standInLabel, touch } from './stand-in.ts';
 import { isByChance, restart } from './steady.ts';
-import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, own, prune, ranked, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, labelsWithin, own, prune, ranked, set, STRANGER, unwrap } from './walk.ts';
 
 /**
  * rejected: the old version accepts a payload that the new one rejects. Data written before the change is at risk.
@@ -117,7 +117,10 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       if (isMistaken([writer, written], [reader, steps], place, payload)) continue;
       // The name of a field may come from a package, and be this one.
       if (steps.some(({ inner }, index) => inner && isMissing(inner) && place[index] !== STRANGER) || isUncertain(place.at(-1), at(payload, place), issue, written.at(-1), steps.at(-1))) continue;
-      const path = general(place, steps);
+      const path = general(place, steps).map((key, index) => {
+        const name = place[index]!;
+        return key === ANY && isOneSided(written[index], steps[index], name) ? (typeof name === 'number' ? String(name) : name) : key;
+      });
       const there = issue.there ?? at(payload, place);
       const limit = issue.minimum ?? issue.maximum ?? issue.format ?? issue.validation ?? issue.expected ?? '';
       const code = String(issue.code);
@@ -181,8 +184,42 @@ function described(issue: Issue): string | undefined {
 
 /** Whether a schema gives all the values that it accepts. */
 function isListed(model: Model | undefined): boolean {
+  return listOf(model) !== undefined;
+}
+
+/** All the values that a schema accepts, if it gives them. A rule may still be against some. A union can be an option of itself. */
+function listOf(model: Model | undefined, seen = new Set<Model>()): unknown[] | undefined {
   const inner = model && unwrap(model);
-  return inner?.kind === 'leaf' ? !!inner.complete : inner?.kind === 'union' && inner.options.every((option) => isListed(option()));
+  if (inner?.kind === 'leaf') return inner.complete ? inner.values : undefined;
+  if (inner?.kind !== 'union') return undefined;
+  if (seen.has(inner)) return [];
+  seen.add(inner);
+  const lists: unknown[][] = [];
+  for (const option of inner.options) {
+    const list = listOf(option(), seen);
+    if (!list) return undefined;
+    lists.push(list);
+  }
+  return lists.flat();
+}
+
+/**
+ * Whether two records list their keys, and only one of them has this one. It is a change of its own then, like a field of an
+ * object. If one of them takes any key, all those that the other one lists would be.
+ */
+function isOneSided(one: Steps[number] | undefined, two: Steps[number] | undefined, key: PropertyKey): boolean {
+  const [ours, theirs] = [namesOf(one), namesOf(two)];
+  return !!ours && !!theirs && ours.has(String(key)) !== theirs.has(String(key));
+}
+
+const names = new WeakMap<Model, Set<string> | undefined>();
+
+/** The keys of a record, if it lists them. A number is a text once it is a key. */
+function namesOf(step: Steps[number] | undefined): Set<string> | undefined {
+  if (step?.outer?.kind !== 'record') return undefined;
+  const keys = step.outer.key();
+  if (!names.has(keys)) names.set(keys, listOf(keys) && new Set(listOf(keys)!.filter((value) => accepts(keys, value)).map(String)));
+  return names.get(keys);
 }
 
 function typeOf(value: unknown): string {
@@ -642,22 +679,35 @@ function apart(difference: Difference, model: Model, payload: unknown): Differen
 /** Where two results differ. A key that holds undefined counts as missing. */
 export function* differences(before: unknown, after: unknown, path: PropertyKey[] = []): Generator<Difference> {
   if (before === after || (Number.isNaN(before) && Number.isNaN(after))) return;
-  // What a package would have made of the value is not known without the package.
-  if (standInLabel(before) !== undefined || standInLabel(after) !== undefined) return;
-  if (before === undefined) yield { path, after };
-  else if (after === undefined) yield { path, before };
-  else if (Array.isArray(before) && Array.isArray(after) && before.length === after.length) {
+  if (Array.isArray(before) && Array.isArray(after) && before.length === after.length) {
     for (const [index, item] of before.entries()) yield* differences(item, after[index], [...path, index]);
   } else if (isPlain(before) && isPlain(after)) {
-    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) yield* differences(own(before, key), own(after, key), [...path, key]);
+    const [isOlderCopy, isNewerCopy] = [isCopy(before), isCopy(after)];
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      const [one, two] = [own(before, key), own(after, key)];
+      if (((one === undefined && isOlderCopy) || (two === undefined && isNewerCopy)) && standInLabel(key) === undefined) continue;
+      yield* differences(one, two, [...path, key]);
+    }
   } else if (before instanceof Map && after instanceof Map && before.size === after.size) {
     yield* whole(before, after, path, [...parts('key', [...before.keys()], [...after.keys()]), ...parts('item', [...before.values()], [...after.values()])]);
   } else if (before instanceof Set && after instanceof Set && before.size === after.size) {
     yield* whole(before, after, path, parts('item', [...before], [...after]));
   } else if (isInstance(before) && isInstance(after) && nameOf(before) === nameOf(after)) {
     yield* whole(before, after, path, [{ place: 'fields', index: 0, differences: [...differences({ ...before }, { ...after })] }]);
-  } else if (typeof before === 'function' && typeof after === 'function') return;
-  else if (show(before, false, false) !== show(after, false, false)) yield { path, before, after };
+  } else {
+    // What a package would have made of the value is not known without the package, nor how many items it would have added to a list.
+    const labels = new Set([...labelsWithin(before), ...labelsWithin(after)]);
+    if (labels.size) for (const label of labels) touch(label, true);
+    else if (before === undefined) yield { path, after };
+    else if (after === undefined) yield { path, before };
+    else if (typeof before === 'function' && typeof after === 'function') return;
+    else if (show(before, false, false) !== show(after, false, false)) yield { path, before, after };
+  }
+}
+
+/** Whether everything in a package that was not loaded has been copied into an object. Then it can have any other key as well. */
+function isCopy(value: object): boolean {
+  return Object.keys(value).some((key) => standInLabel(key) !== undefined);
 }
 
 function* whole(before: unknown, after: unknown, path: PropertyKey[], all: Part[]): Generator<Difference> {
