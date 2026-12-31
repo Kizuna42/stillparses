@@ -16,6 +16,8 @@ export interface Tree {
   unread?: ReadonlySet<string>;
   /** The directory whose node_modules to use. Both versions share the installed packages of the working tree. */
   installed: string;
+  /** Where to find the installed packages and generated files of directories that moved. */
+  moved?: ReadonlyMap<string, string>;
   /** A directory with a node_modules/zod to use instead of the installed one. */
   zod?: string;
   /** For a version without the files that git ignores: whether a file of the working tree is one of these. */
@@ -397,7 +399,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
   function mirrored(directory: string, isClosest = true): string {
     const inside = relative(tree.root, directory);
     if (inside.startsWith('..') || isAbsolute(inside)) return directory;
-    let place = join(tree.installed, inside);
+    let place = join(tree.installed, tree.moved?.get(inside) ?? inside);
     while (isClosest && place !== tree.installed && !existsSync(place)) place = dirname(place);
     return place;
   }

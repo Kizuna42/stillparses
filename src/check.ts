@@ -3,7 +3,7 @@ import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { availableParallelism, totalmem } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bundle, packageName, rerouted, zodFor, zodRangeFor, zodRanges, type Bundle, type Tree, type Zod } from './bundle.ts';
 import type { Failure, Foreign, Result } from './child.ts';
@@ -171,8 +171,35 @@ function origin(tree: Tree, file: string, changed: ReadonlySet<string>): string 
   return changed.has(real) ? real : undefined;
 }
 
+/** Git names files. A move from a/src/f.ts to b/src/f.ts says where a/src went, and a too. */
+function moved({ older, renamed }: Request): Map<string, string> {
+  const places = new Map<string, string>();
+  if (!older.isIgnored || !Object.keys(renamed).length) return places;
+  const packages = new Set(older.files.filter((file) => file.endsWith('/package.json')).map((file) => dirname(normalize(file))));
+  for (const [after, before] of Object.entries(renamed)) {
+    let from = dirname(normalize(before));
+    let to = dirname(normalize(after));
+    // A file can leave its package while the package itself stays.
+    let owner = from;
+    while (owner !== '.' && !packages.has(owner) && !existsSync(join(older.installed, owner, 'node_modules'))) {
+      owner = dirname(owner);
+    }
+    if (owner !== '.' && existsSync(join(older.installed, owner))) continue;
+    while (from !== '.' && from !== to && !existsSync(join(older.installed, from))) {
+      const other = places.get(from);
+      // If the directory split, keep looking around the old place.
+      places.set(from, other === undefined || other === to ? to : from);
+      if (from === owner || basename(from) !== basename(to)) break;
+      from = dirname(from);
+      to = dirname(to);
+    }
+  }
+  return places;
+}
+
 export async function check(request: Request): Promise<Report> {
-  const { older, newer, renamed } = request;
+  const { newer, renamed } = request;
+  const older = { ...request.older, moved: moved(request) };
   const targets = (tree: Tree, some: string[]) => [...new Set(some.map((file) => target(tree, file)))];
   const files = { older: targets(older, request.files.older.sources), newer: targets(newer, request.files.newer.sources) };
   // A link that leads somewhere else now has changed, whether or not the file there has.
@@ -389,6 +416,10 @@ function versions({ zod }: Bundle): string {
 /** What the first package that asks for another version of Zod than before had, and what it has now. */
 function upgrade(older: Tree, newer: Tree): Report['ranges'] {
   const before = zodRanges(older);
+  for (const [from, to] of older.moved ?? []) {
+    const range = before.get(from);
+    if (range && !before.has(to)) before.set(to, range);
+  }
   for (const [directory, range] of zodRanges(newer)) {
     const old = before.get(directory);
     if (range && old && range !== old) return { older: old, newer: range };
