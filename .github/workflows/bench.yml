@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        list: [alone]
+        list: [unseen, unseen-2]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -25,54 +25,16 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
-      # Only for this pull request: what one of the two did not report, alone and with both.
-      - name: Compare single schemas
+      - name: Compare ten repositories with themselves
         shell: bash
         run: |
-          git fetch -q --depth 1 origin main
-          git worktree add -q ../main FETCH_HEAD
-          cp -r node_modules ../main/
-          cat > ../alone.mjs <<'END'
-          import { execFileSync, spawnSync } from 'node:child_process';
-          import { mkdirSync, readFileSync, existsSync } from 'node:fs';
-          import { resolve } from 'node:path';
-          const cases = [
-            ['Infisical/infisical', 'ProjectPermissionV1Schema', 'subject'],
-            ['Infisical/infisical', 'registerGeneralCertificateAuthorityRouter.route("GET /").schema.response.200', 'certificateAuthorities[].configuration.keyAlgorithm'],
-            ['Infisical/infisical', 'updateCertificatePolicySchema', 'customExtensions'],
-            ['Infisical/infisical', 'createCertificatePolicySchema', 'customExtensions'],
-            ['Infisical/infisical', 'registerPkiSyncRouter.route("GET /options").schema.response.200', 'pkiSyncOptions[].connection'],
-            ['Infisical/infisical', 'PkiSyncFormSchema', 'destination'],
-            ['Infisical/infisical', 'PkiSyncUnionSchema', 'destination'],
-            ['novuhq/novu', 'ActivitiesResponseDto$inboundSchema', 'data[].jobs[].providerId'],
-            ['twentyhq/twenty', 'blockNodeSchema', 'content[].marks[].attrs'],
-            ['twentyhq/twenty', 'blockContentSchema', '[].content[].marks[].attrs'],
-            ['twentyhq/twenty', 'workflowRunStateSchema', 'flow.steps[].type'],
-          ];
-          const commits = new Map(['unseen', 'unseen-2'].flatMap((list) => readFileSync('bench/' + list + '.txt', 'utf8').split('\n').map((line) => line.trim().split(/\s+/))).map(([name, ...rest]) => [name, rest]));
-          for (const [name, schema, path] of cases) {
-            const [from, to] = commits.get(name);
-            const cwd = resolve('../clones', name.replace('/', '__'));
-            if (!existsSync(cwd)) {
-              mkdirSync(cwd, { recursive: true });
-              const git = (...args) => execFileSync('git', args, { cwd });
-              git('init', '-q');
-              for (const commit of [to, from]) git('fetch', '-q', '--depth', '1', 'https://github.com/' + name, commit);
-            }
-            const says = ['../main', '.'].map((version) => {
-              const { stdout, stderr } = spawnSync(process.execPath, ['--no-warnings', resolve(version, 'src/cli.ts'), from + '..' + to, '--only', schema, '--forward', '--json'], { cwd, encoding: 'utf8', maxBuffer: 1e9 });
-              try {
-                const { findings, payloads } = JSON.parse(stdout);
-                const own = findings.filter((one) => one.schema === schema);
-                return own.filter((one) => one.path === path).length + ' there, ' + own.length + ' in all, ' + payloads + ' payloads';
-              } catch {
-                return 'failed: ' + (stderr || stdout).slice(0, 200).replace(/\s+/g, ' ');
-              }
-            });
-            console.log([name, schema, path, 'main: ' + says[0], 'branch: ' + says[1]].join(' | '));
-          }
-          END
-          node ../alone.mjs | tee ../alone.txt
-          text=$(cat ../alone.txt)
+          echo "$(nproc) CPUs, $(free --giga | awk '/^Mem/ { print $2 }') GB of memory" | tee ../table.md
+          node --no-warnings bench/lab.ts ../clones "bench/$LIST.txt" ../results.jsonl | tee -a ../table.md
+          jq -s -r '"Of the \(map(.schemas) | add) schemas that were compared, \(map(.old) | add) no longer read old data the same way."' ../results.jsonl | tee -a ../table.md
+          cat ../table.md >> "$GITHUB_STEP_SUMMARY"
+          # A notice can be read through the API without the log.
+          text=$(cat ../table.md)
           text=${text//'%'/%25}
-          echo "::notice title=alone::${text//$'\n'/%0A}"
+          echo "::notice title=$LIST::${text//$'\n'/%0A}"
+        env:
+          LIST: ${{ matrix.list }}
