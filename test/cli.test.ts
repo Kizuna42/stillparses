@@ -692,6 +692,7 @@ test('other changes behind a finding that is ignored', () => {
     Optional: [job('job: ' + job(three) + '.optional()'), job('job: ' + job(team + five) + '.optional()'), 'job.team', 'job'],
     Union: [event(three), event(team + five), 'team'],
     Pair: [job('pair: z.tuple([z.object({}), ' + job('team: z.number().default(3)') + '])'), job('pair: z.tuple([' + job('team: z.string()') + ', ' + job('team: z.number().default(5)') + '])'), 'pair[0].team'],
+    Chosen: ['z.union([' + job('n: z.number()') + '.transform(({ n }) => n + 1), z.string()])', 'z.union([' + job('n: z.number(), ' + team) + '.transform(({ n }) => n + 2), z.string()])', 'team'],
     Awaited: [job(three), job('team: z.string().optional(), ' + five) + ".refine(async (job) => !!job.team, { path: ['team'] })", 'team'],
     // Base has the same object without the rule, and is compared before this one.
     Guarded: [job(three), job('team: z.string().optional(), ' + five) + ".refine((job) => job.team, { path: ['team'] })", 'team'],

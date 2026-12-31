@@ -35,17 +35,17 @@ export async function hiding(older: Model, newer: Model, rejections: { payload: 
         const value = at(payload, here);
         if (!one || !two || !isPlain(value)) return false;
         const [old, now] = [meant(one, value), meant(two, value)];
-        if (![old, now].every((model) => model?.kind === 'object' || model?.kind === 'both')) return false;
-        const inner = places.filter((each) => here.every((key, step) => each[step] === key)).map((each) => each.slice(index));
+        if (![old, now].every(({ inner }) => inner?.kind === 'object' || inner?.kind === 'both')) return false;
+        const further = places.filter((each) => here.every((key, step) => each[step] === key)).map((each) => each.slice(index));
         // A rule for the whole object can be around it, and has no say either while a field is wrong.
-        const isAround = inner.every((each) => each.length) && [one, two].some(isRuled);
-        if (!isAround && !differs(old!, now!, inner)) return false;
+        const isAround = further.every((each) => each.length) && (old.ruled || now.ruled);
+        if (!isAround && !differs(old.inner!, now.inner!, further)) return false;
         const isShared = shared.some((each) => {
           const there = at(each, here);
           const model = isPlain(there) && (index ? along(older, here, each).at(-1)!.inner : older);
-          return model && meant(model, there) === old && declares(old!, there);
+          return model && meant(model, there).inner === old.inner && declares(old.inner!, there);
         });
-        return !isShared && !(await payloads.meet(one, two, old!, now!));
+        return !isShared && !(await payloads.meet(one, two, old.inner!, now.inner!));
       };
       let depth = 0;
       for (; depth < before.length; depth++) {
@@ -61,12 +61,14 @@ export async function hiding(older: Model, newer: Model, rejections: { payload: 
   return found;
 }
 
-/** The option of a union that a value is for, or the schema itself if it is something else. */
-function meant(model: Model, value: unknown, depth = 0): Model | undefined {
+/** The option of a union that a value is for, or the schema itself if it is something else, and whether there is a rule around that. */
+function meant(model: Model, value: unknown, depth = 0): { inner: Model | undefined; ruled: boolean } {
   const inner = unwrap(model);
-  if (inner.kind !== 'union' || depth > 20) return inner;
+  const ruled = isRuled(model);
+  if (inner.kind !== 'union' || depth > 20) return { inner, ruled };
   const [option] = fit(value)(inner.options.map((one) => one()));
-  return option && meant(option, value, depth + 1);
+  const chosen = option && meant(option, value, depth + 1);
+  return { inner: chosen?.inner, ruled: ruled || inner.functions.length > 0 || !!chosen?.ruled };
 }
 
 /** Whether something around what unwrap() gives only runs once that is right: a refinement in Zod 3, or a transform. */
