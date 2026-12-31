@@ -464,12 +464,12 @@ test('what could not be checked is said', () => {
   assert.match(all, /validator, which is not installed: email/);
   assert.match(all, /Schemas that were removed: removed\n/);
   assert.match(all, /inside functions.*: local\.ts:2/);
-  assert.match(run(root, '--base', 'main').out, /\n1 of 3 schemas no longer reads old data the same way\. 1 more could not be checked\.\n/);
+  assert.match(run(root, '--base', 'main').out, /\n2 of 3 schemas no longer read old data the same way\. 1 more could not be checked\.\n/);
   // Someone who asks for one schema is spared the rest, unless that is why it was not found.
   assert.deepEqual(json(root, '--base', 'main', '--only', 'email').notChecked, ['Rules that use validator, which is not installed: email']);
   assert.match(json(root, '--base', 'main', '--only', 'nothing').notChecked.join('\n'), /broken\.ts did not load/);
   // To have checked nothing at all is no success if there was something to check.
-  assert.deepEqual(['email', 'nothing', 'broken'].map((name) => run(root, '--base', 'main', '--only', name).code), [0, 2, 2]);
+  assert.deepEqual(['stays', 'email', 'nothing', 'broken'].map((name) => run(root, '--base', 'main', '--only', name).code), [0, 1, 2, 2]);
 });
 
 test('modules that import something broken', () => {
@@ -573,8 +573,8 @@ export const from = (input: unknown) => c.or(z.string().max(${most}).refine((tex
 `;
   const root = repository({ 'a.ts': source(9), 'b.ts': "throw new Error('never');\nimport { z } from 'zod';\nexport const fine = z.string();\n" }, { 'a.ts': source(5), 'b.ts': "throw new Error('never');\nimport { z } from 'zod';\nexport const fine = z.string().min(1);\n" });
   const found = json(root, '--base', 'main');
-  assert.deepEqual(brief(found), ['rejected a a.ts:7  "aaaaaa"', 'rejected b a.ts:8 n {"locale":"a","first":"a","n":6}', 'rejected fine b.ts:3  ""', 'rejected parts.later a.ts:10  6']);
-  assert.deepEqual(found.findings.map(({ missing }) => missing), [[], ['a.ts'], [], []]);
+  assert.deepEqual(brief(found), ['rejected a a.ts:7  "aaaaaa"', 'rejected b a.ts:8 n {"locale":"a","first":"a","n":6}', 'rejected fine b.ts:3  ""', 'rejected from.or a.ts:11  "aaaaaa"', 'rejected parts.later a.ts:10  6']);
+  assert.deepEqual(found.findings.map(({ missing }) => missing), [[], ['a.ts'], [], ['a.ts'], []]);
   const all = found.notChecked.join('\n');
   assert.match(all, /Schemas from a\.ts, where something failed \(DATABASE_URL is missing\): c/);
   assert.match(all, /Rules that use a\.ts, where something failed \(DATABASE_URL is missing\): b/);
