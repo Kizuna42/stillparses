@@ -1090,6 +1090,69 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(image(['png', 'jpeg']), image(['png']), ['rejected', 'type', '{"base64":"a","type":"jpeg"}']);
   });
 
+  test(version + ': options that only differ further in', async () => {
+    const text = '"a".repeat(51)';
+    const either = async (first: unknown, make: (rule: any) => unknown, [older, newer]: [unknown, unknown], ...expected: Expected[]) => {
+      const [one, two] = [make(older), make(newer)];
+      await expect(z.union([first, one]), z.union([first, two]), ...expected);
+      await expect(z.union([one, first]), z.union([two, first]), ...expected);
+      // Nothing changes for a payload if the options only stand in another order.
+      await expect(z.union([first, one]), z.union([one, first]));
+    };
+    const limited: [unknown, unknown] = [z.string(), z.string().max(50)];
+
+    await either(z.array(z.string()), z.array, [z.number(), z.number().max(100)], ['rejected', '[]', '[101]']);
+    const hook = (event: object) => z.object({ event: z.object(event) });
+    await either(hook({ type: z.literal('message'), text: z.string() }), (emoji) => hook({ type: z.literal('reaction'), emoji }), [z.enum(['up', 'down', 'heart']), z.enum(['up', 'down'])],
+      ['rejected', 'event.emoji', '{"event":{"type":"reaction","emoji":"heart"}}']);
+    const base = z.object({ id: z.string() });
+    await either(base.and(z.object({ type: z.literal('count'), value: z.number() })), (value) => base.and(z.object({ type: z.literal('name'), value })), limited,
+      ['rejected', 'value', `{"id":"a","type":"name","value":${text}}`]);
+
+    await either(z.array(z.string()), (rule) => z.array(z.object({ text: rule })), limited, ['rejected', '[].text', `[{"text":${text}}]`]);
+    await either(z.record(z.string(), z.number()), (rule) => z.record(z.string(), rule), limited, ['rejected', '*', `{"a":${text}}`]);
+    await either(z.tuple([z.literal('eq'), z.number()]), (rule) => z.tuple([z.literal('like'), rule]), limited, ['rejected', '[1]', `["like",${text}]`]);
+    const user = (fields: object) => z.object({ user: z.object(fields) });
+    await either(user({ email: z.string() }), (phone) => user({ phone }), limited, ['rejected', 'user.phone', `{"user":{"phone":${text}}}`]);
+    const maybe = (fields: object) => z.object({ user: z.object(fields).optional() });
+    await either(maybe({ email: z.string() }), (phone) => maybe({ phone }), limited, ['rejected', 'user.phone', `{"user":{"phone":${text}}}`]);
+    await either(z.array(user({ email: z.string() })), (phone) => z.array(user({ phone })), limited, ['rejected', '[].user.phone', `[{"user":{"phone":${text}}}]`]);
+    // One side of an intersection knows the type, and the other one has what changed. Alone it looks like that of the first option.
+    const sides = (type: string, value: unknown) => z.object({ type: z.literal(type) }).and(z.object({ value }));
+    await either(sides('count', z.number()), (value) => sides('name', value), limited, ['rejected', 'value', `{"type":"name","value":${text}}`]);
+    await either(sides('title', z.string()), (value) => sides('name', value), limited, ['rejected', 'value', `{"type":"name","value":${text}}`]);
+    // The first option still has the field that is gone from the second one.
+    const noted = (type: string, fields: object) => z.object({ type: z.literal(type) }).and(z.object(fields));
+    const both = (fields: object) => z.union([noted('count', { value: z.string(), note: z.string() }), noted('name', fields)]);
+    const { findings } = await run(both({ value: z.string(), note: z.string() }), both({ value: z.string().max(50) }));
+    assert.ok(findings.some(({ kind, path }) => kind === 'rejected' && path === 'value'), JSON.stringify(findings));
+    // An option can be a union, too.
+    await either(z.array(z.date()), (rule) => z.array(z.boolean()).or(z.array(rule)), [z.string().max(100), z.string().max(50)], ['rejected', '[]', `[${text}]`]);
+  });
+
+  test(version + ': what is further in does not outweigh the rest of an option', async () => {
+    const paths = async (...both: [unknown, unknown]) => new Set((await run(...both)).findings.map(({ kind, path }) => kind + ' ' + path));
+    const either = (make: (rule: any) => unknown, other: unknown) => (rule: any) => z.union([make(rule), other]);
+    const next = either((rule) => z.object({ data: z.object({ next: rule.optional() }) }), z.object({ data: z.string() }));
+    assert.ok((await paths(next(z.null()), next(z.string()))).has('rejected data.next'));
+    const blocks = either((type) => z.object({ value: z.array(z.object({ type, text: z.string() })) }), z.object({ value: z.string() }));
+    assert.ok((await paths(blocks(z.literal('text')), blocks(z.literal('paragraph')))).has('rejected value[].type'));
+    const event = (type: string, version: number, name: any) => z.object({ type: z.literal(type), meta: z.object({ version: z.literal(version), schema: z.literal('v' + version) }), name });
+    const events = (version: number, name: any) => z.discriminatedUnion('type', [event('created', version, name), event('deleted', 1, z.string())]);
+    assert.ok((await paths(events(1, z.string()), events(2, z.string().max(50)))).has('rejected meta.version'));
+    const profile = (prefix: string, value: any) => z.union([
+      z.object({ value, profile: z.object(Object.fromEntries([1, 2, 3, 4, 5].map((index) => [prefix + index, z.string().optional()]))) }),
+      z.object({ value: z.number(), company: z.string() }),
+    ]);
+    assert.ok((await paths(profile('a', z.string()), profile('b', z.string().max(50)))).has('rejected value'));
+    // Both sides have the same field, and one of them allows less.
+    const user = either((id) => z.object({ kind: z.literal('a'), role: z.enum(['admin', 'owner']) }).and(z.object({ id, role: z.enum(['guest', 'user', 'admin', 'owner']) })), z.object({ kind: z.literal('b') }));
+    assert.deepEqual(await paths(user(z.string()), user(z.string().max(50))), new Set(['rejected id']));
+    // Next to a literal that changed, a text looks more alike than the intersection itself.
+    const point = (name: string, value: any) => z.union([z.string(), z.object({ value }).and(z.object({ name: z.literal(name) }))]);
+    assert.ok((await paths(point('a', z.string()), point('b', z.string().max(50)))).has('rejected value'));
+  });
+
   test(version + ': the place is that of the option at hand', async () => {
     const event = (count: any) => z.discriminatedUnion('type', [z.object({ type: z.literal('map'), data: z.record(z.string(), z.number()) }), z.object({ type: z.literal('one'), data: z.object({ count }) })]);
     await expect(event(z.number()), event(z.number().max(5)), ['rejected', 'data.count', '{"type":"one","data":{"count":6}}']);
