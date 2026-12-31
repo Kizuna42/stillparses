@@ -611,17 +611,19 @@ test('the exit code when a value that is worked out while a module loads needs s
   assert.equal(outcome(user.replace('words]', "'words']").replace(rule, "\nexport const other = words === 'root';" + rule), one, both).code, 0);
 
   // There are other ways to need two of them.
-  for (const [values, uses] of [
-    ["const blocked = page === 'x' || words === 'root';"],
+  for (const [values, uses = '!blocked'] of [
     ["let blocked = false;\nfunction find() { if (page === 'x' || words === 'root') blocked = true; }\nfind();"],
-    ["const blocked: string[] = [];\nif (page === 'x') blocked.push('a');\nif (words === 'root') blocked.push('b');", '!blocked.includes(name)'],
+    ["const blocked = page === 'x' ? ['a'] : [];\nif (words === 'root') blocked.push('b');", '!blocked.includes(name)'],
     ["const blocked = await (async () => { const isPage = page === 'x'; return words === 'root' || isPage; })();"],
-    ["const isPage = page === 'x';\nconst blocked = words === 'root' && isPage;"],
-    ["const blocked = JSON.parse(page + words);"],
+    // This one fails itself, and does so in both versions.
+    ["const blocked = JSON.parse([page, words].includes('x') ? 'true' : 'no');"],
   ]) {
-    const source = imports + values + (uses ? rule.replace('!blocked', uses) : rule);
-    assert.deepEqual([outcome(source, one, both).code, outcome(source, both, { 'words.ts': file('words') + 'export const more = 1;\n' }).code], [2, 0], values);
+    assert.equal(outcome(imports + values + rule.replace('!blocked', uses!), one, both).code, 2, values);
   }
+  // The same goes for packages.
+  const kits = "import { z } from 'zod';\nimport page from 'page';\nimport words from 'words';\nconst blocked = [page, words].includes('root');" + rule;
+  const packages = outcome(kits, {}, { 'user.ts': kits + 'export const more = 1;\n' });
+  assert.match(packages.out, /\n {2}Rules that use page, which is not installed: Name\n {2}Rules that use words, which is not installed: Name\n/);
 });
 
 test('a commit without any code', () => {

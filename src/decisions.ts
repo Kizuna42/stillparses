@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { types } from 'node:util';
 import { isSchema } from './model.ts';
-import { denied, isGuessed, labelIn, labels, onUse, standIn, standInLabels, textOf, touch } from './stand-in.ts';
+import { both, denied, isGuessed, labelIn, labels, labelsIn, onUse, standIn, textOf, touch } from './stand-in.ts';
 
 /**
  * Takes note of what the code of the project asks of stand-ins while its modules load. See questions.ts for where these
@@ -9,10 +9,10 @@ import { denied, isGuessed, labelIn, labels, onUse, standIn, standInLabels, text
  * came of it, since that could be another value with everything loaded.
  */
 interface Statement {
-  /** What was asked first: one for the statement itself, and then one for each part that is being worked out. */
+  /** What was asked: one for the statement itself, and then one for each part that is being worked out. */
   parts: (Asked | undefined)[];
-  /** The first of all, also in a part that is done. */
-  first: string | undefined;
+  /** All of that, also in a part that is done. */
+  all: string | undefined;
   /** Who was asked in the parts that have a number, once they are done. */
   numbered?: Map<number, string>;
   /** How many blocks it is in that go on after an error. */
@@ -20,12 +20,13 @@ interface Statement {
 }
 
 interface Asked {
+  /** The label of everything that was asked, as the answer of each can be another one. What was asked first comes first. */
   label: string;
   /** Whether that was only about the names of fields. */
   isName: boolean;
 }
 
-const fresh = (): Statement => ({ parts: [undefined], first: undefined, tries: 0 });
+const fresh = (): Statement => ({ parts: [undefined], all: undefined, tries: 0 });
 
 /** The statement that runs. What waits for something still belongs to the same one afterwards, whatever has run meanwhile. */
 const statements = new AsyncLocalStorage<Statement>();
@@ -50,9 +51,9 @@ export function apart<T>(run: () => T): T {
   return statements.run(fresh(), run);
 }
 
-/** Whose stand-in was asked first in the statement that runs. If that fails, it may well be for the answer. */
+/** Whose stand-ins were asked in the statement that runs. If that fails, it may well be for an answer. */
 export function decider(): string | undefined {
-  return current().first;
+  return current().all;
 }
 
 function note(label: string, isGuess: boolean, isName = false): void {
@@ -60,15 +61,10 @@ function note(label: string, isGuess: boolean, isName = false): void {
   credit(current(), label, isName);
 }
 
-/** The same for all that are in one place. The first one stands for them, but a schema needs the others, too. */
-function noteAll([first, ...others]: Iterable<string>, isGuess: boolean): void {
-  note(first!, isGuess);
-  for (const label of others) touch(label, true);
-}
-
 function credit(statement: Statement, label: string, isName = false): void {
-  statement.first ??= label;
+  statement.all = both(statement.all, label);
   const asked = (statement.parts[statement.parts.length - 1] ??= { label, isName });
+  asked.label = both(asked.label, label);
   asked.isName &&= isName;
 }
 
@@ -113,13 +109,20 @@ const packages = new Map<string, { known: any; guesses: Map<unknown, unknown> }>
 /**
  * Takes the place of a value that could be another one if everything was loaded. Whoever looks at it sees a stand-in for the
  * package. But the code of the project still gets what it would get out of that value, such as a field or what a function
- * returns. Each of these is another guess.
+ * returns. Each of these is another guess. One that is up to something else as well becomes a guess about both.
  */
 function guess(label: string, value: any): unknown {
-  if (labelOf(value) !== undefined) return value;
+  const own = labelOf(value);
+  if (own !== undefined) {
+    label = both(own, label);
+    if (label === own) return value;
+    value = actual(value);
+  }
   let from = packages.get(label);
   if (!from) packages.set(label, (from = { known: standIn(label), guesses: new Map() }));
   const { known, guesses } = from;
+  // What a package itself gives is no guess.
+  if (typeof value === 'function' && labels.has(value)) return known;
   const before = guesses.get(value);
   if (before) return before;
   const next = (item: unknown) => guess(label, item) as object;
@@ -168,7 +171,7 @@ function look(value: unknown): unknown {
   if (typeof value !== 'function' && (typeof value !== 'string' || value.length < 10)) return value;
   const label = value === plain ? undefined : labelOf(value);
   const real = actual(value);
-  if (label !== undefined) noteAll(typeof value === 'string' ? standInLabels(value) : [label], real !== value);
+  if (label !== undefined) note(label, real !== value);
   // Another text that is the same takes long to compare, but only once.
   else if (typeof value === 'string') plain = value;
   return real;
@@ -209,7 +212,7 @@ let [list, length]: [unknown, number] = [undefined, 0];
 const labelOf = (value: unknown): string | undefined => (typeof value === 'function' ? labels.get(value) : typeof value === 'string' ? labelIn(value) : undefined);
 
 /** What was in a list, in a set or in the names of a map when it had this size, and how many more of them to look at. */
-const held = new WeakMap<object, { size: number; labels: Set<string>; guesses: Set<string>; left: number }>();
+const held = new WeakMap<object, { size: number; label: string | undefined; guess: string | undefined; left: number }>();
 
 /** To go through all of it takes too long if that is done over and over again, while it grows or shrinks. */
 const MOST = 100_000;
@@ -224,31 +227,28 @@ function lookIn(value: unknown, isCounted = false): unknown {
   const size = sizeOf(value);
   if (size === undefined || (value === list && size === length)) return value;
   let known = held.get(value as object);
-  if (!known) held.set(value as object, (known = { size: -1, labels: new Set(), guesses: new Set(), left: MOST }));
+  if (!known) held.set(value as object, (known = { size: -1, label: undefined, guess: undefined, left: MOST }));
   if (known.size !== size) {
     known.size = size;
     if ((known.left -= size) >= 0) {
-      [known.labels, known.guesses] = [new Set(), new Set()];
+      known.label = known.guess = undefined;
       for (const one of itemsOf(value)) {
         const label = labelOf(one);
         if (label === undefined) continue;
-        const isGuess = actual(one) !== one || isGuessed(one);
-        for (const each of typeof one === 'string' ? standInLabels(one) : [label]) {
-          known.labels.add(each);
-          if (isGuess) known.guesses.add(each);
-        }
+        known.label = both(known.label, label);
+        if (actual(one) !== one || isGuessed(one)) known.guess = both(known.guess, label);
       }
     }
   }
-  if (!known.labels.size) {
+  if (known.label === undefined) {
     [list, length] = [value, size];
     return value;
   }
   if (isCounted) {
-    if (known.guesses.size) noteAll(known.guesses, true);
+    if (known.guess !== undefined) note(known.guess, true);
     return value;
   }
-  noteAll(known.labels, false);
+  note(known.label, false);
   // Nothing is found by a guess either.
   return Array.isArray(value) && (known.left -= size) >= 0 ? value.map(actual) : value;
 }
@@ -339,7 +339,8 @@ function lookPair(value: unknown): unknown {
 function items(value: unknown): unknown {
   if (actual(value) === value) return value;
   const label = labelOf(value)!;
-  current().first ??= label;
+  const statement = current();
+  statement.all = both(statement.all, label);
   const all = [...(value as Iterable<unknown>)];
   return all.length ? all : [guess(label, undefined)];
 }
@@ -392,8 +393,7 @@ function part(at: number, value: unknown, place?: number): unknown {
 
 /** What was asked in several parts. */
 function together(parts: Statement['parts']): Asked | undefined {
-  const all = parts.filter((one) => one !== undefined);
-  return all[0] && { label: all[0].label, isName: all.every(({ isName }) => isName) };
+  return parts.reduce((one, other) => (one && other ? { label: both(one.label, other.label), isName: one.isName && other.isName } : one ?? other), undefined);
 }
 
 /** The statements that promises come from. */
@@ -408,7 +408,7 @@ function wait(value: unknown): unknown {
 /** Only an await treats a promise with a then() of its own like the code itself does. */
 async function waited(value: unknown, statement: Statement): Promise<unknown> {
   const item = await value;
-  return statement.first === undefined ? item : guess(statement.first, item);
+  return statement.all === undefined ? item : guess(statement.all, item);
 }
 
 /** The same for one that a method is called on, unless it has methods of its own. */
@@ -447,8 +447,9 @@ export function made(value: unknown): unknown {
 
 /** The same for what a statement may have changed, such as a list. Nothing changes a schema: every method makes another one. */
 function changed(value: unknown, other = made(value)): unknown {
+  const real = actual(value);
   // A proxy can refuse to say whether it is a schema.
-  return other !== value && typeof value === 'object' && value !== null && (types.isProxy(value) || !isSchema(value)) ? other : value;
+  return other !== value && typeof real === 'object' && real !== null && (types.isProxy(real) || !isSchema(real)) ? other : value;
 }
 
 /**
@@ -458,8 +459,9 @@ function changed(value: unknown, other = made(value)): unknown {
  */
 function later(value: unknown, ...places: number[]): unknown {
   const { parts, numbered } = current();
-  const label = places.flatMap((place) => (place ? [numbered?.get(place)] : parts.map((one) => one?.label))).find((one) => one !== undefined && one !== 'reflect-metadata');
-  return label === undefined ? value : decided({ label, isName: false }, value);
+  const asked = places.flatMap((place) => (place ? [numbered?.get(place)] : parts.map((one) => one?.label))).flatMap((label) => (label === undefined ? [] : labelsIn(label)));
+  const others = asked.filter((one) => one !== 'reflect-metadata');
+  return others.length ? decided({ label: others.reduce(both), isName: false }, value) : value;
 }
 
 /** And for what such a function may have changed. */
