@@ -683,7 +683,9 @@ class Workspace {
     const name = packageOf(path);
     const inside = path.slice(name.length + 1);
     const places: string[] = [];
-    for (let here = directory; here.startsWith(this.#root); here = dirname(here)) places.push(this.#unlinked(join(here, 'node_modules', name)));
+    // What is around the project is not the same for both versions. What is around a package from somewhere else is.
+    const isEnd = (here: string) => (directory.startsWith(this.#root) ? !here.startsWith(this.#root) : here === dirname(here));
+    for (let here = directory; !isEnd(here); here = dirname(here)) places.push(this.#unlinked(join(here, 'node_modules', name)));
     // Without an installation it can still be a package of the workspace.
     const own = this.#packages.get(name);
     if (own) places.push(own.directory);

@@ -502,11 +502,11 @@ test('an import that leads somewhere else because of a tsconfig.json or a packag
   // Both versions have the same installed packages, wherever these say that a file is.
   const installed = prefixed('node_modules/.pnpm/corp@1.0.0/node_modules/corp', { 'package.json': '{"name":"corp"}', 'limits.ts': 'export const most = 9;\n', 'base.json': config({ paths: { '#limits': ['./limits.ts'] } }) });
   unmoved({ 'app/tsconfig.json': '{"extends":"corp/base.json"}' }, { ...installed, 'app/tsconfig.json': '{"extends":"corp/base.json","compilerOptions":{"paths":{"#limits":["../node_modules/.pnpm/corp@1.0.0/node_modules/corp/limits.ts"],"@/*":["./src/*"]}}}' });
-  // It can also be linked from outside of the project, and lead back into it.
+  // It can also be linked from outside of the project, extend a package that is only installed there, and lead back into the project.
   const outside = (older: Files, newer: Files) => {
     const root = start(older, newer);
-    const back = (name: string) => config({ paths: { '#limits': ['../' + basename(root) + '/app/src/' + name + '.ts'], '#own': ['./own.ts'] } });
-    symlinkSync(put({ 'package.json': '{"name":"near"}', 'own.ts': 'export const most = 9;\n', 'wide.json': back('wide'), 'narrow.json': back('narrow') }), join(root, 'node_modules/near'), 'junction');
+    const back = (name: string) => config({ paths: { '#limits': ['../../../' + basename(root) + '/app/src/' + name + '.ts'], '#own': ['./own.ts'] } });
+    symlinkSync(put({ 'package.json': '{"name":"near"}', 'wide.json': '{"extends":"far/wide.json"}', 'narrow.json': '{"extends":"far/narrow.json"}', ...prefixed('node_modules/far', { 'own.ts': 'export const most = 9;\n', 'wide.json': back('wide'), 'narrow.json': back('narrow') }) }), join(root, 'node_modules/near'), 'junction');
     return root;
   };
   const beside = (name: string, more = {}) => JSON.stringify({ extends: 'near/' + name + '.json', ...more });
