@@ -74,8 +74,9 @@ function modulesIn(program: Node, labelOf: (path: string) => string | undefined)
   return found;
 }
 
-function declaredIn({ statements, variables }: Module): string[] {
-  return [...variables, ...statements.flatMap(({ type, declarations }) => (type === 'VariableDeclaration' ? declarations.flatMap(({ id }: Node) => targets(id)) : []))];
+function declaredIn({ functions, statements, variables }: Module): string[] {
+  const inside = statements.flatMap(({ type, id, declarations }) => (type === 'VariableDeclaration' ? declarations.flatMap((one: Node) => targets(one.id)) : /^(?:Function|Class)Declaration$/.test(type) ? [id.name] : []));
+  return [...variables, ...functions.map(({ id }) => id.name), ...inside];
 }
 
 /** Tells what the names in a module of the project stand for. */

@@ -266,6 +266,9 @@ test('the exit code when a statement that a schema needs fails in one of the ver
   // Another variable that had its value in the same way before is not the same one.
   assert.equal(codeOf({ 'words.ts': plain + reads.replace('words =', 'page =') }, { 'words.ts': reads }), 2);
   assert.equal(codeOf({ 'words.ts': plain + two('page') }, { 'words.ts': two('words') }), 2);
+  const [checks, loads] = ['words.includes(name)', "createRequire(import.meta.url)('./words.json').check;\n"];
+  const [declares, fails] = ["import { createRequire } from 'node:module';\nexport function words(name: string) { return name === 'root'; }\n", "import { createRequire } from 'node:module';\n"];
+  assert.equal(codeOf({ 'user.ts': user.replace(checks, 'words(name)'), 'words.ts': declares + 'export const page = ' + loads }, { 'words.ts': fails + 'export const words = ' + loads }), 2);
   const list = user.replace('words }', 'list }').replace('!words', '!list');
   assert.equal(codeOf({ 'user.ts': user.replace(/import.*words.*\n/, '').replace('words.', "['root']."), 'words.ts': two('page') }, { 'user.ts': list, 'words.ts': two('list') }), 2);
   assert.equal(codeOf({ 'words.ts': two('words') }, { 'user.ts': list, 'words.ts': two('words: list') }), 0);
