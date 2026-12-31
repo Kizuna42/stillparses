@@ -505,6 +505,37 @@ test('a schema is asked for by its name, and its file does not load', () => {
   assert.deepEqual([outcome(away, 'Order'), outcome(away, 'Shop')], [[0], [2, now]]);
 });
 
+test('a schema is asked for by its name, and its file ends the process in one version, or does not load in either', () => {
+  const file = (...schemas: string[]) => "import { z } from 'zod';\n" + schemas.map((schema) => 'export const ' + schema + ';\n').join('');
+  const lines = file('OrderLine = z.object({ sku: z.string() })');
+  const longer = lines.replace(' })', ', note: z.string().optional() })');
+  const outcome = (root: string, ...only: string[]) => {
+    const { code, out } = run(root, '--base', 'main', ...only.flatMap((one) => ['--only', one]));
+    return [code, ...(out.match(/(?<=\n {2})\S+ did not load(?: in the old version)?(?=: )/g) ?? [])];
+  };
+  const between = (older: string, newer: string) => repository({ 'shop.ts': older, 'lines.ts': lines }, { 'shop.ts': newer, 'lines.ts': longer });
+  const shop = file('Order = z.object({ id: z.string() })', 'routes = { post: z.string() }');
+  const [ends, broken] = [shop + '(process as any).reallyExit(3);\n', shop + '(;\n'];
+  const [now, before] = ['shop.ts did not load', 'shop.ts did not load in the old version'];
+
+  // One that ends the process is left out of both versions, so nobody knows the names in it. What counts is whether its text
+  // mentions the one that was asked for.
+  for (const [older, newer] of [[shop, ends], [ends, shop]] as const) {
+    const root = between(older, newer);
+    assert.deepEqual(['Order', 'routes.post', 'OrderLine', 'lines.ts'].map((only) => outcome(root, only)), [[2, now], [2, now], [0], [0]]);
+  }
+
+  const root = between(broken, broken + '// changed\n');
+  for (const only of ['Order', 'shop.ts#Order', 'routes.post']) assert.deepEqual(outcome(root, only, 'OrderLine'), [2, now], only);
+  for (const only of ['OrderLine', 'lines.ts', 'lines.ts#Order']) assert.deepEqual(outcome(root, only), [0], only);
+  assert.deepEqual(outcome(between(broken, ends), 'Order'), [2, now]);
+  // It is enough if one of the versions does, and the file can have another name now.
+  const other = broken.replace('Order', 'Purchase');
+  assert.deepEqual([outcome(between(broken, other), 'Order'), outcome(between(other, broken), 'Order')], [[2, now], [2, now]]);
+  const moved = repository({ 'old/shop.ts': broken, 'old/lines.ts': lines }, { 'old/shop.ts': null, 'old/lines.ts': null, 'new/shop.ts': broken, 'new/lines.ts': longer });
+  assert.deepEqual(['Order', 'old/shop.ts#Order', 'OrderLine'].map((only) => outcome(moved, only)), [[2, 'new/' + now, 'old/' + before], [2, 'new/' + now, 'old/' + before], [0]]);
+});
+
 test('the exit code when nothing was compared', () => {
   const user = (name: string, rule = '') => "import { z } from 'zod';\nexport const " + name + ' = z.object({ name: z.string()' + rule + ' });\n';
   const index = "export * from './user';\n";
@@ -1186,6 +1217,35 @@ test('the result for other programs', () => {
   assert.equal(a!.payload, undefined);
   assert.match(a!.code, /^\{"at":new Date\("[^"]+"\),"text":"aaaaaa"\}$/);
   assert.deepEqual([b!.payload, b!.code], [{ n: 6 }, '{"n":6}']);
+});
+
+test('a file that gets Zod in another way than with an import', () => {
+  const heads: Files = {
+    'a.cjs': "const z = require('zod').z;",
+    'b.cjs': "const { z } = require('./zod.cjs');",
+    'c.cjs': "const __importStar = (one) => ({ ...one, default: one });\nconst z = __importStar(require('zod'));",
+    'd.js': "import * as zod from 'zod';\nconst { z } = zod;",
+    'e.js': "import z from './z.js';",
+    'f.js': "import * as z from './z.js';",
+    'g.js': "const { z } = await import('zod');",
+    'h.js': "import { object, string } from 'zod';\nconst z = { object, string };",
+    'i.cjs': "const z = require('./z.cjs');",
+  };
+  const files = (most: number): Files => Object.fromEntries(Object.entries(heads).map(([file, head]) => [file, head + '\n' + (file.endsWith('.cjs') ? 'exports.User = ' : 'export const users = { check: (input) => ') + `z.object({ name: z.string().max(${most}) })` + (file.endsWith('.cjs') ? ';' : '.parse(input) };') + '\n']));
+  const helpers = { 'zod.cjs': "exports.z = require('zod').z;\n", 'z.cjs': "module.exports = require('zod');\n", 'z.js': "import { z } from 'zod';\nexport * from 'zod';\nexport default z;\n" };
+  for (const zod3 of [false, true]) {
+    const root = repository({ ...helpers, ...files(50) }, files(20));
+    if (zod3) {
+      rmSync(join(root, 'node_modules/zod'));
+      installZod3(root);
+    }
+    const report = json(root, '--base', 'main');
+    assert.deepEqual(brief(report), Object.keys(heads).map((file) => `rejected ${file.endsWith('.cjs') ? 'User' : 'users.check'} ${file}:${/^[cdh]/.test(file) ? 3 : 2} name {"name":"${'a'.repeat(21)}"}`).sort());
+    assert.deepEqual(report.notChecked, []);
+    assert.equal(run(root, '--base', 'main').code, 1);
+  }
+  const root = repository({ 'a.js': "export async function read(input) {\n  const { z } = await import('zod');\n  return z.string().max(50).parse(input);\n}\n" }, { 'a.js': "export async function read(input) {\n  const { z } = await import('zod');\n  return z.string().max(20).parse(input);\n}\n" });
+  assert.deepEqual(json(root, '--base', 'main').notChecked, ['Schemas inside functions that depend on their local values: a.js:3']);
 });
 
 test('schemas that are made from another one, also from one of a package', () => {
