@@ -901,8 +901,8 @@ const Signup = z.object({ password: z.string(), confirm: z.string() }).refine((o
 export const Same = z.object({ name: z.string() }).refine((one) => one.name !== 'root').innerType();
 export const forms = { invite: Signup.innerType().pick({ password: true }) };
 `);
-  assert.deepEqual(json(several, '--zod', '4').notChecked, missing(gone, 'Password, Same, forms'));
-  assert.deepEqual(json(several, '--zod', '4', '--only', 'invite').notChecked, missing(gone, 'forms'));
+  assert.deepEqual(json(several, '--zod', '4').notChecked, missing(gone, 'Password, Same, forms.invite'));
+  assert.deepEqual(json(several, '--zod', '4', '--only', 'invite').notChecked, missing(gone, 'forms.invite'));
 
   const other = project('export const Password = Signup.shape.password;\n');
   assert.deepEqual(json(other, '--zod', '3.25.76..4').notChecked, missing("Cannot read properties of undefined (reading 'password')", 'Password'));
@@ -924,4 +924,10 @@ export const Host = z.object({ HOST: z.string().max(${most}) })`;
   // What the variable holds now is not known, but the schema in the middle of it is.
   const used = json(repository({ 'a.ts': source('', 9) + ';\n' }, { 'a.ts': source('', 5) + '.parse(process.env);\n' }), '--base', 'main');
   assert.deepEqual(brief(used), ['rejected Host a.ts:4 HOST {"HOST":"aaaaaa"}']);
+
+  // The same in an object that fails because of something else in it.
+  const forms = (most: number, more: string) => ({ 'a.ts': `import { z } from 'zod';\nexport const forms = { invite: z.string().max(${most}), ${more} };\n` });
+  const partly = json(repository(forms(9, "age: z.number(), name: 'a'"), forms(5, 'age: Number(process.env.AGE.trim())')), '--base', 'main');
+  assert.deepEqual([brief(partly), partly.notChecked.length], [['rejected forms.invite a.ts:2  "aaaaaa"'], 1]);
+  assert.match(partly.notChecked[0]!, /^Schemas from a\.ts, where something failed \(.*\): forms\.age$/);
 });

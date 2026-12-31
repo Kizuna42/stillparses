@@ -116,9 +116,9 @@ export interface Foreign {
   schema: Name;
   /** The name of the package, or the path of the file. */
   from: string;
-  /** For an object that a package has decided about, the schemas that are in it now, or that the other version has in it. */
+  /** For an object that a package has decided about, the schemas that are in it now. */
   parts?: string[];
-  /** Nothing about it looks like a schema, so it only counts if the other version has one there. */
+  /** Nothing about it looks like a schema, so what counts is what the other version has there. */
   doubtful?: boolean;
   /** Only one version of it does, so the change itself is what cannot be checked. */
   onesided?: boolean;
@@ -271,17 +271,17 @@ function byName(schemas: Named[], before = (file: string) => file): Map<string, 
 }
 
 /**
- * Leaves out what is no schema in the other version either, as far as anybody can tell. A schema that stands in the code of
- * only this version, as in z.object({ … }).parse(input), is what the one of the other version is compared with.
+ * Puts the schemas that the other version has there in the place of what may be no schema. Without any it is left out. A
+ * schema that stands in the code of only this version, as in z.object({ … }).parse(input), is what the one of the other
+ * version is compared with.
  */
 function confirmed(foreign: Foreign[], here: Map<string, Named[]>, there: Map<string, Named[]>, before = (file: string) => file): Foreign[] {
+  const copies = (some: Map<string, Named[]>, sign: string, name: string) => (some.get(sign) ?? []).filter((one) => !one.own && one.name === name).length;
   return foreign.flatMap((one) => {
     if (!one.doubtful) return [one];
-    const { file, name } = one.schema;
-    const [some, others] = [here, there].map((all) => all.get(before(file) + '#' + name) ?? []) as [Named[], Named[]];
-    const held = others.filter(({ own }) => own);
-    const copies = (all: Named[]) => all.filter((one) => !one.own && one.name === name).length;
-    return held.length && copies(some) <= copies(others) ? [{ ...one, parts: held.map(({ name }) => name) }] : [];
+    const file = before(one.schema.file) + '#';
+    const held = (there.get(file + one.schema.name) ?? []).filter(({ own, name }) => own && copies(here, file + name, name) <= copies(there, file + name, name));
+    return held.map(({ name }) => ({ ...one, schema: { ...one.schema, name } }));
   });
 }
 
