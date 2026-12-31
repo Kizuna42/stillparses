@@ -94,7 +94,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
         : how === 'changed' ? show(difference.before, true) + ' is now ' + show(difference.after, true)
         : there === undefined ? 'was ' + show(difference.before, true) + ', is now missing' : 'is now dropped';
       const end = strange ? path.indexOf(STRANGER) : path.length;
-      notes.set(['changed', how, strange, ...path.slice(0, end).map(String)].join('|'), {
+      notes.set(['changed', how, strange, ...sides.map(([, steps]) => optionsOf(steps)), ...path.slice(0, end).map(String)].join('|'), {
         kind: 'changed',
         path: named.slice(0, end),
         there: strange ? STRANGER : there,
@@ -123,7 +123,9 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const code = String(issue.code);
       // Several rules can say the same, such as two patterns, or two refinements without a message.
       const rule = issue.rule ?? issue.pattern ?? (issue.validation === 'regex' ? issue.message : '');
-      const by = [kind, code, rule, typeof limit === 'object' ? show(limit) : limit, ...path.map(String)].join('|');
+      // The option that rejects a key does not have it, so the one that had it has to do.
+      const option = optionsOf((code === 'unrecognized_keys' ? written : steps).slice(0, steps.length - tagOf(issue)));
+      const by = [kind, code, rule, typeof limit === 'object' ? show(limit) : limit, option, ...path.map(String)].join('|');
       const isSaid = code === 'custom';
       // A payload can hold JSON as a text, in which there are no places.
       const isPlace = !place.length || typeof (at(payload, place.slice(0, -1)) ?? '') === 'object';
@@ -143,7 +145,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
 }
 
 /** What an issue has that depends on the payload, or that is given elsewhere. */
-const NOT_RULE = new Set('path message input received keys there fatal unionErrors errors issues'.split(' '));
+const NOT_RULE = new Set('path message input received keys there fatal unionErrors errors issues tag'.split(' '));
 
 /** Issues of Zod 3 that do not have everything the rule goes by, such as the pattern or the version of an address. */
 const VAGUE = /^(?:regex|ip|cidr|datetime|time|jwt)$/;
@@ -269,7 +271,7 @@ function explain(issue: Issue, model: Model | undefined, value: unknown): Issue[
   const { path } = issue;
   if (issue.code === 'unrecognized_keys') return (issue.keys as string[]).map((key) => (key === STRANGER ? { ...issue, message: 'undeclared keys are rejected', there: STRANGER } : { ...issue, path: [...path, key], message: 'Unrecognized key' }));
   if (issue.code !== 'invalid_union') return [issue];
-  if (issue.discriminator && Array.isArray(issue.options)) return [choose(path, issue.options)];
+  if (issue.discriminator && Array.isArray(issue.options)) return [{ ...choose(path, issue.options), tag: 1 }];
   // Zod 3 gives nested issues their full path, Zod 4 a path from the union on.
   const nested = (issue.unionErrors as { issues: Issue[] }[] | undefined)?.map(({ issues }) => issues.map((one) => cut(one, path.length)));
   const all = (issue.errors as Issue[][] | undefined) ?? nested ?? [];
@@ -284,7 +286,7 @@ function explain(issue: Issue, model: Model | undefined, value: unknown): Issue[
   const choices = reasons.map((issues) => issues.filter((one) => CHOICE.test(String(one.code)) && one.path.length <= 1));
   const isAt = (key: PropertyKey | undefined) => (one: Issue) => one.path[0] === key;
   const shared = choices[0]!.find((one) => choices.every((some) => some.some(isAt(one.path[0]))));
-  if (shared) return [choose([...path, ...shared.path], choices.flatMap((some) => some.filter(isAt(shared.path[0])).flatMap(choicesOf)))];
+  if (shared) return [{ ...choose([...path, ...shared.path], choices.flatMap((some) => some.filter(isAt(shared.path[0])).flatMap(choicesOf))), tag: shared.path.length }];
 
   // An option that does not even want this type of value says nothing about it.
   const [closest] = ranked(reasons, options, here).filter((index) => reasons[index]!.some((one) => one.path.length));
@@ -460,6 +462,19 @@ function doubtsOf(model: Model | undefined): Doubt[] {
 }
 
 type Steps = ReturnType<typeof along>;
+
+const numbers = new WeakMap<Model, number>();
+let last = 0;
+
+/** Tells apart the options of a union that have the same place. Each may have changed in its own way. */
+function optionsOf(steps: Steps): string {
+  return steps.map(({ outer }) => (outer ? (numbers.get(outer) ?? (numbers.set(outer, ++last), last)) : 0)).join();
+}
+
+/** How many steps at the end of the path are about the tag that no option of a union has. That is no matter of one of them. */
+function tagOf({ code, tag, discriminator }: Issue): number {
+  return code === 'invalid_value' && typeof tag === 'number' ? tag : code === 'invalid_union_discriminator' || discriminator ? 1 : 0;
+}
 
 /** A version, and what it has for each step to a place in the payload. */
 type Side = [Model, Steps];

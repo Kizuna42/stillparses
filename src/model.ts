@@ -75,11 +75,11 @@ const MISSING: Model = {
 
 /** Reads schemas into models and remembers which stand-ins it met on the way. */
 export class Reader {
-  readonly #version: string;
+  readonly #version: (schema: Schema) => string;
 
   /** The version of Zod only matters to tell whether two schemas are the same. Zod 4 knows its own. */
-  constructor(version = '') {
-    this.#version = version;
+  constructor(version: string | ((schema: Schema) => string) = '') {
+    this.#version = typeof version === 'string' ? () => version : version;
   }
 
   /** Packages that were replaced by a stand-in but turned out to be part of a schema. */
@@ -314,7 +314,7 @@ export class Reader {
     }
     const guesses = this.#makers(def);
     const own = def.typeName === 'ZodDefault' ? { defaultValue: attempt(def.defaultValue) } : { ...def, type: 0, ...Object.fromEntries(SIZES.map((key) => [key, 0])) };
-    const base: Base = { schema, functions, doubts, guesses, ...describe([{ name: def.typeName, version: this.#version, sizesOf: sizes.map((size) => size?.value) }, own, ...all]) };
+    const base: Base = { schema, functions, doubts, guesses, ...describe([{ name: def.typeName, version: this.#version(schema), sizesOf: sizes.map((size) => size?.value) }, own, ...all]) };
     const child = (inner: Schema) => () => this.read(inner);
     const values = checks.filter((check) => check.value !== undefined).map((check) => check.value);
 
