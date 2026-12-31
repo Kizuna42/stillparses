@@ -108,6 +108,35 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(z.number(), z.number().multipleOf(0.25), ['rejected', '', '0.1']);
   });
 
+  test(version + ': a number between two limits, or between two steps', async () => {
+    const rejected = (older: unknown, newer: unknown, payload: string, path = '') => expect(older, newer, ['rejected', path, payload]);
+    await rejected(z.number().positive(), z.number().min(0.01), '0.005');
+    await rejected(z.number().lt(1), z.number().max(0.95), '0.955');
+    await rejected(z.number().min(0).lt(100), z.number().min(0).max(99.9), '99.95');
+    await rejected(z.number().gt(0), z.number().gt(0.000001), '5e-7');
+    await rejected(z.number().min(5), z.number().min(5).multipleOf(0.01), '5.005');
+    await rejected(z.number().max(-5), z.number().max(-5).multipleOf(0.01), '-5.005');
+    await rejected(z.number().min(1).max(5), z.number().min(1).max(5).multipleOf(0.5), '1.25');
+    await rejected(z.number().min(1).max(5).multipleOf(0.25), z.number().min(1).max(5).multipleOf(0.5), '1.25');
+    await rejected(z.number().min(1000).multipleOf(100), z.number().min(1000).multipleOf(500), '1100');
+    // The first multiple is not allowed, and the second one is fine in both versions.
+    await rejected(z.number().gt(10).multipleOf(10), z.number().gt(10).multipleOf(20), '30');
+    await rejected(z.bigint().min(1000n).multipleOf(10n), z.bigint().min(1000n).multipleOf(100n), '1010n');
+    await rejected(z.bigint().max(-1000n).multipleOf(10n), z.bigint().max(-1000n).multipleOf(100n), '-1010n');
+    await rejected(z.bigint().gt(10n).multipleOf(10n), z.bigint().gt(10n).multipleOf(20n), '30n');
+    // 3 * 0.1 is 0.30000000000000004.
+    await rejected(z.object({ a: z.number().min(0.3).max(0.32).multipleOf(0.1), b: z.string() }), z.object({ a: z.number().min(0.3).max(0.32).multipleOf(0.1), b: z.string().max(5) }), '{"a":0.3,"b":"aaaaaa"}', 'b');
+    const { findings } = await run(z.coerce.number().positive(), z.coerce.number().min(0.01));
+    assert.deepEqual(findings.map(({ kind, short }) => [kind, short]), [['rejected', '0.005']]);
+    // The same rule in other words, and a step that stays.
+    await expect(z.number().positive(), z.number().gt(0));
+    await expect(z.object({ price: z.number().min(5).multipleOf(0.01) }), z.object({ price: z.number().min(5).multipleOf(0.01), note: z.string().optional() }));
+    await expect(z.number().min(5).multipleOf(0.01), z.number().gte(5).multipleOf(0.01).max(Infinity));
+    // One with more digits than can be written, and one that is too small to be halved.
+    await expect(z.number().min(1 / 3).multipleOf(1 / 3), z.number().gte(1 / 3).multipleOf(1 / 3).max(Infinity));
+    await expect(z.number().min(Number.MIN_VALUE), z.number().gt(0));
+  });
+
   test(version + ': a long list of long texts', async () => {
     const isBase64 = (text: string) => text.length % 4 === 0;
     const upload = (files: number, size: number) => z.object({ files: z.array(z.object({ path: z.string(), content: z.string().min(1).max(size).refine(isBase64) })).min(1).max(files) });

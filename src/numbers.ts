@@ -26,11 +26,29 @@ function numbers(rules: NumberRules): number[] {
   const values: number[] = [];
   const limits = rules.limits.map(Number).filter(Number.isFinite);
   const step = Number(rules.step ?? 0);
-  if (step) values.push(step, step * 2, step * 1.5, ...limits.map((limit) => Math.ceil(limit / step) * step));
+  if (step) values.push(step, step * 2, near(0, 1.5, step), ...limits.map((limit) => near(Math.ceil(limit / step) * step, 0, step)));
   for (const limit of limits) values.push(limit, limit + 1, limit - 1, limit + 0.5);
   values.push(1, 0, -1, 1.5, 10, 100, 1000, 0.1, 0.123, 1e6, Number.MAX_SAFE_INTEGER + 1, 2 ** 128);
   if (rules.integer) values.push(2 ** 31, 2 ** 32);
+  // The new limit may be a little further on than the old one, and closer than any of the numbers above.
+  for (const limit of limits) for (const side of [-0.5, 0.5]) values.push(near(limit, side, 1 / 10 ** decimals(limit)));
+  // One multiple may be fine for another step as well, or be the limit itself. Between two of them is what no step was asked for.
+  if (step) for (const limit of limits) for (const more of AROUND) values.push(near(Math.ceil(limit / step) * step, more, step));
   return values;
+}
+
+/** How many steps from a multiple near a limit are tried. */
+const AROUND = [-2, -1, -0.5, 0.5, 1, 2];
+
+/** A number and some steps more, without what is off in the last digits: 5.005 and not 5.005000000000001. */
+function near(start: number, steps: number, step: number): number {
+  return Number((start + steps * step).toFixed(Math.min(decimals(step) + 1, 100)));
+}
+
+/** How many digits a number has after the point: 2 for 0.01, and 7 for 1e-7. */
+function decimals(value: number): number {
+  const [digits = '', exponent = '0'] = String(value).split('e');
+  return Math.max(0, (digits.split('.')[1] ?? '').length - Number(exponent));
 }
 
 function bigints(rules: NumberRules): bigint[] {
@@ -38,6 +56,10 @@ function bigints(rules: NumberRules): bigint[] {
   if (rules.step) values.push(BigInt(rules.step), BigInt(rules.step) * 2n);
   for (const limit of rules.limits) if (typeof limit === 'bigint') values.push(limit, limit + 1n, limit - 1n);
   values.push(1n, 0n, -1n, 2n ** 63n, 2n ** 64n);
+  if (rules.step) {
+    const step = BigInt(rules.step);
+    for (const limit of rules.limits) if (typeof limit === 'bigint') for (const more of [-2n, -1n, 0n, 1n, 2n]) values.push((limit / step + more) * step);
+  }
   return values;
 }
 
