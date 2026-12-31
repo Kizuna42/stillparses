@@ -520,7 +520,7 @@ export class Payloads {
       case 'both': {
         const its = other && opposite(model, other);
         for (const side of model.sides) {
-          for (const value of this.#vary(side(), its && facing(side(), its), place)) yield isPlain(value) && isPlain(full) ? joined(full, side(), value) : value;
+          for (const value of this.#vary(side(), its ?? (other && facing(side(), other)), place)) yield isPlain(value) && isPlain(full) ? joined(full, side(), value) : value;
         }
         break;
       }

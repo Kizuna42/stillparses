@@ -529,6 +529,29 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await either(z.array(z.date()), (rule) => z.array(z.boolean()).or(z.array(rule)), [z.string().max(100), z.string().max(50)], ['rejected', '[]', `[${text}]`]);
   });
 
+  test(version + ': what is further in does not outweigh the rest of an option', async () => {
+    const paths = async (...both: [unknown, unknown]) => new Set((await run(...both)).findings.map(({ kind, path }) => kind + ' ' + path));
+    const either = (make: (rule: any) => unknown, other: unknown) => (rule: any) => z.union([make(rule), other]);
+    const next = either((rule) => z.object({ data: z.object({ next: rule.optional() }) }), z.object({ data: z.string() }));
+    assert.ok((await paths(next(z.null()), next(z.string()))).has('rejected data.next'));
+    const blocks = either((type) => z.object({ value: z.array(z.object({ type, text: z.string() })) }), z.object({ value: z.string() }));
+    assert.ok((await paths(blocks(z.literal('text')), blocks(z.literal('paragraph')))).has('rejected value[].type'));
+    const event = (type: string, version: number, name: any) => z.object({ type: z.literal(type), meta: z.object({ version: z.literal(version), schema: z.literal('v' + version) }), name });
+    const events = (version: number, name: any) => z.discriminatedUnion('type', [event('created', version, name), event('deleted', 1, z.string())]);
+    assert.ok((await paths(events(1, z.string()), events(2, z.string().max(50)))).has('rejected meta.version'));
+    const profile = (prefix: string, value: any) => z.union([
+      z.object({ value, profile: z.object(Object.fromEntries([1, 2, 3, 4, 5].map((index) => [prefix + index, z.string().optional()]))) }),
+      z.object({ value: z.number(), company: z.string() }),
+    ]);
+    assert.ok((await paths(profile('a', z.string()), profile('b', z.string().max(50)))).has('rejected value'));
+    // Both sides have the same field, and one of them allows less.
+    const user = either((id) => z.object({ kind: z.literal('a'), role: z.enum(['admin', 'owner']) }).and(z.object({ id, role: z.enum(['guest', 'user', 'admin', 'owner']) })), z.object({ kind: z.literal('b') }));
+    assert.deepEqual(await paths(user(z.string()), user(z.string().max(50))), new Set(['rejected id']));
+    // Next to a literal that changed, a text looks more alike than the intersection itself.
+    const point = (name: string, value: any) => z.union([z.string(), z.object({ value }).and(z.object({ name: z.literal(name) }))]);
+    assert.ok((await paths(point('a', z.string()), point('b', z.string().max(50)))).has('rejected value'));
+  });
+
   test(version + ': the place is that of the option at hand', async () => {
     const event = (count: any) => z.discriminatedUnion('type', [z.object({ type: z.literal('map'), data: z.record(z.string(), z.number()) }), z.object({ type: z.literal('one'), data: z.object({ count }) })]);
     await expect(event(z.number()), event(z.number().max(5)), ['rejected', 'data.count', '{"type":"one","data":{"count":6}}']);

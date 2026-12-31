@@ -1,5 +1,6 @@
 import { ask } from './ask.ts';
 import type { Issue, Model } from './model.ts';
+import { fingerprint } from './same.ts';
 import { EACH } from './show.ts';
 
 /** A key that no schema is expected to declare. */
@@ -87,13 +88,16 @@ function holder(outer: Model | undefined, key: string | number | typeof EACH, or
 }
 
 /**
- * What an intersection is compared with: if that is a union, the option that has the most in common with all of it. One
- * side alone may not know the type of the event. If a side is a union, its options can be those of the other version.
+ * The option of a union that has the most in common with all of an intersection. One side alone may not know the type of
+ * the event. If a side is a union itself, its options can be those of the other version, so there is no single one.
  */
-export function opposite(both: Model, other: Model): Model {
-  const inner = unwrap(other);
-  if (inner.kind !== 'union' || !isObject(both)) return other;
-  return like(both)(optionsOf(inner))[0] ?? other;
+export function opposite(both: Model, other: Model): Model | undefined {
+  if (unwrap(other).kind !== 'union' || !isObject(both)) return undefined;
+  const options = optionsOf(other);
+  const [best] = like(both)(options);
+  const has = (option: Model | undefined, key: string) => !!option && !!fieldsOf(unwrap(option))?.has(key);
+  // One without a field that others have may not be the one that was meant.
+  return [...fieldsOf(unwrap(both))!.keys()].every((key) => has(best, key) || !options.some((option) => has(option, key))) ? best : undefined;
 }
 
 /** Whether a schema is an object, or an intersection of nothing but objects. */
@@ -154,57 +158,88 @@ export function along(model: Model, path: PropertyKey[], value: unknown): { oute
 
 /** Asks the options first that have the most in common with another schema. */
 export function like(model: Model): Order {
-  return (options) => options.map((option) => ({ option, score: likeness(model, option) })).sort((a, b) => b.score - a.score).map(({ option }) => option);
+  return (options) => {
+    const all = options.map((option) => ({ option, score: likeness(model, option, 0) })).sort((a, b) => b.score - a.score);
+    // A look further in never adds to a score, so most options do not need one.
+    let [best, most] = [0, -Infinity];
+    for (const [index, { option, score }] of all.entries()) {
+      if (score <= most) break;
+      const closer = likeness(model, option, DEEPEST);
+      if (closer > most) [best, most] = [index, closer];
+    }
+    return [...all.splice(best, 1), ...all].map(({ option }) => option);
+  };
 }
 
-/** How far to look into two schemas to tell how much they have in common. */
-const DEEPEST = 4;
+/** How far to look into the fields and items of two options. */
+const DEEPEST = 3;
 
 /** What it counts if two literals differ, such as the types of two events. This outweighs everything else. */
-const OTHER_TYPE = -1_000;
+const OTHER_TYPE = -100;
 
-/** For each depth, as one schema can be in several places of another. */
-const scores = new WeakMap<Model, WeakMap<Model, number[]>>();
+const isOther = (score: number) => score <= OTHER_TYPE;
 
-function likeness(one: Model, two: Model, depth = DEEPEST): number {
+/** What an option of a union has in common with another schema. */
+function likeness(one: Model, two: Model, depth: number): number {
   const [a, b] = [unwrap(one), unwrap(two)];
-  const known = scores.get(a) ?? scores.set(a, new WeakMap()).get(a)!;
-  const all = known.get(b) ?? known.set(b, []).get(b)!;
-  return (all[depth] ??= measure(a, b, depth));
+  if (b.kind === 'union') return Math.max(...optionsOf(b).map((option) => likeness(a, option, depth)));
+  return remember(a, b, 'whole' + depth, () => {
+    const score = kinship(a, b);
+    if (a.kind !== b.kind && !(fieldsOf(a) && fieldsOf(b))) return score;
+    return inCommon(a, b, depth).reduce((sum, one) => sum + one, score);
+  });
 }
 
-function measure(a: Model, b: Model, depth: number): number {
-  if (a.kind === 'union' || b.kind === 'union') return choice(optionsOf(a), optionsOf(b), depth) - (a.kind === b.kind ? 0 : 1);
-  if (depth === 0) return kinship(a, b);
-  // Another type of event is not worth a closer look. Without this, each of many large options would get one at each of the others.
-  const near = depth > 1 ? likeness(a, b, 1) : 0;
-  if (near < OTHER_TYPE / 2) return near;
+/**
+ * The same for a field or an item. This is never more than without a look at what is in it, and never as little as for
+ * another kind of value. A literal further in may have changed, so it does not outweigh what is around it.
+ */
+function closeness(one: Model, two: Model, depth: number): number {
+  const [a, b] = [unwrap(one), unwrap(two)];
+  const near = kinship(a, b);
+  if (!depth || near < 1 || a.kind === 'leaf' || fingerprint(a) === fingerprint(b)) return near;
+  return remember(a, b, 'part' + depth, () => {
+    const isUnion = a.kind === 'union';
+    const others = isUnion ? optionsOf(b) : [];
+    const all = isUnion ? optionsOf(a).map((option) => Math.max(...others.map((other) => closeness(option, other, depth)))) : inCommon(a, b, depth - 1);
+    if (!all.length) return near;
+    const share = all.reduce((sum, score) => sum + Math.max(score, -2) + 2, 0) / all.length / 4;
+    return (near + 1) * share * ((isUnion ? all.every(isOther) : all.some(isOther)) ? 0.1 : 1) - 1;
+  });
+}
+
+/** What two schemas have in common in each of their fields or items. */
+function inCommon(a: Model, b: Model, depth: number): number[] {
   const [ones, twos] = [partsOf(a), partsOf(b)];
-  let score = kinship(a, b);
-  if (a.kind !== b.kind && !(fieldsOf(a) && fieldsOf(b))) return score;
-  // What is further in counts a little less, so that the type of the event itself comes first.
-  for (const [key, inner] of ones) score += twos.has(key) ? likeness(inner(), twos.get(key)!(), depth - 1) * 0.9 : -1;
-  for (const key of twos.keys()) if (!ones.has(key)) score--;
-  return score;
+  const shared = [...ones.keys()].filter((key) => twos.has(key));
+  const missing = Array<number>(ones.size + twos.size - 2 * shared.length).fill(-1);
+  const compare = (depth: number) => shared.map((key) => closeness(ones.get(key)!(), twos.get(key)!(), depth));
+  const near = compare(0);
+  // Another type of event is not worth a closer look.
+  return [...(depth && !near.some(isOther) ? compare(depth) : near), ...missing];
 }
 
-/** What two unions have in common: for each option of the first, what the best one of the second has. */
-function choice(ones: Model[], twos: Model[], depth: number): number {
-  const best = ones.map((one) => Math.max(...twos.map((two) => likeness(one, two, depth))));
-  if (best.every((score) => score < OTHER_TYPE / 2)) return OTHER_TYPE;
-  return best.reduce((sum, score) => sum + Math.max(score, -10), 0) / best.length;
+const scores = new WeakMap<Model, WeakMap<Model, Map<string, number>>>();
+
+function remember(a: Model, b: Model, what: string, measure: () => number): number {
+  const known = scores.get(a) ?? scores.set(a, new WeakMap()).get(a)!;
+  const all = known.get(b) ?? known.set(b, new Map()).get(b)!;
+  let score = all.get(what);
+  if (score === undefined) all.set(what, (score = measure()));
+  return score;
 }
 
 /** A function can make a new union each time that it is asked for what is inside. */
 const MOST_OPTIONS = 1_000;
 
 /** All options of a union, also of those in it. */
-function optionsOf(model: Model, found = new Set<Model>()): Model[] {
+function optionsOf(model: Model, found: Model[] = [], seen = new Set<Model>()): Model[] {
   const inner = unwrap(model);
-  if (found.has(inner) || found.size >= MOST_OPTIONS) return [];
-  found.add(inner);
-  if (inner.kind === 'union') for (const option of inner.options) optionsOf(option(), found);
-  return [...found].filter(({ kind }) => kind !== 'union');
+  if (seen.has(inner) || seen.size >= MOST_OPTIONS) return found;
+  seen.add(inner);
+  if (inner.kind === 'union') for (const option of inner.options) optionsOf(option(), found, seen);
+  else found.push(model);
+  return found;
 }
 
 /** What is in a schema, by its place. */
