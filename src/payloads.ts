@@ -216,8 +216,12 @@ export class Payloads {
     const ordinary = (['full', 'small'] as const).flatMap((size) => [this.ordinary(one, two, size, start(false)), this.ordinary(two, one, size, start(true))]);
     for (const value of ordinary.flatMap((value) => [value, prune(one, value)])) {
       if (!isPlain(value) || !declares(one, value)) continue;
-      const { both, late } = await look(older, newer, value);
+      const missed = misses();
+      const isFit = [older, newer].every((model) => accepts(model, value));
       // Without an answer in time nobody knows, and the report has the schema in another list.
+      if (misses() !== missed) return true;
+      // This also asks the rules that have to be waited for.
+      const { both, late } = isFit ? await look(older, newer, value) : {};
       if (both || late) return true;
     }
     return false;

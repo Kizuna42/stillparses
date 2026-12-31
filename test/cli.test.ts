@@ -702,6 +702,8 @@ test('other changes behind a finding that is ignored', () => {
     Alone: [job('to: z.string().trim(), ' + three), job('to: z.string().trim(), ' + team + three), 'team'],
     Inside: [job('job: ' + job('to: z.string()')), job('job: ' + job('to: z.string(), ' + team)), 'job.team'],
     Nested: ["z.object({ to: z.string(), get jobs() { return z.array(Nested).optional(); } })", 'z.object({ to: z.string(), ' + team + "get jobs() { return z.array(Nested).optional(); } })", 'team'],
+    // The same change in another field is a finding of its own there.
+    Shared: [job('one: Part, two: Part.optional()'), job('one: Part, two: Part.optional()'), 'one.team'],
     Asked: [job('to: z.string(), ' + three), job('to: z.string(), ' + five) + ".refine(async (job) => job.to === 'x', { path: ['to'] })", 'to'],
     Shorter: [job('to: z.string().max(10), ' + three), job('to: z.string().max(5), ' + five), 'to'],
     Choice: [job("to: z.enum(['a', 'b']), " + three), job("to: z.enum(['b']), " + five), 'to'],
@@ -710,7 +712,7 @@ test('other changes behind a finding that is ignored', () => {
     Both: [job(three), job(team + 'owner: z.string(), ' + five), 'team'],
   };
   const all = { ...open, ...hiding };
-  const schemas = (version: string, side: 0 | 1) => 'import { z } from ' + JSON.stringify(version) + ';\n' + Object.entries(all).map(([name, one]) => 'export const ' + name + ' = ' + one[side] + ';\n').join('');
+  const schemas = (version: string, side: 0 | 1) => 'import { z } from ' + JSON.stringify(version) + ';\nconst Part = ' + job(side ? 'team: z.string()' : 'team: z.number()') + ';\n' + Object.entries(all).map(([name, one]) => 'export const ' + name + ' = ' + one[side] + ';\n').join('');
   const files = (side: 0 | 1): Files => ({ 'four.ts': schemas('zod', side), 'three.ts': schemas('zod/v3', side) });
   const root = repository(files(0), files(1));
   const left = (...entries: string[]) => json(root, '--base', 'main', ...entries.flatMap((entry) => ['--ignore', entry]));
