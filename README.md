@@ -126,7 +126,7 @@ If the upgrade is already in your working tree, name both versions, as in `--zod
 
 ## How it works
 
-1. It looks for modules with schemas. With `--base` or two commits, only those matter that changed, or that import something that did. Tests and examples are left out unless you add `--tests`.
+1. It looks for modules with schemas. With `--base` or two commits, only those matter that changed, that import something that did, or whose imports lead to another file because of a `tsconfig.json` or a `package.json`. Tests and examples are left out unless you add `--tests`.
 2. esbuild compiles both versions, together with the Zod that is installed. In place of the other packages there are stand-ins: objects that can be called and read in any way, and that do nothing. So no server starts, and nothing connects to a database. Only packages that a schema depends on are loaded for real, if they are installed.
 3. Child processes load the modules and collect the schemas, exported or not. `validator('json', z.object({ … }))` in the middle of a route counts as well.
 4. Schemas are paired by file and name. Files that were renamed are followed.

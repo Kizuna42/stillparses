@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { brief, git, installZod, json, prefixed, put, repository, run, type Files } from './project.ts';
@@ -371,6 +371,38 @@ test('a workspace that has been installed and built', () => {
     ['job', '{"country":"US"}', ''],
     ['name', '"aaaaaa"', 'packages/schemas/src/limits.ts'],
   ]);
+});
+
+test('a version of Zod in which two of its names lead to the same classes', () => {
+  // This is how it is in 3.25. The Zod 4 in the other tests has classes of its own for each.
+  const same = (root: string) => {
+    const zod = join(root, 'node_modules/zod');
+    const v3 = join(realpathSync(zod), 'v3');
+    rmSync(zod, { recursive: true });
+    cpSync(v3, join(zod, 'v3'), { recursive: true });
+    put({
+      'node_modules/zod/package.json': '{"name":"zod","version":"3.25.76","type":"module","exports":{".":"./index.js","./v3":"./v3/index.js"}}',
+      'node_modules/zod/index.js': "export * from './v3/index.js';\nexport { default } from './v3/index.js';\n",
+      // Like zod-to-json-schema, this one asks for zod/v3 whatever the project does.
+      'node_modules/zod-to-words/package.json': '{"name":"zod-to-words","type":"module","main":"index.js"}',
+      'node_modules/zod-to-words/index.js': "import { ZodFirstPartyTypeKind } from 'zod/v3';\nexport const wordFor = (schema) => (schema._def.typeName === ZodFirstPartyTypeKind.ZodObject ? 'object' : 'other');\n",
+    }, root);
+    return json(root, '--base', 'main');
+  };
+  const name = (most: number) => "import { z } from 'zod';\nexport const Name = z.string().max(" + most + ');\n';
+  const direct = same(repository({ 'name.ts': name(9), 'age.ts': "import { z } from 'zod/v3';\nexport const Age = z.number();\n" }, { 'name.ts': name(5) }));
+  assert.deepEqual([brief(direct), direct.notChecked], [['rejected Name name.ts:2  "aaaaaa"'], []]);
+
+  const search = (most: number) => `import { z } from 'zod';
+import { wordFor } from 'zod-to-words';
+import { entity } from 'entities';
+export const Search = z.object({ query: z.string().max(${most}) });
+export const word = wordFor(Search);
+export const List = z.object({ all: z.record(z.string(), entity('user')), n: z.number().max(${most}) });
+`;
+  const { findings, notChecked } = same(repository({ 'a.ts': search(9) }, { 'a.ts': search(5) }));
+  assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing]), [['Search', '{"query":"aaaaaa"}', []], ['List', '{"all":{},"n":6}', ['entities']]]);
+  assert.deepEqual(notChecked, ['Rules that use entities, which is not installed: List']);
 });
 
 test('the version of Zod that a package takes from a catalog with a name', () => {
