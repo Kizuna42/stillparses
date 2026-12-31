@@ -487,6 +487,14 @@ test('an import that leads somewhere else because of a tsconfig.json or a packag
     rmSync(join(linked, 'app/config'));
     symlinkSync('../narrow', join(linked, 'app/config'));
     assert.deepEqual(json(linked, '--base', 'HEAD').findings.map(({ file, through }) => [file, ...through].join(' ')).sort(), ['app/src/far.ts app/config', 'app/src/name.ts app/config']);
+    // The file in a package can be a link as well, and its paths are meant from where that leads.
+    const deep = (name: string) => config({ paths: { '#limits': ['../../../app/src/' + name + '.ts'] } });
+    const twice = start({ ...sharing('@acme/t/base.json'), 'packages/u/deep/base.json': deep('wide') }, {});
+    symlinkSync('../u/deep/base.json', join(twice, 'packages/t/base.json'));
+    git(twice, 'add', '-A');
+    git(twice, 'commit', '-qm', 'link');
+    put({ 'packages/u/deep/base.json': deep('narrow') }, twice);
+    assert.deepEqual(json(twice, '--base', 'HEAD').findings.map(({ file, code, through }) => [file, code, ...through].join(' ')).sort(), both('packages/u/deep/base.json'));
   }
   // A new file takes the place of the one further up, and one that is gone leaves it to that.
   const [above, below] = [{ 'tsconfig.json': config({ paths: { '#limits': ['./app/src/wide.ts'] } }) }, { 'app/tsconfig.json': paths('narrow') }];

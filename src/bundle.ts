@@ -682,20 +682,21 @@ class Workspace {
   /** What a configuration file says, together with those that it extends. The last one counts. */
   #config(file: string, extending: string[] = []): Aliases {
     const [directory, config] = [dirname(file), this.#read<Config>(this.#present(file))];
-    const found: Aliases = { files: [this.#name(file)] };
+    const all: Aliases = { files: [this.#name(file)] };
     for (const one of [config?.extends ?? []].flat()) {
       if (typeof one !== 'string') continue;
       const paths = one.startsWith('.') ? [one, one + '.json', one + '/tsconfig.json'].map((path) => [join(directory, path)]) : this.#packaged(one, directory);
-      const [other, ...pointing] = paths.find(([path]) => isFile(this.#present(path!))) ?? [];
+      const [found, ...pointing] = paths.find(([path]) => isFile(this.#present(path!))) ?? [];
+      const other = found && !one.startsWith('.') ? this.#unlinked(found) : found;
       if (!other || other === file || extending.includes(other)) continue;
       const { files, ...rest } = this.#config(other, [...extending, file]);
-      found.files.push(...files, ...pointing.map((path) => this.#name(path)));
-      Object.assign(found, rest);
+      all.files.push(...files, ...pointing.map((path) => this.#name(path)));
+      Object.assign(all, rest);
     }
     const { baseUrl, paths } = config?.compilerOptions ?? {};
-    if (typeof baseUrl === 'string') found.baseUrl = [directory, baseUrl];
-    if (paths) found.paths = [directory, paths];
-    return found;
+    if (typeof baseUrl === 'string') all.baseUrl = [directory, baseUrl];
+    if (paths) all.paths = [directory, paths];
+    return all;
   }
 
   /**
@@ -721,7 +722,7 @@ class Workspace {
     });
   }
 
-  /** Where a link in a node_modules leads. An installed package gets the same place in both versions, although only the working tree has it. */
+  /** Where a package, or a file in one, really is. An installed package gets the same place in both versions, although only the working tree has it. */
   #unlinked(path: string): string {
     const found = [path, this.#present(path)].find((one) => existsSync(one));
     if (!found) return path;
