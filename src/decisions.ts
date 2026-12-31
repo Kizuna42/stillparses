@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { types } from 'node:util';
 import { isSchema } from './model.ts';
-import { denied, isGuessed, labelIn, labels, onUse, standIn, standInLabels, textOf, touch } from './stand-in.ts';
+import { both, denied, isGuessed, labelIn, labels, labelsIn, onUse, standIn, textOf, touch } from './stand-in.ts';
 
 /**
  * Takes note of what the code of the project asks of stand-ins while its modules load. See questions.ts for where these
@@ -9,10 +9,10 @@ import { denied, isGuessed, labelIn, labels, onUse, standIn, standInLabels, text
  * came of it, since that could be another value with everything loaded.
  */
 interface Statement {
-  /** What was asked first: one for the statement itself, and then one for each part that is being worked out. */
+  /** What was asked: one for the statement itself, and then one for each part that is being worked out. */
   parts: (Asked | undefined)[];
-  /** The first of all, also in a part that is done. */
-  first: string | undefined;
+  /** All of that, also in a part that is done. */
+  all: string | undefined;
   /** Who was asked in the parts that have a number, once they are done. */
   numbered?: Map<number, string>;
   /** How many blocks it is in that go on after an error. */
@@ -20,12 +20,13 @@ interface Statement {
 }
 
 interface Asked {
+  /** The label of everything that was asked, as the answer of each can be another one. What was asked first comes first. */
   label: string;
   /** Whether that was only about the names of fields. */
   isName: boolean;
 }
 
-const fresh = (): Statement => ({ parts: [undefined], first: undefined, tries: 0 });
+const fresh = (): Statement => ({ parts: [undefined], all: undefined, tries: 0 });
 
 /** The statement that runs. What waits for something still belongs to the same one afterwards, whatever has run meanwhile. */
 const statements = new AsyncLocalStorage<Statement>();
@@ -50,9 +51,14 @@ export function apart<T>(run: () => T): T {
   return statements.run(fresh(), run);
 }
 
-/** Whose stand-in was asked first in the statement that runs. If that fails, it may well be for the answer. */
+/** Whose stand-ins were asked in the statement that runs. If that fails, it may well be for an answer. */
 export function decider(): string | undefined {
-  return current().first;
+  return current().all;
+}
+
+/** The same without the parts that are done. What was asked in there is not why another one fails. */
+export function undecided(): string | undefined {
+  return together(current().parts)?.label;
 }
 
 function note(label: string, isGuess: boolean, isName = false): void {
@@ -60,15 +66,10 @@ function note(label: string, isGuess: boolean, isName = false): void {
   credit(current(), label, isName);
 }
 
-/** The same for all that are in one place. The first one stands for them, but a schema needs the others, too. */
-function noteAll([first, ...others]: Iterable<string>, isGuess: boolean): void {
-  note(first!, isGuess);
-  for (const label of others) touch(label, true);
-}
-
 function credit(statement: Statement, label: string, isName = false): void {
-  statement.first ??= label;
+  statement.all = both(statement.all, label);
   const asked = (statement.parts[statement.parts.length - 1] ??= { label, isName });
+  asked.label = both(asked.label, label);
   asked.isName &&= isName;
 }
 
@@ -113,13 +114,22 @@ const packages = new Map<string, { known: any; guesses: Map<unknown, unknown> }>
 /**
  * Takes the place of a value that could be another one if everything was loaded. Whoever looks at it sees a stand-in for the
  * package. But the code of the project still gets what it would get out of that value, such as a field or what a function
- * returns. Each of these is another guess.
+ * returns. Each of these is another guess. One that is up to something else as well becomes a guess about both.
  */
 function guess(label: string, value: any): unknown {
-  if (labelOf(value) !== undefined) return value;
+  const own = labelOf(value);
+  if (own !== undefined) {
+    label = both(own, label);
+    if (label === own) return value;
+    // Such a text stays one, as there is more in it that counts. What it is up to as well comes after that.
+    if (typeof value === 'string') return value + textOf(label.slice(own.length + 1), true);
+    value = actual(value);
+  }
   let from = packages.get(label);
   if (!from) packages.set(label, (from = { known: standIn(label), guesses: new Map() }));
   const { known, guesses } = from;
+  // What a package itself gives is no guess.
+  if (typeof value === 'function' && labels.has(value)) return known;
   const before = guesses.get(value);
   if (before) return before;
   const next = (item: unknown) => guess(label, item) as object;
@@ -168,7 +178,7 @@ function look(value: unknown): unknown {
   if (typeof value !== 'function' && (typeof value !== 'string' || value.length < 10)) return value;
   const label = value === plain ? undefined : labelOf(value);
   const real = actual(value);
-  if (label !== undefined) noteAll(typeof value === 'string' ? standInLabels(value) : [label], real !== value);
+  if (label !== undefined) note(label, real !== value);
   // Another text that is the same takes long to compare, but only once.
   else if (typeof value === 'string') plain = value;
   return real;
@@ -209,7 +219,7 @@ let [list, length]: [unknown, number] = [undefined, 0];
 const labelOf = (value: unknown): string | undefined => (typeof value === 'function' ? labels.get(value) : typeof value === 'string' ? labelIn(value) : undefined);
 
 /** What was in a list, in a set or in the names of a map when it had this size, and how many more of them to look at. */
-const held = new WeakMap<object, { size: number; labels: Set<string>; guesses: Set<string>; left: number }>();
+const held = new WeakMap<object, { size: number; label: string | undefined; guess: string | undefined; hasGetter: boolean; left: number }>();
 
 /** To go through all of it takes too long if that is done over and over again, while it grows or shrinks. */
 const MOST = 100_000;
@@ -224,33 +234,51 @@ function lookIn(value: unknown, isCounted = false): unknown {
   const size = sizeOf(value);
   if (size === undefined || (value === list && size === length)) return value;
   let known = held.get(value as object);
-  if (!known) held.set(value as object, (known = { size: -1, labels: new Set(), guesses: new Set(), left: MOST }));
+  if (!known) held.set(value as object, (known = { size: -1, label: undefined, guess: undefined, hasGetter: false, left: MOST }));
   if (known.size !== size) {
     known.size = size;
     if ((known.left -= size) >= 0) {
-      [known.labels, known.guesses] = [new Set(), new Set()];
+      known.label = known.guess = undefined;
+      known.hasGetter = false;
       for (const one of itemsOf(value)) {
+        if (one === GETTER) known.hasGetter = true;
         const label = labelOf(one);
         if (label === undefined) continue;
-        const isGuess = actual(one) !== one || isGuessed(one);
-        for (const each of typeof one === 'string' ? standInLabels(one) : [label]) {
-          known.labels.add(each);
-          if (isGuess) known.guesses.add(each);
-        }
+        known.label = both(known.label, label);
+        if (actual(one) !== one || isGuessed(one)) known.guess = both(known.guess, label);
       }
     }
   }
-  if (!known.labels.size) {
+  if (known.label === undefined && !known.hasGetter) {
     [list, length] = [value, size];
     return value;
   }
   if (isCounted) {
-    if (known.guesses.size) noteAll(known.guesses, true);
+    if (known.guess !== undefined) note(known.guess, true);
     return value;
   }
-  noteAll(known.labels, false);
+  if (known.label !== undefined) note(known.label, false);
+  if (known.hasGetter) return lookEach(value as unknown[]);
   // Nothing is found by a guess either.
   return Array.isArray(value) && (known.left -= size) >= 0 ? value.map(actual) : value;
+}
+
+/** What the language itself looks something up with. The project can put methods of its own under these names. */
+const LOOKUPS = new Set<unknown>([Array.prototype.includes, Array.prototype.indexOf, Array.prototype.lastIndexOf]);
+
+/**
+ * Stands for a list with a getter in it while something is looked up in there. So each getter runs when its turn comes, if
+ * it does at all, and what it gives is looked at then. A method of the project still gets the list itself.
+ */
+function lookEach(list: unknown[]): unknown {
+  return new Proxy([], {
+    get(_, key) {
+      const item: unknown = Reflect.get(list, key);
+      if (typeof key === 'string' && /^\d+$/.test(key)) return look(item);
+      return typeof item !== 'function' || LOOKUPS.has(item) ? item : (...input: unknown[]) => Reflect.apply(item, list, input);
+    },
+    has: (_, key) => Reflect.has(list, key),
+  });
 }
 
 /** Takes what is about to be counted. Only a guess can be there in the place of more, or of nothing. */
@@ -269,9 +297,14 @@ function itemsOf(value: unknown): Iterable<unknown> {
   return Array.isArray(value) ? elementsOf(value) : types.isSet(value) ? Set.prototype.values.call(value) : Map.prototype.keys.call(value);
 }
 
-/** A getter in a list is left out, since it may give something else when it is read once more. */
+/** What stands for a getter in a list. It does not run, since it may give something else when it is read once more. */
+const GETTER = Symbol('getter');
+
 function* elementsOf(list: unknown[]): Generator<unknown> {
-  for (let index = 0; index < list.length; index++) yield Object.getOwnPropertyDescriptor(list, index)?.value;
+  for (let index = 0; index < list.length; index++) {
+    const item = Object.getOwnPropertyDescriptor(list, index);
+    yield item?.get ? GETTER : item?.value;
+  }
 }
 
 /**
@@ -339,7 +372,8 @@ function lookPair(value: unknown): unknown {
 function items(value: unknown): unknown {
   if (actual(value) === value) return value;
   const label = labelOf(value)!;
-  current().first ??= label;
+  const statement = current();
+  statement.all = both(statement.all, label);
   const all = [...(value as Iterable<unknown>)];
   return all.length ? all : [guess(label, undefined)];
 }
@@ -392,33 +426,67 @@ function part(at: number, value: unknown, place?: number): unknown {
 
 /** What was asked in several parts. */
 function together(parts: Statement['parts']): Asked | undefined {
-  const all = parts.filter((one) => one !== undefined);
-  return all[0] && { label: all[0].label, isName: all.every(({ isName }) => isName) };
+  return parts.reduce((one, other) => (one && other ? { label: both(one.label, other.label), isName: one.isName && other.isName } : one ?? other), undefined);
 }
 
 /** The statements that promises come from. */
 const promises = new WeakMap<object, Statement>();
 
-/** Takes what is about to be awaited. The promise itself stays as it is, as somebody may know it, or have put something on it. */
-function wait(value: unknown): unknown {
-  const statement = types.isPromise(value) ? promises.get(value) : undefined;
-  return statement ? waited(value, statement) : value;
+const statementOf = (value: unknown): Statement | undefined => (types.isPromise(value) ? promises.get(value) : undefined);
+
+/** What is awaited next. Nothing else runs before awaited() gives it back. */
+let coming: unknown;
+
+/** Takes what is about to be awaited. The await gets the promise itself, since it would go on a turn later with another one. */
+function wait(value: unknown): Statement | undefined {
+  coming = value;
+  return statementOf(value);
 }
 
-/** Only an await treats a promise with a then() of its own like the code itself does. */
-async function waited(value: unknown, statement: Statement): Promise<unknown> {
-  const item = await value;
-  return statement.first === undefined ? item : guess(statement.first, item);
+function awaited(): unknown {
+  const value = coming;
+  coming = undefined;
+  return value;
 }
 
-/** The same for one that a method is called on, unless it has methods of its own. */
-const waitOwner = (value: unknown): unknown => (types.isPromise(value) && value.then === Promise.prototype.then ? wait(value) : value);
+/** Takes what came of a promise. By now, the statement that it is from has asked for all that it depends on. */
+const waited = (statement: Statement | undefined, item: unknown): unknown => (statement?.all === undefined ? item : guess(statement.all, item));
 
-/** The same for a list of them. It is read once, and only by Promise.all() itself, which also takes care of an error in there. */
+/** Takes the place of a promise that somebody calls then() on, and passes that on to it at once. So it takes no longer, and a then() of its own is asked as well. */
+function passing(value: Promise<unknown>, statement: Statement, thenOf = (): unknown => value.then): Promise<unknown> {
+  // For everything else, it is the same as the promise. Promise.all() also looks at the constructor.
+  return Object.defineProperty(Object.setPrototypeOf(Promise.resolve(), value) as Promise<unknown>, 'then', {
+    get: () => {
+      const then = thenOf();
+      if (typeof then !== 'function') return then;
+      return (use: unknown, ...others: unknown[]) => then.call(value, (item: unknown) => (typeof use === 'function' ? use(waited(statement, item)) : waited(statement, item)), ...others);
+    },
+  });
+}
+
+/** Takes a promise that a method is called on, unless it has a then() of its own. */
+function waitOwner(value: unknown): unknown {
+  const statement = statementOf(value);
+  const [promise, { then }] = [value as Promise<unknown>, Promise.prototype];
+  if (!statement || promise.then !== then) return value;
+  const owner = passing(promise, statement, () => then);
+  const plain = async () => waited(statement, await promise);
+  for (const name of ['catch', 'finally'] as const) {
+    if (promise[name] === Promise.prototype[name]) continue;
+    // One of its own could get at the value in a way that does not show who has decided about it. So the one of the language runs.
+    Object.defineProperty(owner, name, { value: (use: () => void) => plain()[name](use) });
+  }
+  return owner;
+}
+
+/** Takes a list of them. It is read once, and only by Promise.all() itself, which also takes care of an error in there. */
 const waitEach = (value: unknown): unknown => (Array.isArray(value) ? eachWaited(value) : value);
 
 function* eachWaited(list: unknown[]): Generator<unknown> {
-  for (const one of list) yield wait(one);
+  for (const one of list) {
+    const statement = statementOf(one);
+    yield statement ? passing(one as Promise<unknown>, statement) : one;
+  }
 }
 
 /**
@@ -447,8 +515,9 @@ export function made(value: unknown): unknown {
 
 /** The same for what a statement may have changed, such as a list. Nothing changes a schema: every method makes another one. */
 function changed(value: unknown, other = made(value)): unknown {
+  const real = actual(value);
   // A proxy can refuse to say whether it is a schema.
-  return other !== value && typeof value === 'object' && value !== null && (types.isProxy(value) || !isSchema(value)) ? other : value;
+  return other !== value && typeof real === 'object' && real !== null && (types.isProxy(real) || !isSchema(real)) ? other : value;
 }
 
 /**
@@ -458,11 +527,12 @@ function changed(value: unknown, other = made(value)): unknown {
  */
 function later(value: unknown, ...places: number[]): unknown {
   const { parts, numbered } = current();
-  const label = places.flatMap((place) => (place ? [numbered?.get(place)] : parts.map((one) => one?.label))).find((one) => one !== undefined && one !== 'reflect-metadata');
-  return label === undefined ? value : decided({ label, isName: false }, value);
+  const asked = places.flatMap((place) => (place ? [numbered?.get(place)] : parts.map((one) => one?.label))).flatMap((label) => (label === undefined ? [] : labelsIn(label)));
+  const others = asked.filter((one) => one !== 'reflect-metadata');
+  return others.length ? decided({ label: others.reduce(both), isName: false }, value) : value;
 }
 
 /** And for what such a function may have changed. */
 const changedLater = (value: unknown, ...places: number[]): unknown => changed(value, later(value, ...places));
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __lookName: lookName, __lookSpread: lookSpread, __count: count, __own: own, __assign: assign, __ownKeys: ownKeys, __lookKeys: lookKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __fields: fields, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __lookName: lookName, __lookSpread: lookSpread, __count: count, __own: own, __assign: assign, __ownKeys: ownKeys, __lookKeys: lookKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __fields: fields, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __awaited: awaited, __waited: waited, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });
