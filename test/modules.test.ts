@@ -785,15 +785,32 @@ test('a random number that is taken once, with other modules that take one befor
 });
 
 test('a change that has to do with a random number is not taken for chance', () => {
-  const source = (value: string, before = '') => `import { z } from 'zod';\n${before}const id = crypto.randomUUID(), coin = Math.random() < 0.5, [text, items] = [z.string(), z.array(z.number())];\nexport const A = ${value};\n`;
-  const changes = (older: string, newer: string) => json(repository({ 'b.ts': source(older) }, { 'salt.ts': 'Math.random();\n', 'b.ts': source(newer, "import './salt';\n") }), '--base', 'main').findings.map(({ kind, reason }) => kind + ' ' + reason);
-  // The key is another one each time.
-  const keyed = (n: number) => `z.object({ m: z.record(z.string(), z.number()).default({ [id]: ${n} }) })`;
-  assert.notDeepEqual(changes(keyed(1), keyed(2)), []);
-  // The value for one of the ways did change, and it can go the other way in the one that is looked at.
-  assert.equal(changes("text.default(coin ? 'a' : 'b')", "text.default(coin ? 'a' : 'c')").length, 1);
-  // Only one of the items is random.
-  assert.deepEqual(changes('items.transform((all) => [...all, id, 1])', 'items.transform((all) => [...all, id, 2])').filter((one) => one.endsWith('1 is now 2')), ['changed 1 is now 2']);
+  const start = 'const id = crypto.randomUUID(), coin = Math.random() < 0.5, [text, items] = [z.string(), z.array(z.number())];\n';
+  const source = (zod: string, value: string, before = '') => `import { z } from '${zod}';\n${before}export const A = ${value};\n`;
+  const salt = { 'salt.ts': 'Math.random();\n' };
+  const found = (older: Files, newer: Files) => json(repository(older, newer), '--base', 'main').findings.map(({ kind, path, reason, code }) => [kind, path, reason, code].filter(Boolean).join(' '));
+  for (const zod of ['zod', 'zod/v3']) {
+    const changes = (older: string, newer: string) => found({ 'b.ts': source(zod, older, start) }, { ...salt, 'b.ts': source(zod, newer, "import './salt';\n" + start) });
+    // The key is another one each time.
+    const keyed = (n: number) => `z.object({ m: z.record(z.string(), z.number()).default({ [id]: ${n} }) })`;
+    assert.notDeepEqual(changes(keyed(1), keyed(2)), []);
+    // The value for one of the ways did change, and it can go the other way in the one that is looked at.
+    assert.equal(changes("text.default(coin ? 'a' : 'b')", "text.default(coin ? 'a' : 'c')").length, 1);
+    // Only one of the items is random.
+    assert.ok(changes('items.transform((all) => [...all, id, 1])', 'items.transform((all) => [...all, id, 2])').some((one) => one.includes('1 is now 2')));
+    // The smallest payload shows the default, but it is another one that shows what did change in the same place.
+    assert.deepEqual(changes('z.object({ id: text.default(id) })', 'z.object({ id: text.trim().default(id) })'), ['changed id " " is now "" {"id":" "}']);
+  }
+  // With recorded payloads, a schema that turns out to be the same still counts as checked.
+  const own = `z.object({ id: z.string().default(id) })`;
+  const recorded = repository({ 'b.ts': source('zod', own, start) }, { ...salt, 'b.ts': source('zod', own, "import './salt';\n" + start), 'node_modules/data.jsonl': '{"id":"x"}\n' });
+  const { findings, notChecked } = json(recorded, '--base', 'main', '--only', 'A', '--payloads', join(recorded, 'node_modules/data.jsonl'));
+  assert.deepEqual([findings, notChecked], [[], []]);
+  // What the new version leaves behind in the process is not there for the old one.
+  const ids = { 'ids.ts': "export const id = ((globalThis as any).PREFIX ?? 'usr_') + crypto.randomUUID();\n" };
+  const [read, value] = ["import { id } from './ids';\n", 'z.object({ id: z.string().default(id) })'];
+  const prefixes = found({ ...ids, 'b.ts': source('zod', value, read) }, { 'salt.ts': "(globalThis as any).PREFIX = 'acct_';\nMath.random();\n", 'b.ts': source('zod', value, "import './salt';\n" + read) });
+  assert.match(prefixes.join(), /^changed id "usr_.* is now "acct_/);
 });
 
 test('a statement that never ends is not waited for again to find out about random numbers', () => {
