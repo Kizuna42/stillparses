@@ -432,6 +432,28 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(z.preprocess((value: unknown) => value, z.object({ name: z.string() })), z.preprocess(trimmed, z.object({ name: z.string() })), ['changed', 'name', '{"name":" "}']);
   });
 
+  test(version + ': the white space in a value is shown as it is', async () => {
+    const indent = (by: string) => z.object({ indent: z.string().default(by) });
+    await expect(indent('  '), indent('    '), ['changed', 'indent', '{}', /^" {2}" is now " {4}"$/]);
+    await expect(indent(' '), indent('\n\t '), ['changed', 'indent', '{}', /^" " is now "\\n\\t "$/]);
+    const text = (change: (text: string) => string) => z.string().transform(change);
+    const reasons = async (older: unknown, newer: unknown, recorded: unknown[]) => (await run(older, newer, { recorded })).findings.map(({ reason, payload }) => payload + ': ' + reason);
+    assert.deepEqual(await reasons(z.string().trim(), z.string().trim().transform((text: string) => text.replace(/ {2,}/g, ' ')), ['a  b']), ['"a  b": "a  b" is now "a b"']);
+    assert.deepEqual(await reasons(z.string(), text((text) => text.replace(/\s+/g, ' ')), ['\u00a0']), ['"\\u00a0": "\\u00a0" is now " "']);
+    const joined = (by: string) => z.array(z.string()).transform((items: string[]) => items.join(by));
+    await expect(joined(', '), joined(',  '), ['changed', '', '["a","a"]', /^"a, a" is now "a, {2}a"$/]);
+  });
+
+  test(version + ': a message is on one line, with the spaces of what it quotes', async () => {
+    const said = async (message: string) => (await run(z.string(), z.string().refine(() => false, message))).findings.map(({ reason }) => reason);
+    assert.deepEqual(await said('Not\n  this'), ['Not this']);
+    assert.deepEqual(await said('Not \r\n\r\n\tthis,\tnor\u2028that'), ['Not this, nor that']);
+    assert.deepEqual(await said("Not 'a  b'"), ["Not 'a  b'"]);
+    const { findings } = await run(z.enum(['a  b', 'c']), z.enum(['a b', 'c']));
+    const [gone] = findings.filter(({ kind }) => kind === 'rejected');
+    assert.equal(gone!.reason, version === 'Zod 3' ? "Invalid enum value. Expected 'a b' | 'c', received 'a  b'" : 'Invalid option: expected one of "a b"|"c"');
+  });
+
   test(version + ': a field that is gone, along with its random default', () =>
     expect(z.object({ id: z.string().default(() => crypto.randomUUID()), n: z.number() }), z.object({ n: z.number() }), ['changed', 'id', '{"n":1}', /^was ".{36}", is now missing$/]));
 

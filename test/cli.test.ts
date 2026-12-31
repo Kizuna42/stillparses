@@ -118,6 +118,20 @@ export const settings = z.object({ theme: z.enum(['light'${more}]).optional().ca
   ]);
 });
 
+test('two defaults that only differ in the number of spaces are two entries', () => {
+  const source = (one: string, two: string) => `import { z } from 'zod';
+export const Options = z.object({ indent: z.string().default('${one}') });
+export const Other = z.object({ indent: z.string().default('${two}') });
+`;
+  const root = installZod(put({ 'old.ts': source('  ', ' '), 'new.ts': source('    ', '  ') }));
+  const entries = run(root, 'old.ts', 'new.ts').out.split('\n\n').slice(1, -1).map((entry) => entry.split('\n').map((line) => line.trim()));
+  assert.deepEqual(entries, [
+    ['Options  new.ts:2', '{}', 'indent: "  " is now "    "'],
+    ['Other  new.ts:3', '{}', 'indent: " " is now "  "'],
+  ]);
+  assert.deepEqual(json(root, 'old.ts', 'new.ts').findings.map(({ schema, reason }) => schema + ' ' + reason), ['Options "  " is now "    "', 'Other " " is now "  "']);
+});
+
 test('a payload is given once for everything that is wrong with it', () => {
   const source = (fields: string) => "import { z } from 'zod';\nexport const user = z.object({ " + fields + " });\nexport const team = z.object({ lead: user });\n";
   const root = installZod(put({ 'old.ts': source('id: z.string()'), 'new.ts': source('id: z.string(), name: z.string(), age: z.number()') }));
