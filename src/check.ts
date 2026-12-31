@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { bundle, packageName, rerouted, zodFor, zodRangeFor, zodRanges, type Bundle, type Tree, type Zod } from './bundle.ts';
 import type { Failure, Foreign, Result } from './child.ts';
 import type { Finding } from './compare.ts';
+import { together, type Constants } from './constants.ts';
 import { DERIVE } from './instrument.ts';
 import { keyOf, type Name } from './pair.ts';
 import { run, type Stuck } from './run.ts';
@@ -37,7 +38,7 @@ export interface Request {
   /** Files that differ between the versions, or undefined if anything may have changed. */
   changed?: Set<string>;
   /** Constants on the lines that changed, by file. */
-  constants: Record<string, unknown[]>;
+  constants: Record<string, Constants>;
   /** Submodules that changed. */
   submodules?: string[];
   recorded?: string[];
@@ -215,7 +216,7 @@ export async function check(request: Request): Promise<Report> {
   const tool = join(dirname(fileURLToPath(import.meta.url)), '..');
   const readable = await Promise.all([request.work, tool].map((path) => realpath(path)));
   const resources = { ...(await room([first, second], some.length)), readable };
-  const nearby = Object.fromEntries(some.map((file) => [file, [...reach.get(file)!].flatMap((one) => request.constants[one] ?? []).slice(0, 100)]));
+  const nearby = Object.fromEntries(some.map((file) => [file, together(request.constants[file], [...reach.get(file)!].flatMap((one) => (one !== file && request.constants[one]) || []))]));
   const hopeless: string[] = [];
   const pass = (one: Bundle, two: Bundle, wanted?: Record<string, string[]>) =>
     run(
@@ -304,7 +305,10 @@ export async function check(request: Request): Promise<Report> {
   }
 
   const through = (file: string) => (changed && !changed.has(file) ? [...new Set([...reach.get(file) ?? []].flatMap(causesOf))] : []);
-  report.checked = [...results.values()].map((result) => ({ ...result, through: through(result.schema.file) }));
+  // A file that is the same fails in both versions, also if one of them has no use for it.
+  const news = changed && new Set([...changed, ...Object.values(renamed)]);
+  const isSteady = (file: string) => !!news && ![first, second].some(({ imports }) => [...closure(imports, file)].some((one) => news.has(one) || causesOf(one).length));
+  report.checked = [...results.values()].map((result) => ({ ...result, through: through(result.schema.file), onesided: result.onesided.filter((file) => !isSteady(file)) }));
   // Other files can be compiled along with those of the schemas, and run on versions of Zod that none of these has seen.
   const pairs = report.checked.map(({ before, schema: { file } }) => [before, file] as const);
   report.zod = {
