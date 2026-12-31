@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { forgiving } from '../src/forgiving.ts';
 import { actual } from '../src/decisions.ts';
 import { start } from '../src/modules.ts';
-import { isGuessed, standIn, standInLabel } from '../src/stand-in.ts';
+import { explained, isGuessed, standIn, standInLabel } from '../src/stand-in.ts';
 
 /** Compiles modules like bundle.ts does, loads the first one, and returns what it exports and which statements failed. */
 async function load(files: Record<string, string>, labelOf: (path: string) => string | undefined = (path) => path): Promise<{ exports: Record<string, unknown>; failures: string[] }> {
@@ -278,6 +278,14 @@ test('the same with a top-level await', async () => {
   });
   assert.deepEqual(failures, []);
   assert.deepEqual(exports, { one: 1, two: 2, b: 2 });
+});
+
+test('an error names a variable of such a module as the code does', async () => {
+  const { failures } = await load({
+    'a.ts': "import { b } from 'b.ts';\nexport const none = undefined;\nexport { b };\n",
+    'b.ts': "import { none } from 'a.ts';\nexport const b = [];\nb.push(none());\nb.push(new none(1));\n",
+  });
+  assert.deepEqual(failures.map(explained), ['is not a function', 'is not a constructor'].map((text) => 'b.ts: none ' + text));
 });
 
 test('packages are left as they are', async () => {
