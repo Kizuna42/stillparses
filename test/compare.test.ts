@@ -1338,6 +1338,40 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     assert.equal((await run(endless(50), endless(20), { time: 1_000 })).hollow, true);
   });
 
+  test(version + ': limits on text in an object that has a rule in code', async () => {
+    const isLink = (text: unknown) => typeof text === 'string' && text.startsWith('https://');
+    const text = (most: number) => z.string().max(most);
+    const long = '"https://example.co" + "m".repeat(183)';
+    const post = (most: number) => z.object({ link: text(most) }).refine(({ link }: any) => isLink(link));
+    await expect(post(500), post(200), ['rejected', 'link', '{"link":' + long + '}', /200 character/]);
+    await expect(post(200), post(500), ['accepted', 'link', '{"link":' + long + '}']);
+    await expect(post(500), post(500));
+    const optional = (most: number) => z.object({ link: text(most).optional(), n: z.number() }).refine(({ link }: any) => !link || isLink(link));
+    await expect(optional(500), optional(200), ['rejected', 'link', '{"n":1,"link":' + long + '}']);
+    // The rule may be further out, and what it wants may be in a list or in one side of an intersection.
+    const nested = (most: number) => z.object({ post: z.object({ link: text(most) }) }).refine(({ post }: any) => isLink(post.link));
+    await expect(nested(500), nested(200), ['rejected', 'post.link', '{"post":{"link":' + long + '}}']);
+    const list = (most: number) => z.object({ links: z.array(text(most)).min(1) }).refine(({ links }: any) => links.every(isLink));
+    await expect(list(500), list(200), ['rejected', 'links[]', '{"links":[' + long + ']}']);
+    const both = (most: number) => z.object({ link: text(most) }).and(z.object({ n: z.number().optional() })).refine(({ link }: any) => isLink(link));
+    await expect(both(500), both(200), ['rejected', 'link', '{"link":' + long + '}']);
+    const later = (most: number) => z.object({ link: text(most) }).refine(async ({ link }: any) => isLink(link));
+    await expect(later(500), later(200), ['rejected', 'link', '{"link":' + long + '}']);
+    // A field with a rule of its own is also tried with texts that the other rule only lets through once they are longer.
+    const isStrong = (text: string) => /[A-Z]/.test(text) && /[0-9]/.test(text);
+    const twice = (most: number) => z.object({ word: text(most).refine(isStrong) }).refine(({ word }: any) => word.length >= 25);
+    const { findings: [grown] } = await run(twice(30), twice(5), { constants: [25, 26, 24] });
+    assert.deepEqual([grown?.kind, grown?.path], ['rejected', 'word']);
+    // With many fields that did not change, such texts would take the time from what comes after them.
+    let longest = 0;
+    const price = (most: number) => z.object({ link: z.string().url(), n: z.number() }).refine(({ link, n }: any) => {
+      longest = Math.max(longest, link.length);
+      return n <= most;
+    });
+    const { findings } = await run(price(100_000), price(90_000), { constants: [100_000, 100_001, 99_999, 90_000, 90_001, 89_999] });
+    assert.deepEqual([findings.map(({ path, payload }) => [path, JSON.parse(payload).n]), longest < 1_000], [[['', 90_001]], true]);
+  });
+
   test(version + ': limits on text that also has to pass a rule that has to be waited for', async () => {
     const isStrong = async (text: string) => /[A-Z]/.test(text) && /[0-9]/.test(text);
     const isLink = async (text: string) => text.startsWith('https://');
