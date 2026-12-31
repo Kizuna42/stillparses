@@ -1,11 +1,11 @@
 import { ask, askLater, clock, TooSlow } from './ask.ts';
-import { begin, isMatched, isRaised, type Doubt } from './doubt.ts';
+import { begin, isMatched, isRaised, isStandIn, type Doubt } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
 import { blame, explained, standInLabel } from './stand-in.ts';
 import { isByChance, restart } from './steady.ts';
-import { accepts, along, at, CHOICE, choicesOf, isPlain, isWaiting, own, ranked, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, own, ranked, set, STRANGER, unwrap } from './walk.ts';
 
 /**
  * rejected: the old version accepts a payload that the new one rejects. Data written before the change is at risk.
@@ -87,6 +87,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const strange = path.includes(STRANGER);
       const sides: [Side, Side] = [[older, steps], [newer, along(newer, difference.path, payload)]];
       if (isDoubtful(...sides) || isDoubtful(sides[1], sides[0]) || sides.some((side) => isAlong(...side, isGuess) || isAlong(...side, isCaught))) continue;
+      if (isMistaken(...sides, difference.path, payload) || isMistaken(sides[1], sides[0], difference.path, payload)) continue;
       const how = !('after' in difference) ? 'dropped' : !('before' in difference) ? 'added' : 'changed';
       const there = at(payload, difference.path);
       const reason = how === 'added' ? (there === undefined ? 'was missing' : 'was dropped') + ', is now ' + show(difference.after, true)
@@ -113,6 +114,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const [written, steps] = [along(writer, place, payload), along(reader, place, payload)];
       // The writer only accepted this if a guess was right, or the reader rejects what may have been a wrong one.
       if (isDoubtful([writer, written], [reader, steps], issue.rule) || isAlong(writer, written, isJudged) || isAlong(reader, steps, isGuess)) continue;
+      if (isMistaken([writer, written], [reader, steps], place, payload)) continue;
       // The name of a field may come from a package, and be this one.
       if (steps.some(({ inner }, index) => inner && isMissing(inner) && place[index] !== STRANGER) || isUncertain(place.at(-1), at(payload, place), issue, written.at(-1), steps.at(-1))) continue;
       const path = general(place, steps);
@@ -451,6 +453,41 @@ type Steps = ReturnType<typeof along>;
 
 /** A version, and what it has for each step to a place in the payload. */
 type Side = [Model, Steps];
+
+/**
+ * Whether one side may have taken the wrong option of a discriminated union. That is so if it only has this tag where one was
+ * not loaded, and the other side knows it, or takes it for another one that was not loaded. What else is in this option then
+ * says nothing about the one that is meant.
+ */
+function isMistaken([model, steps]: Side, [other, others]: Side, path: PropertyKey[], payload: unknown): boolean {
+  return [model, ...steps.map(({ inner }) => inner)].some((one, index) => {
+    const here = at(payload, path.slice(0, index));
+    if (!isPlain(here)) return false;
+    const guessed = tagsFor(one, here).filter(({ open }) => open.length);
+    if (!guessed.length) return false;
+    const theirs = tagsFor(index ? others[index - 1]!.inner : other, here);
+    return guessed.some(({ key, open }) => theirs.some((tag) => tag.key === key && !tag.open.some((name) => open.includes(name))));
+  });
+}
+
+/**
+ * The tags by which a value gets to an option, or that an object asks for. If one is not known, "open" has the names of
+ * those that were not loaded in the option that was taken.
+ */
+function tagsFor(model: Model | undefined, here: Record<string, unknown>, depth = 0): { key: string; open: string[] }[] {
+  const inner = model && unwrap(model);
+  if (!inner || depth > 20) return [];
+  const further = (next: Model | undefined) => tagsFor(next, here, depth + 1);
+  if (inner.kind === 'both') return inner.sides.flatMap((side) => further(side()));
+  if (inner.kind === 'object') return [...inner.keys].filter(([key, choice]) => isListed(choice()) && accepts(choice(), own(here, key))).map(([key]) => ({ key, open: [] }));
+  if (inner.kind !== 'union') return [];
+  const options = inner.options.map((option) => option());
+  const tags = inner.tag?.of() ?? [];
+  const known = tags.findIndex((some) => some.includes(own(here, inner.tag!.key)));
+  const taken = options[known] ?? options.find((option) => accepts(option, here)) ?? fit(here)(options)[0];
+  const open = known < 0 ? (tags[options.indexOf(taken!)] ?? []).filter(isStandIn).map((tag) => (typeof tag === 'string' ? tag : standInLabel(tag)!)) : [];
+  return [...(known >= 0 || open.length ? [{ key: inner.tag!.key, open }] : []), ...further(taken)];
+}
 
 /**
  * The same for a key of a record or of a map, and the value that it has there. An issue does not say which of the two it is
