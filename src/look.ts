@@ -81,8 +81,8 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const strange = path.includes(STRANGER);
       // A key that is new in the result is an addition, not a change.
       if (!('before' in difference) && !strange && !steps.every(({ outer, inner }) => inner && outer?.kind !== 'anything')) continue;
-      const sides: [Model, Steps][] = [[older, steps], [newer, along(newer, difference.path, payload)]];
-      if (sides.some((side) => isDoubtful(...side) || isAlong(...side, isGuess) || isAlong(...side, isCaught))) continue;
+      const sides: Side[] = [[older, steps], [newer, along(newer, difference.path, payload)]];
+      if (sides.some((side) => isDoubtful(...side) || isAlong(...side, isGuess) || isAlong(...side, isCaught)) || isMistaken(sides[0]!, sides[1]!, difference.path, payload) || isMistaken(sides[1]!, sides[0]!, difference.path, payload)) continue;
       const how = !('after' in difference) ? 'dropped' : !('before' in difference) ? 'added' : 'changed';
       const there = at(payload, difference.path);
       const reason = how === 'added' ? (there === undefined ? 'was missing' : 'was dropped') + ', is now ' + show(difference.after, true)
@@ -107,7 +107,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const place = follow(payload, issue.path);
       const [written, steps] = [along(writer, place, payload), along(reader, place, payload)];
       // The writer only accepted this if a guess was right, or the reader rejects what may have been a wrong one.
-      if (isDoubtful(writer, written) || isAlong(writer, written, isJudged) || isAlong(reader, steps, isGuess)) continue;
+      if (isDoubtful(writer, written) || isAlong(writer, written, isJudged) || isAlong(reader, steps, isGuess) || isMistaken([writer, written], [reader, steps], place, payload)) continue;
       // The name of a field may come from a package, and be this one.
       if (steps.some(({ inner }, index) => inner && isMissing(inner) && place[index] !== STRANGER) || isUncertain(place.at(-1), at(payload, place), issue, written.at(-1), steps.at(-1))) continue;
       const path = general(place, steps);
@@ -301,6 +301,37 @@ function isDoubtful(model: Model, steps: Steps): boolean {
 }
 
 type Steps = ReturnType<typeof along>;
+type Side = [model: Model, steps: Steps];
+
+/**
+ * Whether one side may have taken the wrong option of a discriminated union. That is so if it only has this tag where one was
+ * not loaded, and the other side knows it. Then another option may be meant, and what else is in this one says nothing.
+ */
+function isMistaken([model, steps]: Side, [other, others]: Side, path: PropertyKey[], payload: unknown): boolean {
+  return [model, ...steps.map(({ inner }) => inner)].some((one, index) => {
+    const here = at(payload, path.slice(0, index));
+    return tagsOf(one).some((tag) => {
+      const [ours, theirs] = [one, index ? others[index - 1]!.inner : other].map((side) => inOptions(side, tag));
+      const isOpen = (choice: Model) => isAny(choice, ({ doubts }) => doubts.some(isRaised));
+      const isKnown = (choices: Model[]) => choices.some((choice) => !isOpen(choice) && accepts(choice, own(here, tag)));
+      return ours!.some(isOpen) && !isKnown(ours!) && isKnown(theirs!);
+    });
+  });
+}
+
+/** The models that decide about the same value: the options of a union, also if one of them is another union. */
+function* optionsOf(model: Model | undefined, depth = 0): Generator<Model> {
+  const inner = model && unwrap(model);
+  if (!inner || depth > 20) return;
+  yield inner;
+  for (const next of inner.kind === 'union' ? inner.options : inner.kind === 'both' ? inner.sides : []) yield* optionsOf(next(), depth + 1);
+}
+
+/** The keys that tell which option is meant. */
+const tagsOf = (model: Model | undefined) => [...optionsOf(model)].flatMap((one) => (one.kind === 'union' && one.tag !== undefined ? [one.tag] : []));
+
+/** What each option has for a key. */
+const inOptions = (model: Model | undefined, key: string) => [...optionsOf(model)].flatMap((one) => (one.kind === 'object' && one.keys.has(key) ? [one.keys.get(key)!()] : []));
 
 /**
  * The same for a key of a record or of a map, and the value that it has there. An issue does not say which of the two it is

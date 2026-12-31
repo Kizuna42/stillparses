@@ -44,7 +44,7 @@ export type Model = {
   | { kind: 'array' | 'set'; item: () => Model; sizes: number[] }
   | { kind: 'tuple'; items: (() => Model)[]; rest?: () => Model }
   | { kind: 'record' | 'map'; key: () => Model; value: () => Model; sizes: number[] }
-  | { kind: 'union'; options: (() => Model)[] }
+  | { kind: 'union'; options: (() => Model)[]; /** The key that tells which option is meant, if there is one. */ tag?: string }
   | { kind: 'both'; sides: [() => Model, () => Model] }
   | { kind: 'wrap'; inner: () => Model; extra: unknown[]; /** Another value takes the place of one that is not accepted. */ catches?: boolean }
   | { kind: 'pipe'; from: () => Model; to: () => Model }
@@ -237,7 +237,8 @@ export class Reader {
         return { ...base, kind: 'leaf', values: fileValues(sizes.flatMap((size) => [size, size + 1, size - 1]), checks.flatMap(({ mime }) => mime ?? [])) };
       case 'union':
         if (isStandIn(def.options)) return this.#open(schema, base, def.options);
-        return { ...base, kind: 'union', options: def.options.map(child) };
+        if (def.discriminator && !def.unionFallback) tryAll(def);
+        return { ...base, kind: 'union', options: def.options.map(child), tag: def.discriminator };
       case 'intersection':
         return { ...base, kind: 'both', sides: [child(def.left), child(def.right)] };
       case 'optional':
@@ -374,7 +375,9 @@ export class Reader {
         const options: Schema[] = [...(def.options.values?.() ?? def.options)];
         // A stand-in accepts everything, but this version does not see that in what it returns.
         if (options.some(isStandIn)) accept(schema, isAnything);
-        return { ...base, kind: 'union', options: options.map(child) };
+        // The first versions with a discriminated union have the tags in the options.
+        for (const tags of [def.optionsMap, def.options]) if (tags instanceof Map) tryAny(tags, options);
+        return { ...base, kind: 'union', options: options.map(child), tag: def.discriminator };
       }
       case 'ZodIntersection':
         return { ...base, kind: 'both', sides: [child(def.left), child(def.right)] };
@@ -425,6 +428,25 @@ function nameless(shape: Record<string, unknown>): Schema | undefined {
   const names = Object.keys(shape).filter((key) => standInLabel(key) !== undefined);
   for (const name of names) shape[name] = standIn(standInLabel(name)!);
   return shape[names[0]!] as Schema | undefined;
+}
+
+/**
+ * A discriminated union looks for the option by its tag. If one of the tags is a stand-in, then any other tag could be that
+ * one, so all options have to be tried for it. Zod 4 can do that by itself. The tags are only read once a payload is there,
+ * as they may be in a z.lazy(). Nobody else gets to see this property, or the definition would look like another one.
+ */
+function tryAll(def: Def): void {
+  let isOpen: boolean | undefined;
+  const get = () => (isOpen ??= def.options.some((option: Def) => [...(option._zod.propValues?.[def.discriminator] ?? [])].some(isStandIn)));
+  Object.defineProperty(def, 'unionFallback', { get, enumerable: false, configurable: true });
+}
+
+/** The same for Zod 3, which needs a union of the same options for that. */
+function tryAny(tags: Map<unknown, Schema>, options: Schema[]): void {
+  if (Object.hasOwn(tags, 'get') || ![...tags.keys()].some(isStandIn)) return;
+  const union = (options[0] as Def).or(options[0]);
+  union._def.options = options;
+  tags.get = (tag) => Map.prototype.get.call(tags, tag) ?? union;
 }
 
 export function isZod4(value: unknown): boolean {
