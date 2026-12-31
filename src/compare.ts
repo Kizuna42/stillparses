@@ -113,7 +113,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
   const until = clock() + 3_000;
   for (const [signature, known] of found) {
     const { values, recorded } = known;
-    const shows = async (payload: unknown) => (await look(...versions, payload, { recorded })).notes.get(signature);
+    const shows = async (payload: unknown) => (await look(...versions, payload, { recorded, most: SHORT })).notes.get(signature);
     const { payload, note } = await shrink(known, shows, until);
     // Both versions have confirmed this. That one of them takes too long now is no reason to drop it.
     const isGone = async (seed: number) => {
@@ -147,6 +147,9 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     beyond: [...payloads.beyond],
   };
 }
+
+/** A text that is cut may no longer match, and there are expressions that take ever longer to say so for each character above about this many. */
+const SHORT = 20;
 
 /** Makes a payload smaller for as long as it still shows the same. */
 async function shrink({ payload, note }: Confirmed, shows: (payload: unknown) => Promise<Note | undefined>, until: number): Promise<Confirmed> {

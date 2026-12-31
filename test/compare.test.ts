@@ -663,6 +663,19 @@ test('a rule that takes ever longer for a longer text', async () => {
   assert.ok(performance.now() - began < 10_000);
 });
 
+test('a pattern that takes ever longer for a text that it does not match', async () => {
+  const row = (pattern: RegExp, long: number, most: number) => z.object({ text: z.string().regex(pattern).max(long), n: z.number().max(most) });
+  // Where the text is the same in both versions, the pattern does not get in the way of the other field.
+  for (const pattern of [/^\w+([.-]?\w+)*@\w+([.-]?\w+)*(\.\w{2,3})+$/, /(\w+\.?)+\.(png|jpg)$/]) {
+    const { findings } = await run(row(pattern, 254, 9), row(pattern, 254, 5));
+    assert.deepEqual(findings.map(({ kind, path }) => kind + ' ' + path), ['rejected n']);
+  }
+  // Here a payload is found, and every shorter one that is cut from it takes too long.
+  const path = /^\/(\w+\/?)+\.json$/;
+  const { findings } = await run(row(path, 500, 9), row(path, 200, 5));
+  assert.deepEqual(findings.map(({ kind, path }) => kind + ' ' + path).sort(), ['rejected n', 'rejected text']);
+});
+
 test('a rule that does nothing but wait when a text is long', async () => {
   const text = (most: number) => z.string().max(100_000).refine((text) => {
     if (text.length > 1_000) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);

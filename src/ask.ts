@@ -28,8 +28,31 @@ export function clock(): number {
 
 const run = new Script('__ask()');
 
-/** The shortest text for which a schema was too slow. */
-const slow = new WeakMap<Schema, number>();
+/** Runs something that may not come to an end, and says whether it did. "again" is called before another try. */
+export function finishes(limit: number, task: () => void, again: () => void = () => {}): boolean {
+  Object.assign(globalThis, { __ask: task });
+  for (let longer = 1; ; longer *= 2) {
+    const [began, before] = [performance.now(), cpuUsage()];
+    try {
+      run.runInThisContext({ timeout: limit * longer });
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw error;
+      idle();
+      const { user, system } = cpuUsage(before);
+      const worked = (user + system) / 1_000;
+      waited = Math.min(MOST, waited + Math.max(0, performance.now() - began - worked));
+      if (worked > limit / 2 || longer === PATIENCE) return false;
+      again();
+    }
+  }
+}
+
+/** The same for a shorter text, for which some rules take their time on purpose. */
+const BRIEF = 500;
+
+/** The shortest text for which a schema was too slow, among the long ones and among the others. */
+const slow = { long: new WeakMap<Schema, number>(), short: new WeakMap<Schema, number>() };
 
 /**
  * The payloads with a long text for which a schema had an answer. They are only described, since thousands of long texts
@@ -53,37 +76,25 @@ export function miss(): void {
  * Asks a schema about the value that a function makes, which is called again for every try. An expression that starts
  * over at every character takes a few milliseconds for a thousand of them, but half a minute for a hundred thousand. A
  * schema that has been too slow once is not asked about longer ones, nor about one that is a single character shorter,
- * unless it had an answer for the same payload before.
+ * unless it had an answer for the same payload before. "most" is how long a text may be that gets all the time it takes.
  */
-export function ask(schema: Schema, make: () => unknown): ParseResult {
+export function ask(schema: Schema, make: () => unknown, most = LONG): ParseResult {
   let value = make();
   const length = longest(value);
-  if (length <= LONG) return parse(schema, value, make);
+  if (length <= most) return parse(schema, value, make);
   const known = answered.get(schema) ?? answered.set(schema, new Set()).get(schema)!;
   const id = hash('sha1', show(value, true));
-  const least = slow.get(schema) ?? Infinity;
+  const slowest = length > LONG ? slow.long : slow.short;
+  const least = slowest.get(schema) ?? Infinity;
   if (length >= least - 1 && !known.has(id)) throw tooSlow();
-  const limit = LEAST + Math.ceil(length / SPEED);
+  const limit = length > LONG ? LEAST + Math.ceil(length / SPEED) : BRIEF;
   let result: ParseResult | undefined;
-  Object.assign(globalThis, { __ask: () => void (result = parse(schema, value, make)) });
-  for (let longer = 1; ; longer *= 2) {
-    const [began, before] = [performance.now(), cpuUsage()];
-    try {
-      run.runInThisContext({ timeout: limit * longer });
-      known.add(id);
-      return result!;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw error;
-      idle();
-      const { user, system } = cpuUsage(before);
-      const worked = (user + system) / 1_000;
-      waited = Math.min(MOST, waited + Math.max(0, performance.now() - began - worked));
-      if (worked > limit / 2 || longer === PATIENCE) break;
-      value = make();
-    }
+  if (finishes(limit, () => void (result = parse(schema, value, make)), () => (value = make()))) {
+    known.add(id);
+    return result!;
   }
   known.delete(id);
-  slow.set(schema, Math.min(least, length));
+  slowest.set(schema, Math.min(least, length));
   throw tooSlow();
 }
 

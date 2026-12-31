@@ -1,3 +1,4 @@
+import { finishes } from './ask.ts';
 import { matching, nearly } from './regex.ts';
 import { TODAY } from './steady.ts';
 
@@ -87,15 +88,13 @@ export function stringValues(rules: StringRules): unknown[] {
   const [head, tail] = [[...rules.starts, ...rules.parts].join(''), rules.ends.join('')];
   const parts = head + tail;
   if (parts) values.push(parts, `${parts}a`, `a${parts}`, `a${parts}a`, parts.toUpperCase());
-  const fits = (text: string) => patterns.every((pattern) => pattern.test(text));
-  for (const limit of limits) {
-    for (const length of [limit, limit + 1, limit - 1]) {
-      if (length < 0 || length > LONGEST) continue;
-      values.push('a'.repeat(length));
-      if (parts && length > parts.length) values.push(parts + 'a'.repeat(length - parts.length), 'a'.repeat(length - parts.length) + parts);
-      if (head && tail && length > parts.length) values.push(head + 'a'.repeat(length - parts.length) + tail);
-      if (length > 0 && length <= 1_000_000) for (const text of valid) values.push(...resized(text, length, fits));
-    }
+  const lengths = [...limits].flatMap((limit) => [limit, limit + 1, limit - 1]).filter((length) => length >= 0 && length <= LONGEST);
+  const resize = resizing(patterns, valid, lengths.filter((length) => length > 0 && length <= 1_000_000));
+  for (const length of lengths) {
+    values.push('a'.repeat(length));
+    if (parts && length > parts.length) values.push(parts + 'a'.repeat(length - parts.length), 'a'.repeat(length - parts.length) + parts);
+    if (head && tail && length > parts.length) values.push(head + 'a'.repeat(length - parts.length) + tail);
+    values.push(...resize(length));
   }
   values.push(...PLAIN);
   // What becomes text by itself may have been a number, and it still has to look like the text that is asked for.
@@ -108,34 +107,59 @@ function repetitions({ source }: RegExp): number[] {
   return [...source.matchAll(/\{(\d+)(?:,(\d*))?\}/g)].flatMap(([, least, most]) => (most ? [least, most] : [least]).map(Number));
 }
 
-/** With more characters than about this many, a text is not tried on a pattern here, as nothing would stop one that takes ever longer. */
+/** Milliseconds to find out how to resize the texts for a schema. Some expressions take ever longer with each character. */
+const TIME = 200;
+
+/** Whether a pattern still allows a text is tried with about this many characters at most. */
 const TRIAL = 300;
 
-/** In how many places a text is made longer or shorter to see whether the pattern still allows it. */
+/** In how many places a text is made longer or shorter for that. */
 const PLACES = 8;
 
-/**
- * The same text with another length. What it ends or begins with is repeated, as that is most likely to be allowed. If
- * it is not, a character further in is repeated, or some are left out there, or else the whole text is repeated.
- */
-function resized(text: string, length: number, fits: (text: string) => boolean): string[] {
-  const atEnds = (length: number) => {
-    const more = length - text.length;
-    if (more <= 0) return [text.slice(0, length), text.slice(-length)];
-    const longer = text + text.at(-1)!.repeat(more);
-    return text.includes('://') ? [longer] : [longer, text[0]!.repeat(more) + text];
-  };
-  const within = (length: number, at: number) => text.slice(0, at) + text[at]!.repeat(Math.max(0, length - text.length)) + text.slice(at + Math.max(0, text.length - length));
-  const repeated = (length: number) => text.repeat(Math.ceil(length / text.length)).slice(0, length);
+/** Makes a text longer or shorter. */
+type Way = (text: string, length: number) => string[];
+
+/** The ways that were found. The same field is in many schemas, and an expression that is too slow should be so only once. */
+const known = new Map<string, Map<string, Way>>();
+
+/** Resizes all texts to one of the lengths. Without an answer in time, their ends are repeated or cut off. */
+function resizing(patterns: RegExp[], texts: string[], lengths: number[]): (length: number) => string[] {
+  const key = JSON.stringify([patterns.map(String), texts, lengths]);
+  let ways = known.get(key);
+  if (!ways) {
+    const found = (ways = new Map<string, Way>());
+    known.set(key, found);
+    const fits = (text: string) => patterns.every((pattern) => pattern.test(text));
+    if (patterns.length && texts.length && lengths.length) finishes(TIME, () => {
+      for (const length of lengths) for (const text of texts) found.set(length + ' ' + text, wayFor(text, length, fits));
+    });
+  }
+  return (length) => (lengths.includes(length) ? texts.flatMap((text) => (ways.get(length + ' ' + text) ?? atEnds)(text, length)) : []);
+}
+
+/** What a text ends or begins with is repeated, as that is most likely to be allowed. */
+const atEnds: Way = (text, length) => {
+  const more = length - text.length;
+  if (more <= 0) return [text.slice(0, length), text.slice(-length)];
+  const longer = text + text.at(-1)!.repeat(more);
+  return text.includes('://') ? [longer] : [longer, text[0]!.repeat(more) + text];
+};
+
+/** One character further in is repeated, or some are left out there. */
+const within = (at: number): Way => (text, length) => [text.slice(0, at) + text[at]!.repeat(Math.max(0, length - text.length)) + text.slice(at + Math.max(0, text.length - length))];
+
+const repeated: Way = (text, length) => [text.repeat(Math.ceil(length / text.length)).slice(0, length)];
+
+/** The first way that leads to a text that fits. */
+function wayFor(text: string, length: number, fits: (text: string) => boolean): Way {
   // Shorter by a multiple of the text, so that it ends at the same character when all of it is repeated.
   const trial = length > TRIAL ? TRIAL + ((length - TRIAL) % text.length) : length;
-  if (text.length <= TRIAL && !atEnds(trial).some(fits)) {
-    const isWord = (at: number) => Number(/\w/.test(text[at]!));
-    const distance = (at: number) => Math.abs(at - text.length / 2);
-    const places = [...Array(Math.min(text.length, length)).keys()].filter((at) => !/[\ud800-\udfff]/.test(text[at]!) && fits(within(text.length + Math.sign(length - text.length), at)));
-    const place = places.sort((one, other) => isWord(other) - isWord(one) || distance(one) - distance(other)).slice(0, PLACES).find((at) => fits(within(trial, at)));
-    if (place !== undefined) return [within(length, place)];
-    if (fits(repeated(trial))) return [repeated(length)];
-  }
-  return atEnds(length);
+  const works = (way: Way, length = trial) => way(text, length).some(fits);
+  if (text.length > TRIAL || works(atEnds)) return atEnds;
+  const isWord = (at: number) => Number(/\w/.test(text[at]!));
+  const distance = (at: number) => Math.abs(at - text.length / 2);
+  const step = text.length + Math.sign(length - text.length);
+  const places = [...Array(Math.min(text.length, length)).keys()].filter((at) => !/[\ud800-\udfff]/.test(text[at]!) && works(within(at), step));
+  places.sort((one, other) => isWord(other) - isWord(one) || distance(one) - distance(other));
+  return [...places.slice(0, PLACES).map(within), repeated].find((way) => works(way)) ?? atEnds;
 }
