@@ -1,5 +1,5 @@
 import { ask, askLater, clock, TooSlow } from './ask.ts';
-import { begin, isCopy, isMatched, isRaised, isStandIn, strictly, watchPardons, type Doubt } from './doubt.ts';
+import { begin, isCopy, isMatched, isRaised, isStandIn, strictly, watchPardons, type Doubt, type Leave } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
@@ -51,8 +51,16 @@ export interface Look {
   late?: true;
 }
 
-/** "unsure" says that a schema only accepts the payload because it left out what it has to say against a stand-in. */
-type Outcome = { ok: true; value: unknown; chance: boolean; unsure?: boolean } | { ok: false; issues: Issue[]; late?: true };
+/**
+ * "unsure" says that a schema only accepts the payload because it left out what it has to say against a stand-in. If that
+ * was only about defaults, "guessed" has the places that they fill, and the rest counts.
+ */
+interface Hedge {
+  unsure?: true;
+  guessed?: PropertyKey[][];
+}
+
+type Outcome = ({ ok: true; value: unknown; chance: boolean } & Hedge) | { ok: false; issues: Issue[]; late?: true };
 
 export interface Conditions {
   /** Shows what depends on random numbers. */
@@ -85,7 +93,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
   if ([before, after].some((one) => !one.ok && one.late)) return { accepted: false, notes, late: true };
   if (!before.ok && !after.ok) return { accepted: false, notes, rejected: true };
   if (before.ok && after.ok) {
-    const found = [...differences(before.value, after.value)].flatMap((one) => apart(one, older, payload)).filter((one) => isChange(one, older, payload));
+    const found = [...differences(before.value, after.value)].flatMap((one) => apart(one, older, payload)).filter((one) => isChange(one, older, payload) && !isGuessed(before, one.path) && !isGuessed(after, one.path));
     if (!found.length || before.unsure || after.unsure || !(recorded || declares(older, payload))) return { accepted: !before.unsure, both: true, notes };
     for (const difference of found) {
       const steps = along(older, difference.path, payload);
@@ -118,8 +126,11 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
     const kind = before.ok ? 'rejected' : 'accepted';
     const [writer, reader] = before.ok ? [older, newer] : [newer, older];
     if (!recorded && !declares(writer, payload)) return { accepted: before.ok, notes };
+    const writing: Hedge = before.ok ? before : (after as Hedge);
     const { issues } = (before.ok ? after : before) as { issues: Issue[] };
-    for (const issue of issues.flatMap((one) => explain({ ...one, message: String(one.message) }, reader, payload))) {
+    const known = issues.filter(({ path }) => !isGuessed(writing, placeOf(payload, path ?? [])));
+    if (!known.length) return { accepted: false, notes, rejected: true };
+    for (const issue of known.flatMap((one) => explain({ ...one, message: String(one.message) }, reader, payload))) {
       const place = placeOf(payload, issue.path);
       const [written, steps] = [along(writer, place, payload), along(reader, place, payload)];
       // The writer only accepted this if a guess was right, or the reader rejects what may have been a wrong one.
@@ -269,10 +280,14 @@ function runNow(schema: Schema, payload: unknown, seed: number, most?: number): 
     restart(seed);
     return copy(payload);
   };
-  const isPardoned = watchPardons();
+  const pardoned = watchPardons();
   try {
     const result = outcome(ask(schema, make, most));
-    return result.ok && isPardoned() ? { ...result, unsure: !acceptsNow(schema, make, most) } : result;
+    if (!result.ok) return result;
+    const questions = hedge(payload, pardoned());
+    let next = questions.next();
+    while (!next.done) next = questions.next(issuesNow(next.value, () => ask(schema, make, most)));
+    return { ...result, ...next.value };
   } catch (error) {
     if (!isWaiting(error)) return threw(error);
     waits.add(schema);
@@ -280,15 +295,42 @@ function runNow(schema: Schema, payload: unknown, seed: number, most?: number): 
   }
 }
 
-/** Whether a schema accepts a payload if it leaves nothing out. */
-function acceptsNow(schema: Schema, make: () => unknown, most?: number): boolean {
+/** Asks a schema that accepted a payload again, with less that it may leave out, and gets what it says then. */
+function* hedge(payload: unknown, pardoned: { values: boolean; defaults: boolean }): Generator<Leave, Hedge, Issue[] | undefined> {
+  if (pardoned.values) {
+    const issues = yield 'defaults';
+    if (!issues || issues.length) return { unsure: true };
+  }
+  const issues = pardoned.defaults ? yield 'nothing' : undefined;
+  return issues?.length ? { guessed: issues.map(({ path }) => gapOf(payload, path ?? [])) } : {};
+}
+
+/** Where a payload has nothing on the way to a place. That is what a default fills. */
+function gapOf(payload: unknown, path: PropertyKey[]): PropertyKey[] {
+  if (payload === undefined) return [];
+  const place = placeOf(payload, path);
+  const end = place.findIndex((_, index) => at(payload, place.slice(0, index + 1)) === undefined);
+  return end < 0 ? place : place.slice(0, end + 1);
+}
+
+/** Whether what a schema made of a place goes by a default that may not fit. */
+function isGuessed({ guessed = [] }: Hedge, place: PropertyKey[]): boolean {
+  return guessed.some((gap) => gap.slice(0, place.length).every((key, index) => key === place[index]));
+}
+
+/** The issues of a schema that leaves out less. None if it accepts the payload, and undefined if it fails. */
+function issuesNow(leave: Leave, again: () => ReturnType<Schema['safeParse']>): Issue[] | undefined {
   try {
-    return strictly(() => ask(schema, make, most)).success;
+    return issuesOf(strictly(leave, again));
   } catch (error) {
     // Only another option may have to be waited for.
     if (isWaiting(error)) throw error;
-    return false;
+    return undefined;
   }
+}
+
+function issuesOf(result: ReturnType<Schema['safeParse']>): Issue[] {
+  return result.success ? [] : result.error.issues;
 }
 
 /**
@@ -308,13 +350,17 @@ async function run(schema: Schema, payload: unknown, seed: number, most?: number
   const now = runNow(schema, payload, seed, most);
   if (now) return now;
   restart(seed);
-  const isPardoned = watchPardons();
+  const pardoned = watchPardons();
   try {
     const result = outcome(await askLater(schema, copy(payload)));
-    if (!result.ok || !isPardoned()) return result;
-    restart(seed);
-    const isAccepted = await strictly(() => askLater(schema, copy(payload))).then(({ success }) => success, () => false);
-    return { ...result, unsure: !isAccepted };
+    if (!result.ok) return result;
+    const questions = hedge(payload, pardoned());
+    let next = questions.next();
+    while (!next.done) {
+      restart(seed);
+      next = questions.next(await strictly(next.value, () => askLater(schema, copy(payload))).then(issuesOf, () => undefined));
+    }
+    return { ...result, ...next.value };
   } catch (error) {
     return threw(error);
   }

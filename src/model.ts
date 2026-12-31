@@ -1,4 +1,4 @@
-import { accept, acceptWithin, ALWAYS, forgive, isAnything, isChoice, isStandIn, isUnread, watchCheck, watchEffect, watchMaker, watchTransform, type Doubt } from './doubt.ts';
+import { accept, acceptWithin, ALWAYS, forgive, isAnything, isChoice, isDefault, isStandIn, watchCheck, watchEffect, watchMaker, watchTransform, type Doubt } from './doubt.ts';
 import { fileValues } from './files.ts';
 import { LONGEST, stringValues, type StringRules } from './strings.ts';
 import { numberValues, type NumberRules } from './numbers.ts';
@@ -253,7 +253,7 @@ export class Reader {
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [null] };
       case 'default':
       case 'prefault':
-        accept(def.innerType, isUnread);
+        accept(def.innerType, isDefault);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined, ...this.#real([def.defaultValue])] };
       case 'success':
         forgive(def.innerType);
@@ -399,7 +399,7 @@ export class Reader {
       case 'ZodNullable':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [null] };
       case 'ZodDefault':
-        accept(def.innerType, isUnread);
+        accept(def.innerType, isDefault);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined, ...this.#real([attempt(def.defaultValue)])] };
       case 'ZodReadonly':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [] };

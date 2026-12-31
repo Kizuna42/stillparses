@@ -709,6 +709,16 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
         assert.deepEqual([findings, missing], [[], ['shop-kit']], String(index));
       }
     }
+    // A default that may not fit says nothing about the rest, even if there is no payload that can do without it.
+    class Money {}
+    const beneath = (most: number, count: number, value: unknown = { a: yen }) => {
+      const money: any = z.object({ a: z.instanceof(Money) });
+      return z.object({ n: z.number().max(most).default(count), w: z !== z3 ? money.prefault(value) : money.default(value) });
+    };
+    await expect(beneath(9, 1), beneath(5, 1), ['rejected', 'n', '{"n":6}']);
+    await expect(beneath(9, 2), beneath(9, 1), ['changed', 'n', '{}', /^2 is now 1$|^was 2, is now 1$/]);
+    await expect(beneath(9, 1, { a: euro }), beneath(5, 1), ['rejected', 'n', '{"n":6}']);
+    assert.notEqual((await run(beneath(9, 1), beneath(5, 1))).accepted, 0);
     // The same schema in another place is still compared.
     const twice = (most: number) => ((one) => z.preprocess((given: any) => (typeof given === 'object' && given ? { ...given, a: euro } : given), z.object({ a: one.catch('x'), b: one })))(z.string().max(most));
     await expect(twice(9), twice(5), ['rejected', 'b', '{"b":"aaaaaa"}']);

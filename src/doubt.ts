@@ -254,28 +254,30 @@ function unread(value: unknown): unknown {
 /** Schemas that leave out what they have to say against a stand-in. */
 const lenient = new WeakSet<object>();
 
-/** How often something was let through although a schema would have had something to say against it. */
-let pardons = 0;
+/** How often something was let through although a schema would have had something to say against it, and how often a default was. */
+const pardons = { values: 0, defaults: 0 };
 
-/** Whether schemas say everything for now. */
-let isStrict = false;
+/** What schemas may leave out for now. A default can be left out on its own, as most of them fit their schema. */
+export type Leave = 'all' | 'defaults' | 'nothing';
 
-/** Whether a schema let something through while it was asked. The next question tells whether it would accept the value without that. */
-export function watchPardons(): () => boolean {
-  const before = pardons;
-  return () => pardons > before;
+let leave: Leave = 'all';
+
+/** What a schema let through while it was asked. The next question tells whether it would accept the value without that. */
+export function watchPardons(): () => { values: boolean; defaults: boolean } {
+  const { values, defaults } = pardons;
+  return () => ({ values: pardons.values > values, defaults: pardons.defaults > defaults });
 }
 
-/** Asks a schema for all that it has to say, also against a stand-in. */
-export function strictly<T>(ask: () => T): T {
-  isStrict = true;
+/** Asks a schema for what it has to say, also against a stand-in. */
+export function strictly<T>(most: Leave, ask: () => T): T {
+  leave = most;
   let result: T | undefined;
   try {
     result = ask();
   } finally {
-    if (!(result instanceof Promise)) isStrict = false;
+    if (!(result instanceof Promise)) leave = 'all';
   }
-  return result instanceof Promise ? (result.finally(() => (isStrict = false)) as T) : result;
+  return result instanceof Promise ? (result.finally(() => (leave = 'all')) as T) : result;
 }
 
 interface Issue {
@@ -351,11 +353,11 @@ interface Payload {
 
 /** Takes the issues out that may only be there because of a stand-in, from a position on. If there was nothing else against the value, it gives the label of one. */
 function pardon(issues: Issue[], value: unknown, from: number, depth = 0): string | undefined {
-  if (isStrict || issues.length === from) return undefined;
+  if (leave !== 'all' || issues.length === from) return undefined;
   const [rest, open]: [Issue[], Issue[]] = [issues.slice(0, from), []];
   for (const issue of issues.slice(from)) (isUnsure(issue, value, depth) ? open : rest).push(issue);
   if (!open.length) return undefined;
-  pardons++;
+  pardons.values++;
   // A function in the schema may have made what the issue is about, and then it is not in the value.
   const labels = [...labelsWithin([value, open.map(({ path, keys, input }) => [path, keys, input])])];
   for (const label of labels) touch(label, true);
@@ -393,11 +395,11 @@ export const isStandIn: Condition = (value) => standInLabel(value) !== undefined
 /** The same for a list, an object, a Map or a Set with one in it. */
 const hasStandIn: Condition = (value) => labelWithin(value) !== undefined;
 
-/** The same for a schema that takes these as they are. It may not have, so this is only for as long as nobody asks for all that it has to say. */
-export const isUnread: Condition = (value) => {
+/** The same for the schema of a default, which may not even look at it. */
+export const isDefault: Condition = (value) => {
   if (isStandIn(value)) return true;
-  if (isStrict || !hasStandIn(value)) return false;
-  pardons++;
+  if (leave === 'nothing' || !hasStandIn(value)) return false;
+  pardons.defaults++;
   return true;
 };
 
