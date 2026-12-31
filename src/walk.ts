@@ -2,7 +2,7 @@ import { ask } from './ask.ts';
 import type { Issue, Model } from './model.ts';
 import { fingerprint } from './same.ts';
 import { EACH } from './show.ts';
-import { standInLabel } from './stand-in.ts';
+import { standInLabels } from './stand-in.ts';
 
 /** A key that no schema is expected to declare. */
 export const STRANGER = 'undeclaredKey';
@@ -437,8 +437,8 @@ export function* labelsWithin(value: unknown): Generator<string, undefined> {
   // A set also goes through what is added to it on the way.
   const all = new Set([value]);
   for (const one of all) {
-    const label = standInLabel(one);
-    if (label !== undefined) yield label;
+    const labels = standInLabels(one);
+    if (labels.length) yield* labels;
     else if (Array.isArray(one) || isPlain(one)) for (const item of Object.values(one)) all.add(item);
   }
   return undefined;

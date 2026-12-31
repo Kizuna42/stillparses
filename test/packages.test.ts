@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { candidates, check } from '../src/check.ts';
 import { unchecked } from '../src/report.ts';
-import { brief, git, installZod, json, prefixed, put, repository, run, type Files } from './project.ts';
+import { brief, git, installZod, installZod3, json, prefixed, put, repository, run, type Files } from './project.ts';
 
 test('a package next to those that it uses, with a file that does not compile', () => {
   const files = (most: number): Files => ({
@@ -479,11 +479,6 @@ test('what an old build is not used for, and what it still is', () => {
   const extended = repository({ '.gitignore': 'node_modules\nsrc/*.js\n', 'src/base.ts': base(9), 'src/more.ts': more }, { 'src/base.ts': base(5), 'src/base.js': base(9) });
   assert.deepEqual(brief(json(extended, '--base', 'main')).map((line) => line.split(' ')[1]), ['Base', 'More']);
 
-  // The decorators are still those that the tsconfig.json asks for.
-  const decorated = (most: number) => 'const limits = new Map<unknown, number>();\nconst Max = (most: number) => (target: object, _: string) => void limits.set(target.constructor, most);\nclass Name { @Max(' + most + ") text = ''; }\nexport const most = limits.get(Name)!;\n";
-  const older = repository({ '.gitignore': 'node_modules\nmost.js\n', 'tsconfig.json': '{"compilerOptions":{"experimentalDecorators":true}}', 'most.ts': decorated(9), 'a.ts': text('./most.js') }, { 'most.ts': decorated(5), 'most.js': limit(9) });
-  assert.deepEqual(brief(json(older, '--base', 'main')), ['rejected text a.ts:3  "aaaaaa"']);
-
   // The aliases are only in the working tree, so both versions look there.
   const aliases = '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}';
   const generated = repository({ '.gitignore': 'node_modules\ntsconfig.json\nsrc/*.js\n', 'src/most.ts': limit(9), 'src/a.ts': text('@/most.js') }, { 'tsconfig.json': aliases, 'src/most.ts': limit(5), 'src/most.js': limit(5) });
@@ -497,6 +492,26 @@ test('what an old build is not used for, and what it still is', () => {
   const alone = repository({ '.gitignore': 'node_modules\nmost.js\n', 'most/index.ts': limit(9), 'a.ts': text('./most.js') }, { 'most.js': limit(5), 'a.ts': text('./most.js') + '// Changed\n' });
   const { findings, notChecked } = json(alone, '--base', 'main');
   assert.deepEqual([findings, notChecked], [[], []]);
+});
+
+test('a source that is used in place of its old build is compiled as its tsconfig.json says', () => {
+  const text = "import { z } from 'zod';\nimport { most } from './most.js';\nexport const text = z.string().max(most);\n";
+  const found = (options: string, before: string, after: string, others: Files = {}) => {
+    const root = repository({ '.gitignore': 'node_modules\nmost.js\n', 'tsconfig.json': '{"compilerOptions":' + options + '}', 'most.ts': before, 'a.ts': text, ...others }, { 'most.ts': after, 'most.js': 'export const most = 9;\n', 'a.ts': text + '// Changed\n' });
+    const { findings, notChecked } = json(root, '--base', 'main');
+    return [findings.map(({ code }) => code), notChecked];
+  };
+  // Each of these gives another limit, or none, if the setting is not known.
+  const decorated = (name: string, most: number) => 'const limits = new Map<unknown, number>();\nconst ' + name + ' = (most: number) => (target: object, _: string) => void limits.set(target.constructor, most);\nclass Name { @' + name + '(' + most + ") text = ''; }\nexport const most = limits.get(Name)!;\n";
+  for (const name of ['Max', '$Max', 'Größe']) assert.deepEqual(found('{"experimentalDecorators":true}', decorated(name, 9), decorated(name, 5)), [['"aaaaaa"'], []], name);
+  const assigned = 'class A { most = 5; set limit(most: number) { this.most = most; } }\nclass B extends A { limit = 9; }\nexport const most = new B().most;\n';
+  for (const options of ['{"useDefineForClassFields":false}', '{"target":"es2020"}', '{"target":"es2020","experimentalDecorators":true}']) assert.deepEqual(found(options, assigned, assigned), [[], []], options);
+  assert.deepEqual(found('{"target":"es2022"}', assigned.replace('5', '9').replace('9; }\nexport', '5; }\nexport'), assigned), [['"aaaaaa"'], []]);
+  const effect = "import { unused } from './effect';\nimport { state } from './state';\nexport const most = state.most;\n";
+  assert.deepEqual(found('{"verbatimModuleSyntax":true}', effect, effect, { 'state.ts': 'export const state = { most: 5 };\n', 'effect.ts': "import { state } from './state';\nstate.most = 9;\nexport const unused = 1;\n" }), [[], []]);
+  // A type that is passed on is no missing value.
+  const types = (most: number) => "import { Kind } from './kind';\nexport { Kind };\nexport const most = " + most + ';\n';
+  for (const more of ['', 'class A { a = 1; }\n']) assert.deepEqual(found('{"target":"es2020"}', types(9) + more, types(5) + more, { 'kind.ts': 'export type Kind = 1;\n' }), [['"aaaaaa"'], []]);
 });
 
 test('a workspace that has been installed and built', () => {
@@ -584,6 +599,79 @@ test('a project that moves to another version of Zod', () => {
   // Without any other change, there was nothing to compare.
   const alone = repository({ ...packages('^3.23.8'), 'a/a.ts': schema }, packages('^4.1.0'));
   assert.match(json(alone, '--base', 'main').notChecked.join(), /^The upgrade of Zod from \^3\.23\.8 to \^4\.1\.0\. To compare them: --zod 3\.23\.8\.\.4[\d.]+$/);
+});
+
+test('an upgrade of Zod in one package of a monorepo, while another one stays on Zod 3', () => {
+  const update = "import { z } from 'zod';\nexport const Update = z.object({ archived: z.boolean().default(false) }).partial();\n";
+  const files = (range: string, note = ''): Files => ({
+    'package.json': '{"workspaces":["packages/*"]}',
+    'packages/api/package.json': '{"name":"api","dependencies":{"zod":"^3.23.8"}}',
+    'packages/api/id.ts': "import { z } from 'zod';\nexport const Id = z.string();\n",
+    'packages/web/package.json': '{"name":"web","dependencies":{"zod":"' + range + '"}}',
+    'packages/web/update.ts': update + note,
+  });
+  const root = repository(files('^3.23.8'), files('^4.1.0', '// changed\n'));
+  installZod3(join(root, 'packages/api'));
+  const { compared, notChecked, zod } = json(root, '--base', 'main');
+  const four = zod.newer[0]!.version;
+  assert.match(four, /^4\./);
+  assert.deepEqual([compared, zod.older.map(({ version }) => version), zod.newer.map(({ version }) => version)], [1, [four], [four]]);
+  assert.deepEqual(notChecked, ['The upgrade of Zod from ^3.23.8 to ^4.1.0, as both versions ran on ' + four + '. To compare them: --zod 3.23.8..' + four]);
+});
+
+test('an upgrade of Zod that only some files were compared on, as nothing is installed', () => {
+  const update = "import { z } from 'zod';\nexport const Update = z.object({ archived: z.boolean().default(false) }).partial();\n";
+  const user = "import { z } from 'zod';\nexport const User = z.object({ name: z.string() });\n";
+  const files = (range: string): Files => ({
+    'package.json': '{"workspaces":["packages/*"]}',
+    'packages/web/package.json': '{"name":"web","dependencies":{"zod":"' + range + '"}}',
+    'packages/web/update.ts': update,
+    'packages/web/user.ts': user,
+    // This one stays where it is, so nobody has to look at it.
+    'packages/api/package.json': '{"name":"api","dependencies":{"zod":"^3.23.8"}}',
+    'packages/api/id.ts': "import { z } from 'zod';\nexport const Id = z.string();\n",
+  });
+  const root = repository(files('^3.23.8'), { ...files('^4.1.0'), 'packages/web/user.ts': user + '// changed\n' });
+  rmSync(join(root, 'node_modules'), { recursive: true });
+  const upgrades = ({ notChecked }: { notChecked: string[] }) => notChecked.filter((gap) => gap.startsWith('The upgrade'));
+  const some = json(root, '--base', 'main');
+  assert.deepEqual([some.compared, brief(some)], [1, []]);
+  assert.deepEqual(upgrades(some), ['The upgrade of Zod from ^3.23.8 to ^4.1.0, in the files that were not compared on both. To compare them: --zod 3.23.8..4.1.0']);
+
+  put({ 'packages/web/update.ts': update + '// changed\n' }, root);
+  const all = json(root, '--base', 'main');
+  assert.deepEqual([all.compared, brief(all)], [2, ['changed Update packages/web/update.ts:2 archived {}']]);
+  assert.deepEqual(upgrades(all), []);
+
+  // The same schemas in files with other names, too different for git to see that they are the same.
+  put({ 'packages/web/update.ts': null, 'packages/web/user.ts': null, 'packages/web/all.ts': update + user.split('\n')[1] + '\n' }, root);
+  const moved = json(root, '--base', 'main');
+  assert.deepEqual([moved.compared, brief(moved)], [2, ['changed Update packages/web/all.ts:2 archived {}']]);
+  assert.deepEqual(upgrades(moved), []);
+});
+
+test('a change in a package on Zod 3 while another one is on Zod 4', () => {
+  const orders = (text: string) => "import { z } from 'zod';\nexport const User = z.object({ name: " + text + ' });\nexport const Order = z.object({ note: ' + text + ', amount: z.number() });\n';
+  const files = (text: string): Files => ({
+    'package.json': '{"workspaces":["packages/*"]}',
+    'packages/api/package.json': '{"name":"api","dependencies":{"zod":"^3.23.8"}}',
+    'packages/api/order.ts': orders(text),
+    'packages/web/package.json': '{"name":"web","dependencies":{"zod":"^4.1.0"}}',
+    'packages/web/id.ts': "import { z } from 'zod';\nexport const Id = z.string();\n",
+  });
+  const root = repository(files('z.string()'), files('z.string().max(5)'));
+  installZod3(join(root, 'packages/api'));
+  const isRight = () => {
+    const { out } = run(root, '--base', 'main');
+    assert.match(out, /^ {2}User .*\n.*\n {4}name: /m);
+    assert.match(out, /^ {2}Order .*\n.*\n {4}note: /m);
+    assert.doesNotMatch(out, /the same in/);
+    assert.match(out, / s, Zod 3\.25\.76\. This is/);
+  };
+  isRight();
+  // Then only the old version has a file on Zod 4.
+  rmSync(join(root, 'packages/web/id.ts'));
+  isRight();
 });
 
 /** Puts a Zod like 3.24 into a directory, which has no other module than the main one. */
