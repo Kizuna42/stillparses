@@ -14,15 +14,15 @@ import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import type { Comparison } from './compare.ts';
 import { compare, count } from './compare.ts';
-import { constants } from './constants.ts';
+import { constants, toTry, type Constants } from './constants.ts';
 import { actual, apart, decider, end as endLoading, made } from './decisions.ts';
 import type { Entry } from './instrument.ts';
 import { isSchema, Reader, zodOf, type Issue, type Schema } from './model.ts';
 import { start } from './modules.ts';
-import { isAsked, keyOf, namesAround, pair, type Name, type Named } from './pair.ts';
+import { isAsked, keyOf, namesAround, onesided, pair, type Loss, type Losses, type Name, type Named } from './pair.ts';
 import { isAlike } from './same.ts';
 import { remade, show, showPath } from './show.ts';
-import { aside, blame, deny, explained, messages, origins, standIn, standInLabel } from './stand-in.ts';
+import { aside, blame, deny, explained, labelFor, messages, nameIn, origins, standIn, standInLabel } from './stand-in.ts';
 import { isPlain } from './walk.ts';
 
 export interface Compiled {
@@ -40,7 +40,7 @@ export interface Job {
   /** Old names of files that have been renamed. */
   renamed: Record<string, string>;
   /** Constants from the lines that changed, by file. */
-  constants: Record<string, unknown[]>;
+  constants: Record<string, Constants>;
   /** The files whose schemas matter. Others may be loaded because these import them. */
   files?: string[];
   /** Only these schemas, as keyOf() writes them, and the payloads to begin with. Also all in an object, as namesAround() writes it. */
@@ -80,7 +80,8 @@ declare global {
   var __inherit: (target: object, module: unknown) => void;
   var __zod: Record<string, Record<string, any>>;
   var __zod_globalRegistry: unknown;
-  var __lost: (file: string, error: unknown) => unknown;
+  var __lost: (file: string, error: unknown, name?: string, code?: string) => unknown;
+  var __declared: [file: string, names: string[]][];
   var __broken: (file: string, reason: string) => unknown;
 }
 
@@ -104,6 +105,8 @@ export interface Result {
   upgraded: boolean;
   /** Its source is the same. */
   untouched: boolean;
+  /** Files with a statement that it needs, and that failed in one of the versions but not in the other one. */
+  onesided: string[];
 }
 
 /** Something that looks like a schema, but comes from a package that was not loaded, or from code that failed. */
@@ -147,6 +150,7 @@ async function work(job: Job): Promise<void> {
   const [failedBefore, failed, lost] = [new Map<string, string>(), new Map<string, string>(), new Map<string, Failure>()];
   const older = await load(job.older, job.avoid, failedBefore, lost);
   const newer = await load(job.newer, job.avoid, failed, lost);
+  const losses = onesided(older, newer, job.renamed);
   globalThis.__absent = standIn;
   loaded = true;
   endLoading();
@@ -205,11 +209,13 @@ async function work(job: Job): Promise<void> {
 
   const recorded = job.recorded?.map((line) => JSON.parse(line) as unknown);
   const sources = new Map([...older.schemas, ...newer.schemas].filter(({ code }) => code !== null).map((one) => [one.schema, one]));
-  const known = new Map<Named, unknown[]>();
-  const mentions = (schema: Schema) => {
+  const known = new Map<Named, Mentioned>();
+  const mentioned = (schema: Schema) => {
     const one = sources.get(schema);
-    return one ? known.get(one) ?? known.set(one, constantsOf(one)).get(one)! : [];
+    return one ? known.get(one) ?? known.set(one, constantsOf(one)).get(one)! : NOTHING;
   };
+  const mentions = (schema: Schema) => mentioned(schema).values;
+  const untried = (schema: Schema) => mentioned(schema).rest;
   const [index, processes] = job.share;
   const end = performance.now() + TOTAL;
   const mine = some.filter((_, at) => at % processes === index);
@@ -218,11 +224,14 @@ async function work(job: Job): Promise<void> {
     const schema = nameOf(newer);
     if (job.skip.includes(keyOf(schema))) continue;
     await tell({ type: 'start', schema });
+    const changed = job.constants[schema.file];
     try {
-      const comparison = await compare(older.schema, newer.schema, { recorded, first: wanted?.get(keyOf(schema))?.flatMap(remade), constants: job.constants[schema.file], mentions, most: job.most, time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)), zod: [...versions] });
+      const comparison = await compare(older.schema, newer.schema, { recorded, first: wanted?.get(keyOf(schema))?.flatMap(remade), constants: changed && toTry(changed), cut: changed?.cut, mentions, untried, most: job.most, time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)), zod: [...versions] });
+      const needed = losses.filter(({ label }) => comparison.missing.includes(label));
+      comparison.missing = [...new Set(comparison.missing.map(nameIn))];
       const upgraded = zodOf(older.schema, versions[0](older.schema)) !== zodOf(newer.schema, versions[1](newer.schema));
       if (comparison.same && comparison.stopped) uncounted.add(keyOf(schema));
-      await tell({ type: 'result', schema, before: older.file, comparison, upgraded, untouched: older.hash === newer.hash });
+      await tell({ type: 'result', schema, before: older.file, comparison, upgraded, untouched: older.hash === newer.hash, onesided: [...new Set(needed.map(({ file }) => file))] });
     } catch (error) {
       await tell({ type: 'stuck', schema, reason: reasonOf(error) });
     }
@@ -334,24 +343,30 @@ function isolate(): void {
   }
 }
 
-async function load({ main, libraries, versions, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; unfit: Map<string, string>; versionOf: (schema: Schema) => string }> {
+async function load({ main, libraries, versions, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; unfit: Map<string, string>; versionOf: (schema: Schema) => string } & Losses> {
   // A module gets here before it has given a value to anything, so its schemas have to wait.
   const found = new Map<string, { place: number; entries: Entry[]; lines: number[] }>();
   const places = new Map(files.map((file, index) => [file, index]));
   let place = 0;
   globalThis.__stillparses = (file, entries, lines) => void found.set(file, { place: places.get(file) ?? place, entries, lines });
   const unfit = new Map<string, string>();
+  // A module can run more than once. See modules.ts.
+  const losses = new Map<string, Loss>();
   /** Takes note of what fails first in a file, or first without a package that had decided something. */
   const lose = (one: Failure) => {
     const before = lost.get(one.file);
     if (!before || (before.by !== undefined && one.by === undefined)) lost.set(one.file, one);
   };
   // See forgiving.ts.
-  globalThis.__lost = (file, error) => {
-    const [origin, by, reason] = [origins.get(error as object), decider(), reasonOf(error)];
+  globalThis.__lost = (file, error, name, code = '') => {
+    const [origin, first, reason] = [origins.get(error as object), decider(), reasonOf(error)];
+    const by = first === undefined ? undefined : nameIn(first);
     if (origin) unfit.set(origin, reason);
     lose({ file, reason, by });
-    return standIn(by ?? file);
+    if (name === undefined) return standIn(first ?? file);
+    const label = labelFor(by ?? file, file + '#' + name);
+    losses.set(file + '#' + name, { file, name, code, label });
+    return standIn(label);
   };
   // Files that esbuild could not compile.
   globalThis.__broken = (file, reason) => {
@@ -370,6 +385,7 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
     globalThis.__zod[name] = typeof library.default === 'function' ? Object.assign((...args: unknown[]) => library.default(...args), library) : library;
   }
   const { modules } = (await import(pathToFileURL(main).href)) as { modules: Record<string, () => unknown> };
+  const declared = new Map(globalThis.__declared.map(([file, names]) => [file, new Set(names)]));
   const late = new Map<string, Promise<void>>();
   for (const file of files) {
     place = places.get(file)!;
@@ -420,7 +436,7 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
   for (const some of Map.groupBy(schemas, (one) => keyOf({ ...one, id: one.hash })).values()) some.forEach((one, index) => (one.id = one.hash + (index ? '-' + index : '')));
   // A package can have a copy of Zod in its own code, and nobody knows the version of that.
   const versionOf = (schema: Schema) => classes.find(([{ prototype }]) => Object.prototype.isPrototypeOf.call(prototype, schema))?.[1] ?? '';
-  return { schemas, foreign, local, unfit, versionOf };
+  return { schemas, foreign, local, unfit, versionOf, losses: [...losses.values()], declared };
 }
 
 /** Takes a schema, or those in an object of schemas. What a package has decided about, or something that failed, counts as foreign. */
@@ -428,11 +444,11 @@ function collect(entry: Omit<Named, 'schema'>, isLikely: boolean, get: () => unk
   const [known, foreign]: [Named[], Foreign[]] = [[], []];
   const { file, line, hash: id } = entry;
   const add = (value: unknown, name: string, depth = 0): boolean => {
-    const from = standInLabel(value);
-    if (from === undefined) return isSchema(value) ? !known.push({ ...entry, name, schema: value }) : true;
+    const label = standInLabel(value);
+    if (label === undefined) return isSchema(value) ? !known.push({ ...entry, name, schema: value }) : true;
     const parts: string[] = [];
     explore(actual(value), name, (one, name) => (isSchema(actual(one)) ? !parts.push(name) : true));
-    if (parts.length || (!depth && isLikely)) foreign.push({ schema: { file, name, line, id }, from, parts });
+    if (parts.length || (!depth && isLikely)) foreign.push({ schema: { file, name, line, id }, from: nameIn(label), parts });
     return false;
   };
   // What stands in the middle of something is only worked out now.
@@ -459,20 +475,36 @@ function explore(value: unknown, name: string, visit: (value: unknown, name: str
   }
 }
 
+interface Mentioned {
+  values: unknown[];
+  /** What else there is, as it is written. This is not tried. */
+  rest: string[];
+}
+
+const NOTHING: Mentioned = { values: [], rest: [] };
+
+/** How many items of a list to try. */
+const ITEMS = 50;
+
 /** Values worth trying because the code in a schema mentions them, or uses something that does. */
-function constantsOf({ code }: Named): unknown[] {
+function constantsOf({ code }: Named): Mentioned {
   try {
-    return aside(() => constants('(' + (code?.() ?? []).map(literal).join(', ') + ')'));
+    return aside(() => {
+      const all = (code?.() ?? []).map(literals);
+      const source = '(' + all.map((items) => items.slice(0, ITEMS).join(', ')).join(', ') + ')';
+      const found = constants(source);
+      return { values: toTry(found), rest: [...all.flatMap((items) => items.slice(ITEMS)), ...(found.cut ? [source] : [])] };
+    });
   } catch {
-    return [];
+    return NOTHING;
   }
 }
 
-function literal(value: unknown): string {
-  if (standInLabel(value) !== undefined) return '';
-  if (typeof value === 'function') return Function.prototype.toString.call(value);
+function literals(value: unknown): string[] {
+  if (standInLabel(value) !== undefined) return [];
+  if (typeof value === 'function') return [Function.prototype.toString.call(value)];
   const items = Array.isArray(value) || value instanceof Set ? [...value] : value instanceof Map ? [...value.keys()] : isPlain(value) ? Object.entries(value).flat() : [value];
-  return items.filter((item) => /^(?:string|number|bigint)$/.test(typeof item) || item instanceof RegExp).slice(0, 50).map((item) => show(item)).join(', ');
+  return items.filter((item) => /^(?:string|number|bigint)$/.test(typeof item) || item instanceof RegExp).map((item) => show(item));
 }
 
 function reasonOf(error: unknown): string {

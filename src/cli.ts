@@ -8,7 +8,7 @@ import { parseArgs } from 'node:util';
 import type { Tree } from './bundle.ts';
 import { candidates, check, type Files, type Report, type Request } from './check.ts';
 import type { Failure } from './child.ts';
-import { changedConstants } from './constants.ts';
+import { changedConstants, type Constants } from './constants.ts';
 import { Repository } from './git.ts';
 import { entriesOf, install, projectOf, treeOf } from './packages.ts';
 import { isAsked } from './pair.ts';
@@ -156,8 +156,8 @@ async function kindOf(name: string, other: string): Promise<'directory' | 'file'
 }
 
 /** Constants on the lines that differ, by file. */
-async function differing(older: Tree, newer: Tree): Promise<Record<string, unknown[]>> {
-  const found: Record<string, unknown[]> = {};
+async function differing(older: Tree, newer: Tree): Promise<Record<string, Constants>> {
+  const found: Record<string, Constants> = {};
   const existing = new Set(older.files);
   for (const file of newer.files) {
     if (!existing.has(file) || !/\.[cm]?[jt]sx?$/.test(file)) continue;
@@ -243,7 +243,7 @@ function isUnknown(report: Report, { newer, packaged, constants, changed = new S
   // Whatever was in a file that is gone, nothing takes its place. In a package, that may well have another name.
   const isGone = ({ file, now = file, older }: Failure) => !!older && !packaged && !newer.files.includes(now);
   const failed = report.failed.filter((one) => !isGone(one) && [one.file, one.now ?? one.file].some((name) => isAsked(options.only, name)));
-  if (report.stuck.length || report.foreign.some(({ onesided }) => onesided) || failed.some(({ file, now = file }) => changed.has(now))) return true;
+  if (report.stuck.length || report.foreign.some(({ onesided }) => onesided) || report.checked.some(({ onesided }) => onesided.length) || failed.some(({ file, now = file }) => changed.has(now))) return true;
   if (report.checked.some(isCompared)) return false;
   // There was something to compare, or something that may be the same schema under another name.
   if (missed(report) || failed.length || (report.gone.length && report.added.length) || twoFiles) return true;

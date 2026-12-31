@@ -463,6 +463,71 @@ test('the exit code when nothing was compared', () => {
   assert.match(run(removed, '--base', 'main').out, /\n1 schema has no counterpart in the new version\.\n[^]*Schemas that were removed: User\n$/);
 });
 
+test('the exit code when a statement that a schema needs fails in one of the versions only', () => {
+  const user = "import { z } from 'zod';\nimport { words } from './words.ts';\nexport const Name = z.string().refine((name) => !words.includes(name));\nexport const Age = z.number();\n";
+  const [plain, reads] = ["export const words = ['root'];\n", "import { readFileSync } from 'node:fs';\nexport const words = JSON.parse(readFileSync('words.json', 'utf8'));\n"];
+  const between = (older: Files, newer: Files) => repository({ 'user.ts': user, 'words.ts': plain, ...older }, newer);
+  const codeOf = (older: Files, newer: Files) => run(between(older, newer), '--base', 'main').code;
+
+  const root = between({}, { 'words.ts': reads });
+  const { code, out } = run(root, '--base', 'main');
+  assert.equal(code, 2, out);
+  assert.match(out, /^No difference found in 2 schemas .*\nSomething that changed could not be checked, so this ends with exit code 2\.\n/m);
+  assert.match(out, /\n {2}Rules that use words\.ts, where something failed \(it needs to read .*words\.json\): Name\n/);
+  assert.equal(run(root, '--base', 'main', '--only', 'Age').code, 0);
+  assert.equal(run(root, '--base', 'main', '--ignore', 'Name').code, 0);
+  assert.equal(codeOf({ 'words.ts': reads }, { 'words.ts': plain }), 2);
+  // Another statement in there has always failed.
+  const env = "if (!process.env.HOME_PAGE) throw new Error('no page');\nexport const page = new URL(process.env.HOME_PAGE!);\n";
+  assert.equal(codeOf({ 'words.ts': plain + env }, { 'words.ts': reads + env }), 2);
+
+  // If it fails in both, nothing is worse than before, also if it is not the same rule or the file has another name.
+  const more = 'export const more = 1;\n';
+  assert.equal(codeOf({ 'words.ts': reads }, { 'words.ts': reads + more }), 0);
+  assert.equal(codeOf({ 'words.ts': reads }, { 'user.ts': user.replace('z.number()', 'z.number().refine((age) => !words.includes(age))') }), 0);
+  assert.equal(codeOf({ 'words.ts': reads }, { 'words.ts': null, 'list.ts': reads, 'user.ts': user.replace('words.ts', 'list.ts') }), 0);
+  // Two files with the same name in them make esbuild call one of them words2.
+  const both = "import { words as others } from './others.ts';\n" + user.replace('z.number()', 'z.number().refine((age) => !others.includes(age))');
+  assert.equal(codeOf({ 'words.ts': reads }, { 'others.ts': plain, 'user.ts': both }), 0);
+  // It has moved to a file that was there before, or the old version had no use for it yet.
+  const moved = { 'user.ts': user.replace('words.ts', 'others.ts'), 'others.ts': reads + more };
+  assert.equal(codeOf({ 'words.ts': reads, 'others.ts': more }, { ...moved, 'words.ts': more }), 0);
+  assert.equal(codeOf({ 'user.ts': user.replace(/import.*words.*\n/, '').replace(/\.refine.*(?=;)/, ''), 'words.ts': reads }, { 'user.ts': user }), 0);
+  // Nor does it matter what else fails in there, or for the same reason elsewhere, if no schema needs that.
+  assert.equal(codeOf({}, { 'words.ts': plain + reads.replace('words =', 'other =') }), 0);
+  const url = (name: string) => 'export const ' + name + ' = new URL(process.env.' + name.toUpperCase() + '!).host;\n';
+  assert.equal(codeOf({ 'words.ts': url('words') }, { 'words.ts': url('words') + url('page') }), 0);
+  assert.equal(codeOf({ 'words.ts': plain + url('page') }, { 'words.ts': url('words') }), 2);
+  const two = (names: string) => reads.replace('words =', '{ ' + names + ' } =');
+  assert.equal(codeOf({ 'words.ts': two('words, page') }, { 'words.ts': two('words') }), 0);
+  assert.equal(codeOf({ 'words.ts': plain + two('page') }, { 'words.ts': two('page, words') }), 2);
+  // Another variable that had its value in the same way before is not the same one.
+  assert.equal(codeOf({ 'words.ts': plain + reads.replace('words =', 'page =') }, { 'words.ts': reads }), 2);
+  assert.equal(codeOf({ 'words.ts': plain + two('page') }, { 'words.ts': two('words') }), 2);
+  const [checks, loads] = ['words.includes(name)', "createRequire(import.meta.url)('./words.json').check;\n"];
+  const [declares, fails] = ["import { createRequire } from 'node:module';\nexport function words(name: string) { return name === 'root'; }\n", "import { createRequire } from 'node:module';\n"];
+  assert.equal(codeOf({ 'user.ts': user.replace(checks, 'words(name)'), 'words.ts': declares + 'export const page = ' + loads }, { 'words.ts': fails + 'export const words = ' + loads }), 2);
+  const list = user.replace('words }', 'list }').replace('!words', '!list');
+  assert.equal(codeOf({ 'user.ts': user.replace(/import.*words.*\n/, '').replace('words.', "['root']."), 'words.ts': two('page') }, { 'user.ts': list, 'words.ts': two('list') }), 2);
+  assert.equal(codeOf({ 'words.ts': two('words') }, { 'user.ts': list, 'words.ts': two('words: list') }), 0);
+  // More than one of them can be in the same place, and only the last one is new.
+  const [first, joins] = [reads.replace('words =', 'page ='), "import { z } from 'zod';\nimport { page, words } from './words.ts';\nconst all = JSON.stringify([page, words]);\nexport const Name = "];
+  for (const rule of ['z.object({ a: z.literal(all), b: z.string() })', 'z.string().regex(new RegExp(all))', 'z.string().refine((name) => !all.includes(name))', 'z.string().refine((name) => ![page, words].includes(name))', 'z.string().refine((name) => !new Set([page, words]).has(name))']) {
+    const both = { 'user.ts': joins + rule + ';\n', 'words.ts': first + plain };
+    assert.deepEqual([codeOf(both, { 'words.ts': first + reads.replace(/import.*\n/, '') }), codeOf({ ...both, 'words.ts': first }, { 'words.ts': first + 'export const more = 1;\n' })], [2, 0], rule);
+  }
+  // The label goes through a text and a pattern as well.
+  const pattern = user.replace('!words.includes(name)', 'new RegExp(words.join()).test(name)').replace('./words.ts', './src/words.ts');
+  // Here Zod gets the pattern itself, and in the source of that a slash is escaped.
+  const given = pattern.replace(/refine.*(?=;)/, () => "regex(new RegExp('^' + words.join('|') + '$'))");
+  const escaped = given.replace("join('|')", () => "join('|').replace(/[.]/g, '\\\\$&')");
+  const written = pattern.replace(/z\.string\(\).*(?=;)/, 'z.object({ a: z.literal(JSON.stringify(words)), b: z.string() })');
+  for (const source of [pattern, given, escaped, written]) {
+    const result = run(between({ 'user.ts': source, 'src/words.ts': plain }, { 'src/words.ts': reads }), '--base', 'main');
+    assert.deepEqual([result.code, /\n {2}Rules that use src\/words\.ts, where something failed \(it needs to read .*words\.json\): Name\n/.test(result.out)], [2, true], source + result.out);
+  }
+});
+
 test('a commit without any code', () => {
   const root = repository({ 'README.md': '# app\n' }, {});
   git(root, 'rm', '-q', 'package.json');
@@ -507,6 +572,50 @@ test('tests, examples, and files that are not read', () => {
   assert.deepEqual(found.findings.map(({ file }) => file).sort(), ['src/ab-test/a.ts', 'src/contest.ts', 'src/user.latest.ts']);
   assert.deepEqual(found.notChecked, ['Tests and examples, unless --tests is given: examples/a.ts, src/a.test.ts, src/job.e2e-spec.ts and 1 more', 'Files of a kind that is not read: src/Form.vue']);
   assert.equal(json(root, '--base', 'main', '--tests').findings.length, 7);
+});
+
+test('a limit in a file that is imported, among many other values that changed', () => {
+  const list = (length: number, item: (index: number) => unknown) => JSON.stringify(Array.from({ length }, (_, index) => item(index)));
+  const prices = (length: number, isNew: boolean) => 'export const PRICES = ' + list(length, (index) => (index + 1) * 100 + (isNew ? 50 : 0)) + ';\n\n';
+  const limit = (isNew: boolean) => 'const MAX_LENGTH = ' + (isNew ? 60 : 80) + ';\nexport const isShort = (text: string) => text.length <= MAX_LENGTH;\n';
+  const title = (before = '', after = '', zod = 'zod') => before + "import { z } from '" + zod + "';\nimport { isShort } from './settings';\n" + after + "export const Title = z.string().refine(isShort, 'Too long');\n";
+  const patterns = 'export const PATTERNS = [/^[a-z0-9]+(?:-[a-z0-9]+)*$/, /^#(?:[0-9a-f]{3}){1,2}$/i, /^\\+?[1-9]\\d{1,14}$/, /^v\\d+\\.\\d+\\.\\d+(-[\\w.]+)?$/];\n';
+  const forms: Record<string, (isNew: boolean) => Files> = {
+    'zod-4': (isNew) => ({ 'title.ts': title(), 'settings.ts': prices(17, isNew) + limit(isNew) }),
+    'zod-3': (isNew) => ({ 'title.ts': title('', '', 'zod/v3'), 'settings.ts': prices(17, isNew) + limit(isNew) }),
+    'more-prices': (isNew) => ({ 'title.ts': title(), 'settings.ts': prices(40, isNew) + limit(isNew) }),
+    'more-prices-zod-3': (isNew) => ({ 'title.ts': title('', '', 'zod/v3'), 'settings.ts': prices(40, isNew) + limit(isNew) }),
+    'same-file': (isNew) => ({ 'title.ts': title('', prices(17, isNew)), 'settings.ts': limit(isNew) }),
+    'other-file': (isNew) => ({ 'title.ts': title("import './prices';\n"), 'prices.ts': prices(17, isNew), 'settings.ts': limit(isNew) }),
+    texts: (isNew) => ({ 'title.ts': title(isNew ? "import './texts';\n" : ''), 'settings.ts': limit(isNew), ...(isNew && { 'texts.ts': 'export const TEXTS = ' + list(110, (index) => 'text ' + index) + ';\n' }) }),
+    patterns: (isNew) => ({ 'title.ts': title('', isNew ? patterns : ''), 'settings.ts': limit(isNew) }),
+    tags: (isNew) => ({
+      'title.ts': "import { z } from 'zod';\nimport './prices';\nimport { TAGS } from './tags';\nexport const Title = z.string().refine((tag) => TAGS.includes(tag));\n",
+      'tags.ts': 'export const TAGS = ' + JSON.stringify(Array.from({ length: 60 }, (_, index) => 'tag' + (index + 1)).filter((tag) => !isNew || tag !== 'tag55')) + ';\n',
+      'prices.ts': prices(17, isNew),
+    }),
+  };
+  const all = (isNew: boolean): Files => Object.assign({}, ...Object.entries(forms).map(([name, files]) => prefixed(name, files(isNew))));
+  const { findings, notChecked } = json(repository(all(false), all(true)), '--base', 'main');
+  assert.deepEqual(Object.fromEntries(findings.map(({ file, code }) => [file.split('/')[0], code])), { ...Object.fromEntries(Object.keys(forms).map((name) => [name, '"a".repeat(61)'])), tags: '"tag55"' });
+  // Of 82 numbers, those next to them are not all tried.
+  assert.deepEqual(notChecked, ['Schemas with a rule that may compare with a value that was not tried, as there are too many: Title, Title']);
+});
+
+test('it says so if more values changed than can be tried', () => {
+  const settings = (from: number) => 'export const PRICES = [' + Array.from({ length: 2_000 }, (_, index) => from + index) + '];\nconst MAX_LENGTH = ' + from + ';\nexport const isShort = (text: string) => text.length <= MAX_LENGTH;\n';
+  const schemas = "import { z } from 'zod';\nimport { isShort } from './settings';\nexport const Title = z.string().refine(isShort);\nexport const Post = z.object({ title: Title });\nexport const Name = z.string().max(9);\nexport const Trimmed = z.object({ name: z.string().trim().max(9) });\n";
+  const rest = (settings: string, schemas: string): Files => ({ 'settings.ts': settings, 'schemas.ts': schemas });
+  const root = repository(rest(settings(10_000), schemas), rest(settings(20_000), schemas.replaceAll('max(9)', 'max(8)')));
+  // A schema without rules of its own has no use for them.
+  assert.deepEqual(json(root, '--base', 'main').notChecked, ['Schemas with a rule that may compare with a value that was not tried, as there are too many: Title, Post']);
+
+  // Of a list in a rule, the first items are tried. The lines that changed do not help if they are not code.
+  const names = (last: string, length = 60, ...first: string[]) => JSON.stringify([...first, ...Array.from({ length }, (_, index) => 'name' + index), last]);
+  const rule = (name: string) => "import { z } from 'zod';\nimport NAMES from './" + name + ".json';\nimport './limit';\nexport const " + name + ' = z.string().refine((text) => !NAMES.includes(text));\n';
+  // What was among the first items in one version, and is behind them now, has been tried.
+  const lists = (last: string, limit: number): Files => ({ 'moved.ts': rule('moved'), 'moved.json': limit === 1 ? names('root') : names('root', 60, 'admin'), 'longer.ts': rule('longer'), 'longer.json': limit === 1 ? names('root', 49) : names('root', 49, 'admin'), 'changed.ts': rule('changed'), 'changed.json': names(last), 'same.ts': rule('same'), 'same.json': names('root'), 'limit.ts': 'export const LIMIT = ' + limit + ';\n' });
+  assert.deepEqual(json(repository(lists('admin', 1), lists('owner', 2)), '--base', 'main').notChecked, ['Schemas with a rule that may compare with a value that was not tried, as there are too many: changed']);
 });
 
 test('findings that are fine', () => {
