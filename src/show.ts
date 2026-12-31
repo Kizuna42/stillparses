@@ -19,6 +19,7 @@ export function made<T extends object>(code: string, make: () => T): T {
  */
 export function show(value: unknown, shorten = false, isNumbered = true): string {
   if (!shorten && isJson(value)) return JSON.stringify(value);
+  const dates = new Set<Date>();
   const text = (inner: unknown): string => {
     if (typeof inner === 'string') return shorten && inner.length > LONG ? brief(inner) : JSON.stringify(inner);
     if (typeof inner === 'bigint') return inner + 'n';
@@ -28,7 +29,15 @@ export function show(value: unknown, shorten = false, isNumbered = true): string
       if (shorten && inner.length > 20) return '[' + inner.slice(0, 2).map(text).join(',') + ',… ' + inner.length.toLocaleString('en') + ' items]';
       return '[' + inner.map(text).join(',') + ']';
     }
-    if (inner instanceof Date) return dateOf(inner);
+    if (inner instanceof Date) {
+      if (dates.has(inner)) return '[circular Date]';
+      dates.add(inner);
+      try {
+        return dateOf(inner, text);
+      } finally {
+        dates.delete(inner);
+      }
+    }
     if (inner instanceof Map) return 'new Map(' + text([...inner]) + ')';
     if (inner instanceof Set) return 'new Set(' + text([...inner]) + ')';
     if (inner instanceof RegExp) return String(inner);
@@ -56,16 +65,32 @@ export function remade(code: string): unknown[] {
 }
 
 /** A class that extends Date may have methods of the same name that give something else, or that throw. */
-function dateOf(value: Date): string {
+function dateOf(value: Date, text: (item: unknown) => string): string {
   const { getTime, toISOString } = Date.prototype;
   let time: string;
+  let millis: number;
   try {
-    time = Number.isNaN(getTime.call(value)) ? '' : toISOString.call(value);
+    millis = getTime.call(value);
+    time = Number.isNaN(millis) ? '' : toISOString.call(value);
   } catch {
     // A Proxy around a date, say. Only its own methods work.
-    time = Number.isNaN(+value) ? '' : value.toISOString();
+    millis = +value;
+    time = Number.isNaN(millis) ? '' : value.toISOString();
   }
-  return time ? 'new Date(' + JSON.stringify(time) + ')' : 'new Date(NaN)';
+  const date = time ? 'new Date(' + JSON.stringify(time) + ')' : 'new Date(NaN)';
+  // Keep the instant even when a class writes only the day. A class name alone is not a change.
+  const details: string[] = [];
+  try {
+    const json = value.toJSON();
+    if (json !== (time || null)) details.push('toJSON: ' + text(json));
+  } catch {}
+  try {
+    const number = value.valueOf();
+    if (!Object.is(number, millis)) details.push('valueOf: ' + text(number));
+  } catch {}
+  const fields = Object.entries(value);
+  if (fields.length) details.push('fields: {' + fields.map(([key, item]) => JSON.stringify(key) + ':' + text(item)).join(',') + '}');
+  return details.length ? date + ' (' + details.join(', ') + ')' : date;
 }
 
 /** What an object says of itself, if that is more than its class. */

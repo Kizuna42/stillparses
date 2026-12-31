@@ -964,6 +964,27 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(from(new Date('2020-01-01')), from(new Date()), ['rejected', 'start', '{"start":"2020-01-01"}']);
   });
 
+  test(version + ': the JSON and own fields of a returned Date', async () => {
+    const result = (make: (at: string) => Date) => z.string().datetime().transform(make);
+    const short = version === 'Zod 3' ? '"2024-01-02T03:04Z"' : '"2024-01-02T03:04:05Z"';
+    class Day extends Date { override toJSON() { return this.toISOString().slice(0, 10); } }
+    class Month extends Date { override toJSON() { return this.toISOString().slice(0, 7); } }
+    class Other extends Day {}
+    const day = result((at) => new Day(at));
+    await expect(day, result((at) => new Month(at)), ['changed', '', short, /"2024-01-02".* is now .*"2024-01"/]);
+    await expect(result((at) => new Date(at)), day, ['changed', '', short, /is now .*"2024-01-02"/]);
+    await expect(day, result((at) => new Other(at)));
+    await expect(day, result((at) => new Day(Date.parse(at) + 1000)), ['changed', '', short]);
+    class Tagged extends Date { unit = 'day'; }
+    const tagged = (unit: string) => result((at) => Object.assign(new Tagged(at), { unit }));
+    await expect(tagged('day'), tagged('month'), ['changed', '', short, /"day".* is now .*"month"/]);
+    class Throws extends Date {
+      override valueOf(): never { throw new Error(); }
+      override toJSON(): never { throw new Error(); }
+    }
+    await expect(result((at) => new Throws(at)), result((at) => new Throws(at)));
+  });
+
   test(version + ': a class that extends Date', async () => {
     const day = (length: number) => class Day extends Date {
       override toJSON() { return this.toISOString().slice(0, length); }
@@ -980,7 +1001,7 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(later(7), later(8), ['changed', '', short, /^"2024-01-09" is now "2024-01-10"$/]);
     const until = (year: number) => z.coerce.date().refine((at: Date) => new Day(at).addDays(1).getUTCFullYear() < year);
     await expect(until(2101), until(2100), ['rejected', '', '"2100-01-01"']);
-    // Its own methods are not asked when a result is written down.
+    // A throwing method must not hide a change in the time.
     class Local extends Date {
       override toISOString(): string { throw new Error('This one has no time zone'); }
       override [Symbol.toPrimitive](): never { throw new Error('This one is not a number'); }
@@ -1953,4 +1974,10 @@ test('Zod 4: a limit of a class that extends Date and counts in seconds', async 
   class Seconds extends Date { override getTime() { return Math.floor(super.getTime() / 1000); } }
   const from = (date: string) => z.date().min(new Seconds(date));
   await expect(from('2024-02-02'), from('2024-03-02'), ['rejected', '', 'new Date("2024-02-02T00:00:00.000Z")']);
+});
+
+test('Zod 4: the same time but a different numeric value for a date limit', async () => {
+  class Tomorrow extends Date { override valueOf() { return super.valueOf() + 86_400_000; } }
+  const at = '2024-02-02T12:00:00Z';
+  await expect(z.date().min(new Date(at)), z.date().min(new Tomorrow(at)), ['rejected', '', 'new Date("2024-02-02T12:00:00.000Z")']);
 });
