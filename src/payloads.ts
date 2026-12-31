@@ -614,9 +614,12 @@ export class Payloads {
     // A rule that takes its time may reject all of these, and then nobody else gets to look at the clock.
     const isLate = () => clock() > (outer?.until ?? this.#until) && ((outer ?? this).stopped = true);
     const fits = (text: string) => !isLate() && this.#fitting([text], model, other).length > 0;
+    const canMake = (length: number) => length > 0 && length <= LONGEST_TEXT;
+    // If the rule lets aaaa through, that has been tried with all of these lengths.
+    if (typeof full === 'string' && /^a+$/.test(full) && inner.lengths.filter(canMake).every((length) => fits('a'.repeat(length)))) return;
     const texts: string[] = [];
     for (const text of new Set([full, ...REALISTIC])) if (texts.length < 3 && typeof text === 'string' && text && fits(text)) texts.push(text);
-    const inOrder = [...lengths].filter((one) => one > 0 && one <= LONGEST_TEXT).sort((a, b) => a - b);
+    const inOrder = [...lengths].filter(canMake).sort((a, b) => a - b);
     // What is allowed goes from the length of the text to a limit, so after a few that are not, the next ones will not be either.
     const resize = function* (text: string, some: number[]): Generator<string> {
       let missed = 0;
