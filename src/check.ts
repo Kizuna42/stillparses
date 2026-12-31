@@ -80,6 +80,8 @@ export interface Report {
   submodules: string[];
   /** Packages that are installed. */
   available: Set<string>;
+  /** Files of a kind that is not read, by the names that lead to them, and only to them. */
+  present: Set<string>;
   zod: { older: Zod[]; newer: Zod[] };
   /** Set if the project moved to another version of Zod, unless each version of the files that this concerns ran on its own. */
   ranges?: { older: string; newer: string };
@@ -178,10 +180,13 @@ export async function check(request: Request): Promise<Report> {
   const { tests = [], unread = [], absent = [] } = request.files.newer;
   const say = request.progress ?? (() => {});
   const nothing: ReadonlySet<string> = new Set();
-  const [unfit, available] = [new Map<string, string>(), new Set<string>()];
+  const [unfit, available, present, missing] = [new Map<string, string>(), new Set<string>(), new Set<string>(), new Set<string>()];
   const compile = async (tree: Tree, some: string[], name: string, real: ReadonlySet<string>) => {
     const compiled = await bundle(tree, some, join(request.work, name), real, unfit, request.packaged);
     for (const name of compiled.available) available.add(name);
+    for (const name of compiled.missing) missing.add(name);
+    for (const name of compiled.present) present.add(name);
+    for (const name of missing) present.delete(name);
     return compiled;
   };
 
@@ -211,7 +216,7 @@ export async function check(request: Request): Promise<Report> {
   const isNews = (file: string) => !changed || changed.has(file);
   const report: Report = {
     only: request.only, modules: files.newer.length, affected: some.length, tests: tests.filter(isNews), unread: unread.filter(isNews), absent: absent.filter(isNews), submodules: request.submodules ?? [],
-    checked: [], failed: [], lost: [], gone: [], added: [], foreign: [], stuck: [], local: [], available, zod: { older: [], newer: [...first.zod.values()] }, ranges: upgrade(older, newer),
+    checked: [], failed: [], lost: [], gone: [], added: [], foreign: [], stuck: [], local: [], available, present, zod: { older: [], newer: [...first.zod.values()] }, ranges: upgrade(older, newer),
   };
   if (!counterparts.length) return report;
 

@@ -678,6 +678,46 @@ export const One = z.object({ l: L1, n: z.number().max(${most}) });\nexport cons
   assert.deepEqual(json(root, '--base', 'main', '--only', 'One').notChecked, ['Rules that use l1.ts, which did not load in the old version: One']);
 });
 
+test('a file of a kind that is not read is not taken for a package, however an import leads to it', () => {
+  const uses = (most: number) => `import { z } from 'zod';\nimport one from 'query.graphql';\nimport two from '@app/icon.svg';\nimport three from 'made.graphql';\nimport { isDecimal } from 'decimal.js';\nimport { isColor } from '@app/colors.js';
+export const One = z.object({ l: one, n: z.number().max(${most}) });\nexport const Two = z.object({ l: two, n: z.number().max(${most}) });\nexport const Three = z.object({ l: three, n: z.number().max(${most}) });
+export const Four = z.number().max(${most}).refine((value) => isDecimal(value));\nexport const Five = z.number().max(${most}).refine((value) => isColor(value));\n`;
+  const root = repository({
+    '.gitignore': 'node_modules\nmade.graphql\n', 'tsconfig.json': '{"compilerOptions":{"baseUrl":".","paths":{"@app/*":["./app/*"]}}}',
+    'query.graphql': 'query { a }\n', 'app/icon.svg': '<svg/>\n', 'uses.ts': uses(9),
+  }, { 'made.graphql': 'query { b }\n', 'uses.ts': uses(5) });
+  const found = json(root, '--base', 'main');
+  assert.equal(found.findings.length, 5);
+  assert.deepEqual(found.notChecked, [
+    ...['query.graphql, which was not loaded: One', '@app/icon.svg, which was not loaded: Two', 'made.graphql, which was not loaded: Three'],
+    ...['decimal.js, which is not installed: Four', '@app/colors.js, which is not installed: Five'],
+  ].map((rule) => 'Rules that use ' + rule));
+});
+
+test('a file of a kind that is not read, if only a second configuration file or another commit has it', () => {
+  const uses = (most: number, ...from: string[]) => "import { z } from 'zod';\n" + from.map((one, index) => `import a${index} from '${one}';\nexport const S${index} = z.object({ l: a${index}, n: z.number().max(${most}) });\n`).join('');
+  // Vite has the aliases in a file that the tsconfig.json refers to.
+  const names = ['query.graphql', '@app/icon.svg', '@app/pics/a.svg', 'decimal.js', '@app/gone.svg', 'shop-kit'];
+  const vite = repository({
+    'tsconfig.json': '{"files":[],"references":[{"path":"./tsconfig.app.json"}]}', 'tsconfig.app.json': '{"compilerOptions":{"baseUrl":".","paths":{"@app/*":["./app/*"],"shop-kit":["./types/shop-kit.d.ts"]}}}',
+    'types/shop-kit.d.ts': 'export default 1;\n', 'query.graphql': 'query { a }\n', 'app/icon.svg': '<svg/>\n', 'app/pics/a.svg': '<svg/>\n', 'uses.ts': uses(9, ...names),
+  }, { 'uses.ts': uses(5, ...names) });
+  const expected = [
+    ...['query.graphql, which was not loaded: S0', '@app/icon.svg, which was not loaded: S1', '@app/pics, which was not loaded: S2'],
+    ...['decimal.js, which is not installed: S3', '@app/gone.svg, which is not installed: S4', 'shop-kit, which is not installed: S5'],
+  ].map((rule) => 'Rules that use ' + rule);
+  assert.deepEqual(json(vite, '--base', 'main').notChecked, expected);
+  // Which commit is checked out makes no difference.
+  git(vite, 'commit', '-qam', 'two');
+  git(vite, 'switch', '-q', '--orphan', 'empty');
+  assert.deepEqual(json(vite, 'main..change').notChecked.slice(0, 6), expected);
+  // One name can be a file here, and a package that is not installed there.
+  const both = repository({
+    'a/tsconfig.json': '{"compilerOptions":{"paths":{"theme":["./theme.css"]}}}', 'a/theme.css': 'a {}\n', 'a/uses.ts': uses(9, 'theme'), 'b/uses.ts': uses(9, 'theme'),
+  }, { 'b/uses.ts': uses(5, 'theme') });
+  assert.deepEqual(json(both, '--base', 'main').notChecked, ['Rules that use theme, which is not installed: S0']);
+});
+
 test('modules that wait for an answer until they get one, or that do not come to an end at all', () => {
   const files = (most: number): Files => ({
     'ask.ts': "import prompt from 'prompt-sync';\nexport const before = 1;\nexport const answer = (() => { for (;;) if (prompt('Yes or no? ') === 'yes') return true; })();\n",
