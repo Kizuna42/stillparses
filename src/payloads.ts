@@ -3,7 +3,7 @@ import { ask, clock, LONG, miss, misses } from './ask.ts';
 import { constantsIn, toTry } from './constants.ts';
 import { remembered } from './doubt.ts';
 import { fileValues } from './files.ts';
-import { glance } from './look.ts';
+import { declares, glance } from './look.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { asTexts } from './numbers.ts';
 import { rowOf, type Row } from './rows.ts';
@@ -81,6 +81,9 @@ interface Part {
 
 /** Schemas have many parts in common, such as an address, and each one has to be tried only once. */
 const parts = new Map<string, Part>();
+
+/** Objects for which there is old data that both versions accept, as the prints of the two. */
+const met = new Set<string>();
 
 /** An ordinary value for each part. */
 const ordinaries = new Map<string, Ordinary>();
@@ -199,6 +202,16 @@ export class Payloads {
     return this.#vary(model, other, start(flipped, mentioned));
   }
 
+  /**
+   * Whether there is old data for an object that both versions accept. "older" and "newer" are all that has a say in this
+   * place, such as a union, and "one" and "two" are the objects in there.
+   */
+  meet(older: Model, newer: Model, one: Model, two: Model): boolean {
+    if (met.has(pairOf(one, newer))) return true;
+    const ordinary = (['full', 'small'] as const).flatMap((size) => [this.ordinary(one, two, size, start(false)), this.ordinary(two, one, size, start(true))]);
+    return ordinary.flatMap((value) => [value, prune(one, value)]).some((value) => isPlain(value) && declares(one, value) && accepts(older, value) && accepts(newer, value));
+  }
+
   #part(older: Model, newer: Model, mentioned: unknown[]): Part {
     const outer = this.#busy.at(-1);
     const level = this.#busy.length;
@@ -244,6 +257,7 @@ export class Payloads {
     const before = [...touched];
     touched.clear();
     const seen = new Set<string>();
+    const pair = pairOf(older, newer);
     for (const value of takeTurns([this.values(older, newer, false, mentioned), this.values(newer, older, true, mentioned)])) {
       if (this.tried >= part.most || clock() > part.until) {
         part.stopped = true;
@@ -259,6 +273,7 @@ export class Payloads {
           return;
         }
         if (result.accepted) part.accepted++;
+        if (result.both && !met.has(pair) && isPlain(payload) && declares(older, payload)) met.add(pair);
         for (const [signature, note] of result.notes) {
           const sign = signature + note.value;
           if (isSimpler(text, part.telling.get(sign)?.text)) part.telling.set(sign, { value: payload, text });
@@ -748,6 +763,10 @@ export class Payloads {
     if (key.kind === 'union') return key.options.flatMap((option) => this.#keys(option(), place, most));
     return [this.ordinary(model, undefined, 'full', place)];
   }
+}
+
+function pairOf(older: Model, newer: Model): string {
+  return fingerprint(unwrap(older)) + ' ' + fingerprint(unwrap(newer));
 }
 
 function start(flipped: boolean, mentioned: unknown[] = []): Place {

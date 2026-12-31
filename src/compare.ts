@@ -1,10 +1,11 @@
 import { clock, misses } from './ask.ts';
 import { constantsIn } from './constants.ts';
 import { forget } from './doubt.ts';
+import { hiding, type Hidden } from './hidden.ts';
 import { isRandom, isSame, look, THREW, type Kind, type Note } from './look.ts';
 import { Reader, type Model, type Schema } from './model.ts';
 import { isNew, isSimpler, Payloads, SAME_CODE, type Hints, type Limits } from './payloads.ts';
-import { children, equal, fingerprint } from './same.ts';
+import { children, equal, fingerprint, OF_ZOD } from './same.ts';
 import { show, showPath, showShort, visible } from './show.ts';
 import { smaller } from './shrink.ts';
 import { denied, touched } from './stand-in.ts';
@@ -47,6 +48,8 @@ export interface Comparison {
   stopped: boolean;
   /** No value was found for a part of the schema that is not the same in both versions. */
   hollow: boolean;
+  /** Where a rejection may hide other changes, as no old data gets past it. This only matters if somebody accepts it. */
+  hidden: Hidden[];
   /** Which of the payloads to begin with both versions reject, or one of them does not answer in time. */
   rejected: string[];
   /** Limits in the schema that are too large to try. */
@@ -67,9 +70,6 @@ export interface Options extends Hints, Limits {
 /** How many parts of a schema to look through. One that contains itself may have no end. */
 const MOST = 5_000;
 
-/** What trim(), toLowerCase(), toUpperCase(), normalize(), slugify() and z.stringbool() are in Zod 4. No constant of the project matters to them. */
-const OF_ZOD = /^\(?([\w$]+)\)?\s*=>\s*(?:\1\.(?:trim|toLowerCase|toUpperCase|normalize)\([\w$]*\)|[\w$.]*slugify\(\1\))$|\btruthySet\.has\(/;
-
 /** A payload, and what both versions have said about it. */
 interface Confirmed {
   note: Note;
@@ -86,7 +86,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
   forget();
   const readers = zod.map((version) => new Reader(version)) as [Reader, Reader];
   const versions = [readers[0].read(older), readers[1].read(newer)] as const;
-  if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: recorded.length > 0, hollow: false, rejected: [], beyond: [], cut: false };
+  if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: recorded.length > 0, hollow: false, hidden: [], rejected: [], beyond: [], cut: false };
   // Reading a definition sets a watch on its rules, so all of it comes before the first payload.
   versions.forEach((model) => fingerprint(model));
   const cut = isCut(...versions, options);
@@ -94,6 +94,8 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
 
   const found = new Map<string, Found>();
   const seen = new Set<string>();
+  /** A payload for each set of reasons to reject one. */
+  const rejections = new Map<string, { payload: unknown; notes: Note[] }>();
   let accepted = 0;
   const missed = misses();
   const attempt = async (payload: unknown, recorded = false) => {
@@ -101,6 +103,10 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     if (!isNew(seen, text)) return undefined;
     const result = await look(...versions, payload, { recorded });
     if (result.accepted) accepted++;
+    if (result.accepted && !result.both && result.notes.size) {
+      const reasons = [...result.notes.keys()].sort().join('\n');
+      if (!rejections.has(reasons)) rejections.set(reasons, { payload, notes: [...result.notes.values()] });
+    }
     for (const [signature, note] of result.notes) {
       const known = found.get(signature) ?? { note, payload, text, values: new Set(), recorded };
       if (note.value !== undefined) known.values.add(note.value);
@@ -151,6 +157,8 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
   const missing = [...new Set([...readers[0].standIns, ...readers[1].standIns, ...touched])];
   // A package that is missing may well be the reason for an error. If a rule fails for want of a file, it says so.
   if (missing.some((label) => !denied.has(label))) findings = findings.filter(({ reason }) => !reason.startsWith(THREW));
+  const stopped = payloads.stopped || misses() !== missed;
+  const known = new Set(findings.filter(({ kind }) => kind === 'rejected').map(({ path }) => path));
   return {
     same: false,
     payloads: extra + Math.max(payloads.tried, seen.size - extra),
@@ -158,8 +166,9 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     recorded: given,
     findings,
     missing,
-    stopped: payloads.stopped || misses() !== missed,
+    stopped,
     hollow: payloads.hollow,
+    hidden: hiding(...versions, [...rejections.values()], known, payloads),
     rejected,
     beyond: [...payloads.beyond],
     cut,

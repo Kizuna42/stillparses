@@ -81,7 +81,9 @@ export function ignoring(report: Report, entries: string[], forward: boolean): {
     const names = namesOf(one.schema);
     const findings = one.comparison.findings.filter(({ path, kind }) => matters([one.schema.file, ...names, ...names.map((name) => name + ':' + path)], forward || kind !== 'accepted'));
     const onesided = one.onesided.length && matters([one.schema.file, ...names]) ? one.onesided : [];
-    return { ...one, onesided, comparison: { ...one.comparison, findings } };
+    const isAll = [one.schema.file, ...names].some((name) => entries.includes(name));
+    const hidden = isAll ? [] : one.comparison.hidden.filter(({ behind }) => behind.every((path) => names.some((name) => entries.includes(name + ':' + path))));
+    return { ...one, onesided, comparison: { ...one.comparison, findings, hidden } };
   });
   const [stuck, foreign] = [report.stuck.filter(({ schema }) => matters([schema.file, ...namesOf(schema)])), report.foreign.filter(({ schema }) => matters([schema.file, ...namesOf(schema)]))];
   const [gone, failed] = [report.gone.filter((schema) => matters([schema.file, ...namesOf(schema)])), report.failed.filter(({ file }) => matters([file]))];
@@ -262,6 +264,8 @@ export function unchecked(report: Report, recorded = 0): string[] {
   if (barren.length) gaps.push('Schemas for which no payload was found that the old version accepts: ' + names(barren));
   const hollow = checked.filter((one) => one.comparison.hollow && isCompared(one) && !one.comparison.missing.length && !one.comparison.stopped);
   if (hollow.length) gaps.push('Schemas with a part that accepts nothing that was tried: ' + names(hollow));
+  const hidden = checked.flatMap(({ schema, comparison }) => [...new Set(comparison.hidden.map(({ path }) => schema.name + (path && ':' + path)))]);
+  if (hidden.length) gaps.push('Other changes in an object that the new version always rejects because of what is ignored: ' + list(hidden, 5));
   const stopped = checked.filter(({ comparison }) => comparison.stopped);
   if (stopped.length) gaps.push('Schemas with too many payloads to try them all, or with one that takes too long: ' + names(stopped));
   const cut = checked.filter(({ comparison }) => comparison.cut);

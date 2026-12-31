@@ -71,6 +71,41 @@ export function equal(one: Model, two: Model, code: 'no code' | 'same code', ass
   return a.length === b.length && a.every(([key, child], index) => key === b[index]![0] && equal(child(), b[index]![1](), code, assumed, depth + 1));
 }
 
+/** What trim(), toLowerCase(), toUpperCase(), normalize(), slugify() and z.stringbool() are in Zod 4. No constant of the project matters to them. */
+export const OF_ZOD = /^\(?([\w$]+)\)?\s*=>\s*(?:\1\.(?:trim|toLowerCase|toUpperCase|normalize)\([\w$]*\)|[\w$.]*slugify\(\1\))$|\btruthySet\.has\(/;
+
+/** Whether a schema has code of its own that is not from Zod, and that may use something that changed. */
+function isCoded({ code, functions }: Model): boolean {
+  return code && (!functions.length || functions.some((fn) => !OF_ZOD.test(Function.prototype.toString.call(fn))));
+}
+
+/**
+ * Whether two schemas differ, or may do so because of code in them, in more than what is at some paths. If one of these ends
+ * right here, it is about a rule for the whole, so only what is inside counts.
+ */
+export function differs(one: Model, two: Model, paths: PropertyKey[][], assumed = new Map<Model, Model>(), depth = 0): boolean {
+  // One that contains itself is the same if nothing else in it differs. What is at a path here is no news further in.
+  if (!paths.length && assumed.get(one) === two) return false;
+  assumed.set(one, two);
+  if (depth > DEEPEST || assumed.size > MOST || one.kind !== two.kind || one.kind === 'unknown') return true;
+  if (paths.every((path) => path.length) && (one.rules !== two.rules || fate(one) !== fate(two) || isCoded(one) || isCoded(two))) return true;
+  // Of something inside, nothing is left to say if a path ends there.
+  const isMore = (child: () => Model, other: () => Model, further: PropertyKey[][]) => further.every((path) => path.length) && differs(child(), other(), further, assumed, depth + 1);
+  const next = paths.filter((path) => path.length).map((path) => path.slice(1));
+  const [ones, twos] = [children(one), children(two)];
+  if (one.kind !== 'object') {
+    // These pass a value on, and the others have it one step further in.
+    const further = ['wrap', 'pipe', 'union', 'both'].includes(one.kind) ? paths : next;
+    return ones.length !== twos.length || ones.some(([, child], index) => isMore(child, twos[index]![1], further));
+  }
+  const [before, after] = [new Map(ones), new Map(twos)];
+  return [...new Set([...before.keys(), ...after.keys()])].some((key) => {
+    const further = paths.filter(([first]) => first !== undefined && String(first) === key).map((path) => path.slice(1));
+    const [child, other] = [before.get(key), after.get(key)];
+    return child && other ? isMore(child, other, further) : further.every((path) => path.length);
+  });
+}
+
 const prints = new WeakMap<Model, string>();
 let read = 0;
 
