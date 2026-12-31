@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-export const HOME = join(dirname(fileURLToPath(import.meta.url)), '..');
+const HOME = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const CLI = join(HOME, 'src', 'cli.ts');
 
 const directories: string[] = [];
@@ -32,6 +32,12 @@ export function installZod(root: string): string {
   mkdirSync(join(root, 'node_modules'), { recursive: true });
   symlinkSync(join(HOME, 'node_modules', 'zod'), join(root, 'node_modules', 'zod'), 'junction');
   return root;
+}
+
+/** Version 3.25.76, whose code also comes with version 4. */
+export function installZod3(root: string): void {
+  put({ 'package.json': '{"name":"zod","version":"3.25.76","type":"module","main":"index.js"}', 'index.js': "export * from './v3/index.js';\n" }, join(root, 'node_modules/zod'));
+  cpSync(join(HOME, 'node_modules/zod/v3'), join(root, 'node_modules/zod/v3'), { recursive: true });
 }
 
 export function git(root: string, ...args: string[]): void {

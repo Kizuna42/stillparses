@@ -1,5 +1,5 @@
 import { ask, askLater, TooSlow } from './ask.ts';
-import { begin, isRaised } from './doubt.ts';
+import { begin, isMatched, isRaised, type Doubt } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
@@ -28,6 +28,8 @@ export interface Note {
   said?: { message: string; by: string } | undefined;
   /** The old version asked for a random number or the time, so another look may show something else. */
   chance?: boolean | undefined;
+  /** Both versions had to leave out a rule for this very value, which may not be fine with it. */
+  open?: boolean | undefined;
 }
 
 export interface Look {
@@ -81,8 +83,8 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const strange = path.includes(STRANGER);
       // A key that is new in the result is an addition, not a change.
       if (!('before' in difference) && !strange && !steps.every(({ outer, inner }) => inner && outer?.kind !== 'anything')) continue;
-      const sides: [Model, Steps][] = [[older, steps], [newer, along(newer, difference.path, payload)]];
-      if (sides.some((side) => isDoubtful(...side) || isAlong(...side, isGuess) || isAlong(...side, isCaught))) continue;
+      const sides: [Side, Side] = [[older, steps], [newer, along(newer, difference.path, payload)]];
+      if (isDoubtful(...sides) || isDoubtful(sides[1], sides[0]) || sides.some((side) => isAlong(...side, isGuess) || isAlong(...side, isCaught))) continue;
       const how = !('after' in difference) ? 'dropped' : !('before' in difference) ? 'added' : 'changed';
       const there = at(payload, difference.path);
       const reason = how === 'added' ? (there === undefined ? 'was missing' : 'was dropped') + ', is now ' + show(difference.after, true)
@@ -96,6 +98,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
         reason: strange ? (how === 'dropped' ? 'undeclared keys are now dropped' : 'undeclared keys are now kept') : reason,
         value: undefined,
         chance: before.chance,
+        open: sides.some(isOpen),
       });
     }
   } else if (before.ok !== after.ok) {
@@ -107,7 +110,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const place = follow(payload, issue.path);
       const [written, steps] = [along(writer, place, payload), along(reader, place, payload)];
       // The writer only accepted this if a guess was right, or the reader rejects what may have been a wrong one.
-      if (isDoubtful(writer, written) || isAlong(writer, written, isJudged) || isAlong(reader, steps, isGuess)) continue;
+      if (isDoubtful([writer, written], [reader, steps], issue.rule) || isAlong(writer, written, isJudged) || isAlong(reader, steps, isGuess)) continue;
       // The name of a field may come from a package, and be this one.
       if (steps.some(({ inner }, index) => inner && isMissing(inner) && place[index] !== STRANGER) || isUncertain(place.at(-1), at(payload, place), issue, written.at(-1), steps.at(-1))) continue;
       const path = general(place, steps);
@@ -126,6 +129,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
         there,
         reason: explained(issue.message),
         value: CHOICE.test(code) ? (isListed(written.length ? written.at(-1)!.inner : writer) ? show(there, true) : undefined) : code === 'invalid_type' && isPlace ? typeOf(there) : undefined,
+        open: isOpen([writer, written]) || (isAboutKey(place.at(-1), at(payload, place), steps.at(-1)) && doubtsOf(keysOf(written.at(-1))).some(isRaised)),
         said: isSaid ? { message: issue.message, by } : undefined,
       });
     }
@@ -306,29 +310,60 @@ export function declares(model: Model, value: unknown): boolean {
   }
 }
 
-/** Whether a schema only accepts what is in this place because something it needs was not loaded. See doubt.ts. */
-function isDoubtful(model: Model, steps: Steps): boolean {
+/**
+ * Whether a schema only accepts what is in this place because something it needs was not loaded. See doubt.ts. A rule that
+ * the other one has to leave out as well does not count, as it is no part of what differs. "culprit" is the number of the
+ * rule that makes the difference, if it is one with a function.
+ */
+function isDoubtful([model, steps]: Side, [other, others]: Side, culprit?: unknown): boolean {
   const models = [model, ...steps.map(({ inner }) => inner)];
   // Everything further in passes as it is, too.
   if (models.slice(0, -1).some((one) => one && isAny(one, isMissing))) return true;
-  const last = models.at(-1);
-  return !!last && isAny(last, (one) => one.doubts.some(isRaised));
+  return !isMatched(doubtsOf(models.at(-1)), doubtsOf(others.length ? others.at(-1)!.inner : other), culprit);
+}
+
+/** Whether a rule was left out for what is in this place. */
+function isOpen([model, steps]: Side): boolean {
+  return doubtsOf(steps.length ? steps.at(-1)!.inner : model).some(isRaised);
+}
+
+/** What may have been left out of the rules for a value. */
+function doubtsOf(model: Model | undefined): Doubt[] {
+  const found = new Set<Doubt>();
+  if (model) isAny(model, ({ doubts }) => (doubts.forEach((one) => found.add(one)), false));
+  return [...found];
 }
 
 type Steps = ReturnType<typeof along>;
+
+/** A version, and what it has for each step to a place in the payload. */
+type Side = [Model, Steps];
 
 /**
  * The same for a key of a record or of a map, and the value that it has there. An issue does not say which of the two it is
  * about. Without a value, the key is one that the reader wants, and that the writer may want as well.
  */
-function isUncertain(key: unknown, value: unknown, { code, there }: Issue, written: Steps[number] | undefined, step: Steps[number] | undefined): boolean {
+function isUncertain(key: unknown, value: unknown, { code, there, rule, issues }: Issue, written: Steps[number] | undefined, step: Steps[number] | undefined): boolean {
   // This one is about something in the value.
   if (there === STRANGER) return false;
-  const [ours, theirs] = [written, step].map((one) => (one?.outer?.kind === 'record' || one?.outer?.kind === 'map' ? one.outer.key() : undefined));
-  const isOpen = (model: Model | undefined) => !!model && isAny(model, (one) => one.doubts.some(isRaised));
+  const [ours, theirs] = [keysOf(written), keysOf(step)];
+  const isUnsure = (model: Model | undefined) => doubtsOf(model).some(isRaised);
   // The schema for the keys takes any if a stand-in is one of them. But then Zod still looks for the others in a list.
-  if (code === 'unrecognized_keys') return isOpen(ours) || isOpen(theirs);
-  return isOpen(ours) && (value === undefined || (!!theirs && !accepts(theirs, key)));
+  if (code === 'unrecognized_keys') return isUnsure(ours) || isUnsure(theirs);
+  // Zod 4 has one issue for the key, with those of its rules inside. One rule that is known to differ is enough.
+  const culprits = code === 'invalid_key' && Array.isArray(issues) && issues.length ? (issues as Issue[]).map((one) => one.rule) : [rule];
+  return !culprits.some((culprit) => isMatched(doubtsOf(ours), doubtsOf(theirs), culprit)) && isAboutKey(key, value, step);
+}
+
+/** Whether an issue is about the key and not about the value, as far as anybody can tell. */
+function isAboutKey(key: unknown, value: unknown, step: Steps[number] | undefined): boolean {
+  const keys = keysOf(step);
+  return value === undefined || (!!keys && !accepts(keys, key));
+}
+
+/** The schema for the keys, if this is a step into a record or into a map. */
+function keysOf(step: Steps[number] | undefined): Model | undefined {
+  return step?.outer?.kind === 'record' || step?.outer?.kind === 'map' ? step.outer.key() : undefined;
 }
 
 function isMissing(model: Model): boolean {

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, existsSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { CLI, HOME, brief, git, installZod, json, prefixed, put, repository, run, type Files } from './project.ts';
+import { CLI, brief, git, installZod, installZod3, json, prefixed, put, repository, run, type Files } from './project.ts';
 
 test('the working tree against the branch it came from', () => {
   const root = repository(
@@ -78,10 +78,9 @@ test('two files, two directories, and two versions of a package', () => {
 
 test('a copy outside of the project runs on the Zod of the project', () => {
   // Not the version that comes with stillparses, which reads this default in another way.
-  const three: Files = { 'node_modules/zod/package.json': '{"name":"zod","version":"3.25.76","type":"module","main":"index.js"}', 'node_modules/zod/index.js': "export * from './v3/index.js';\n" };
   const project = (files: Files, place = '.') => {
-    const root = put({ ...prefixed(place, three), ...files });
-    cpSync(join(HOME, 'node_modules/zod/v3'), join(root, place, 'node_modules/zod/v3'), { recursive: true });
+    const root = put(files);
+    installZod3(join(root, place));
     return root;
   };
   const schema = (most: number) => "import { z } from 'zod';\nexport const Settings = z.object({ theme: z.string().max(" + most + ").default('light').optional() });\n";
@@ -441,6 +440,104 @@ test('links, submodules, and names with a space', () => {
   put({ 'shared/user.ts': user(5) }, shared);
   git(shared, 'commit', '-qam', 'less');
   for (const directory of ['.', 'app']) assert.deepEqual(brief(json(join(shared, directory), 'HEAD~1..HEAD')), ['rejected User shared/user.ts:2  "aaaaaa"']);
+});
+
+test('aliases that a tsconfig.json gets from a package or from a file that git ignores', () => {
+  const schema = "import { z } from 'zod';\nimport { most } from '#limits';\nexport const Name = z.string().max(most);\n";
+  const limit = (most: number) => 'export const most = ' + most + ';\n';
+  const paths = (target: string) => JSON.stringify({ compilerOptions: { paths: { '#limits': [target] } } });
+  const extending = (path: string) => JSON.stringify({ extends: path });
+  const shared = (name: string, config: string, file = 'base.json'): Files => prefixed('packages/' + name, { 'package.json': JSON.stringify({ name: '@acme/' + name }), [file]: config });
+  const [here, narrow] = ['${configDir}/src/limits.ts', '${configDir}/src/narrow.ts'];
+  /** A project for each tsconfig.json, or for none. */
+  const start = (configs: Record<string, string>, more: Files, ignored: Files, links: Record<string, string>) => {
+    const apps = Object.entries(configs).map(([app, config]) => prefixed(app, { 'src/name.ts': schema, 'src/limits.ts': limit(9), 'src/narrow.ts': limit(5), ...(config && { 'tsconfig.json': config }) }));
+    const root = repository(Object.assign({ '.gitignore': 'node_modules\n.gen\n/whole/tsconfig.json\n', ...more }, ...apps), ignored);
+    for (const [name, directory] of Object.entries(links)) {
+      mkdirSync(dirname(join(root, name)), { recursive: true });
+      // A package manager uses the path that git has as well, and not the short name of the temporary directory on Windows.
+      symlinkSync(join(realpathSync.native(root), directory), join(root, name), 'junction');
+    }
+    return root;
+  };
+  const found = (root: string, ...args: string[]) => json(root, ...args).findings.map(({ file, code }) => file + ' ' + code).sort();
+  const every = (configs: object) => Object.keys(configs).map((app) => app + '/src/name.ts "aaaaaa"').sort();
+
+  const configs = {
+    // A package of the workspace, linked at the top or next to the one that needs it, or asked for by its path.
+    top: extending('@acme/top/base.json'),
+    near: extending('@acme/near/base.json'),
+    path: extending('../node_modules/@acme/top/base'),
+    // An installed package, also if it takes one of the workspace to get there.
+    installed: extending('@corp/tsconfig/base.json'),
+    both: extending('@acme/both/base.json'),
+    // Files that a tool has generated. One of them leads back to a file of the project.
+    generated: extending('./.gen/tsconfig.json'),
+    back: extending('./.gen/tsconfig.json'),
+    referred: '{"references":[{"path":"./.gen/tsconfig.app.json"}]}',
+    whole: '',
+    folder: extending('./.gen/tsconfig.json'),
+  };
+  const packages = { ...shared('top', paths(here)), ...shared('near', paths('../../near/src/limits.ts')), ...shared('both', extending('@corp/tsconfig/base.json')), 'back/base.json': paths('./src/limits.ts') };
+  const ignored = {
+    ...prefixed('node_modules/@corp/tsconfig', { 'package.json': '{"name":"@corp/tsconfig"}', 'base.json': paths(here) }),
+    'generated/.gen/tsconfig.json': paths('../src/limits.ts'), 'back/.gen/tsconfig.json': extending('../base.json'), 'referred/.gen/tsconfig.app.json': paths('../src/limits.ts'), 'whole/tsconfig.json': paths(here), 'folder/.gen/tsconfig.json': paths('../src/limits'),
+  };
+  const root = start(configs, packages, ignored, { 'node_modules/@acme/top': 'packages/top', 'near/node_modules/@acme/near': 'packages/near', 'node_modules/@acme/both': 'packages/both' });
+  put(Object.fromEntries(Object.keys(configs).map((app) => [app + '/src/limits.ts', limit(5)])), root);
+  // The same alias can lead to a file in one version, and to a folder in the other one.
+  put({ 'folder/src/limits.ts': null, 'folder/src/limits/index.ts': limit(5) }, root);
+  assert.deepEqual(found(root, '--base', 'main'), every(configs));
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'two');
+  // What is in the working tree now belongs to neither of the two commits.
+  put(Object.fromEntries(Object.keys(configs).map((app) => [app + '/src/limits' + (app === 'folder' ? '/index.ts' : '.ts'), limit(7)])), root);
+  assert.deepEqual(found(root, 'main..change'), every(configs));
+  assert.ok(['@acme/top', '@corp/tsconfig'].every((name) => existsSync(join(root, 'node_modules', name, 'base.json'))));
+
+  // Each version has its own paths, also if the package is somewhere else now, or gone, and whatever the file is called.
+  const others = { changed: extending('@acme/changed/base.json'), commented: extending('@acme/commented/base.jsonc'), gone: extending('@acme/gone/base.json'), moved: extending('@acme/moved/base.json'), alias: extending('@acme/alias/base.json') };
+  const before = { ...shared('changed', paths(here)), ...shared('commented', paths(here), 'base.jsonc'), ...shared('gone', paths(here)), ...shared('moved', paths(here)), ...shared('alias', paths(here)), 'packages/alias/package.json': '{"private":true}',
+    // One that only looks like a package of the workspace.
+    'package.json': '{"workspaces":["packages/*"]}', 'examples/gone/package.json': '{"name":"@acme/gone"}', 'examples/gone/base.json': paths(narrow) };
+  const moving = start(others, before, {}, { 'node_modules/@acme/changed': 'packages/changed', 'node_modules/@acme/commented': 'packages/commented', 'node_modules/@acme/moved': 'tools/moved', 'node_modules/@acme/alias': 'packages/alias' });
+  put({
+    ...Object.fromEntries(Object.keys(others).map((app) => [app + '/src/name.ts', schema + '// Changed\n'])),
+    'packages/changed/base.json': paths(narrow), 'packages/commented/base.jsonc': paths(narrow), 'packages/alias/base.json': paths(narrow), 'gone/tsconfig.json': paths(narrow),
+    ...Object.fromEntries(['gone', 'moved'].flatMap((name) => ['package.json', 'base.json'].map((file) => ['packages/' + name + '/' + file, null]))),
+    'tools/moved/package.json': '{"name":"@acme/moved"}', 'tools/moved/base.json': paths(narrow),
+  }, moving);
+  assert.deepEqual(found(moving, '--base', 'main'), every(others));
+
+  // On Windows, git makes files out of links.
+  if (process.platform === 'win32') return;
+  // Nothing is written to where a link in the commit leads, and links that lead in circles come to an end.
+  const linked = repository({ 'src/name.ts': schema, 'src/limits.ts': limit(9), 'shared/a.ts': '', 'tsconfig.json': extending('./base.json'), 'x/tsconfig.json': '{"extends":["./a/b.json","./c/b.json"]}', 'x/b.json': '{"extends":["./a/b.json","./c/b.json"]}' }, {});
+  for (const [name, target] of [['base.json', join(linked, 'shared/base.json')], ['x/a', '.'], ['x/c', '.']] as const) symlinkSync(target, join(linked, name));
+  git(linked, 'add', '-A');
+  git(linked, 'commit', '-qm', 'links');
+  rmSync(join(linked, 'base.json'));
+  put({ 'base.json': paths(here), 'src/name.ts': schema + '// Changed\n' }, linked);
+  run(linked, '--base', 'HEAD');
+  assert.deepEqual(readdirSync(join(linked, 'shared')), ['a.ts']);
+});
+
+test('a package of the workspace that only an installation leads to', () => {
+  const schema = (name: string, from: string) => "import { z } from 'zod';\nimport { " + name + " } from '" + from + "';\nexport const Name = z.string().max(" + name + ');\n';
+  const source = (most: number) => 'export const most = ' + most + ';\n';
+  const root = repository({
+    // JSON, and a package that is linked under another name than its own.
+    'data.ts': schema('most', '@acme/data/limits.json'), 'packages/data/package.json': '{"name":"@acme/data"}', 'packages/data/limits.json': '{"most":9}',
+    'alias.ts': schema('most', '@acme/alias/limits'), 'packages/other/package.json': '{"name":"other"}', 'packages/other/limits.ts': source(9),
+  }, { 'packages/data/limits.json': '{"most":5}', 'packages/other/limits.ts': source(5) });
+  mkdirSync(join(root, 'node_modules/@acme'));
+  for (const [name, directory] of [['data', 'data'], ['alias', 'other']] as const) symlinkSync(join(realpathSync.native(root), 'packages', directory), join(root, 'node_modules/@acme', name), 'junction');
+  const found = (...args: string[]) => json(root, ...args).findings.map(({ file, code, through }) => [file, code, ...through].join(' ')).sort();
+  const expected = ['alias.ts "aaaaaa" packages/other/limits.ts', 'data.ts "aaaaaa" packages/data/limits.json'];
+  assert.deepEqual(found('--base', 'main'), expected);
+  git(root, 'commit', '-qam', 'two');
+  put({ 'packages/data/limits.json': '{"most":7}', 'packages/other/limits.ts': source(7) }, root);
+  assert.deepEqual(found('main..change'), expected);
 });
 
 test('the result for other programs', () => {
