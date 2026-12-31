@@ -17,6 +17,27 @@ export function labelFor(name: string, variable: string): string {
 
 export const nameIn = (label: string): string => label.replace(MARKED, '');
 
+/** Stands between the labels in one that is for several of them, as a value can be up to more than one package or variable. */
+const AND = '\n';
+
+/** The parts of a label. A loop can ask for the same ones a million times, and then a part of the work is done already. */
+export function labelsIn(label: string): readonly string[] {
+  let all = split.get(label);
+  if (!all) split.set(label, (all = label.split(AND)));
+  return all;
+}
+
+const split = new Map<string, readonly string[]>();
+
+/** One label for both. If the first one has the other in it, that is the first one itself. */
+export function both(one: string | undefined, other: string): string {
+  if (one === undefined || one === other) return other;
+  if ((AND + one + AND).includes(AND + other + AND)) return one;
+  const all = labelsIn(one);
+  const more = labelsIn(other).filter((label) => !all.includes(label));
+  return more.length ? [...all, ...more].join(AND) : one;
+}
+
 /** The labels of all stand-ins. Whatever else answers to any name, as they do, is not in here. */
 export const labels = new WeakMap<object, string>();
 
@@ -84,9 +105,11 @@ export function onUse(listener: typeof tell): void {
 
 /** Takes note that a stand-in has been used. Where there is a real value behind it, no loop waits for another one in vain. */
 export function touch(label: string, isReal = false): void {
-  touched.add(label);
-  tell?.(label);
-  for (let call = caller(); call; call = call.outer) (call.used ??= new Set()).add(label);
+  for (const one of labelsIn(label)) {
+    touched.add(one);
+    tell?.(one);
+    for (let call = caller(); call; call = call.outer) (call.used ??= new Set()).add(one);
+  }
   if (!isReal && ++count - since > PATIENCE.used) throw new Error('it does not come to an end');
 }
 
@@ -120,7 +143,7 @@ const IN_TEXT = /stand-in:([^\s"'`|,;]+);?(?:=;)?/;
 const GUESSED = '=;';
 
 /** More text can follow, so it has an end. */
-export const textOf = (label: string, isGuess = false): string => TEXT + label + ';' + (isGuess ? GUESSED : '');
+export const textOf = (label: string, isGuess = false): string => labelsIn(label).map((one) => TEXT + one + ';').join('') + (isGuess ? GUESSED : '');
 
 /** What Zod 4 asks of a schema. In the place of one, a stand-in accepts everything, so that the rest can be checked. */
 const ANY = { def: { type: 'any' }, traits: new Set(['$ZodType', '$ZodAny']), optin: 'optional', optout: 'optional', run: (payload: unknown) => payload, parse: (payload: unknown) => payload };
@@ -228,27 +251,36 @@ export function mentioned(message: string): string[] {
   return Array.from(message.matchAll(/\(something from (.+?)\)/g), ([, label]) => label!);
 }
 
-/** The one in a text that code may have written. A longer one takes too long to look at each time. */
+let latest: { text: string; label: string | undefined } = { text: '', label: undefined };
+
+/** The label of a text that code may have written. A longer one takes too long to look at each time. */
 export function labelIn(text: string): string | undefined {
-  return text.length > TEXT.length && text.length < 10_000 && text.includes(TEXT) ? standInLabel(text) : undefined;
+  if (text.length <= TEXT.length || text.length >= 10_000 || !text.includes(TEXT)) return undefined;
+  // A loop often asks for the same one.
+  if (text !== latest.text) latest = { text, label: standInLabel(text) };
+  return latest.label;
 }
 
-/** The same for all of them, as a text or a regular expression can be made from several. */
-export function standInLabels(value: unknown): string[] {
+/** The labels of all that a value stands for, one by one. */
+export function standInLabels(value: unknown): readonly string[] {
   const label = standInLabel(value);
-  if (label === undefined) return [];
-  const text = typeof value === 'string' ? value : value instanceof RegExp ? textIn(value) : undefined;
-  return text === undefined ? [label] : Array.from(text.matchAll(new RegExp(IN_TEXT, 'g')), ([, one]) => one!);
+  return label === undefined ? [] : labelsIn(label);
+}
+
+function labelInText(text: string): string | undefined {
+  if (!text.includes(TEXT)) return undefined;
+  const all = new Set(Array.from(text.matchAll(new RegExp(IN_TEXT, 'g')), ([, one]) => one!));
+  return all.size ? [...all].join(AND) : undefined;
 }
 
 /** The source of a pattern has a backslash in front of each slash, and the project may have put more of them there. */
 const textIn = (pattern: RegExp): string => pattern.source.replace(/\\(.)/g, '$1');
 
-/** The package a stand-in replaces, also if it ended up in a text or in a regular expression. Undefined for every other value. */
+/** The package a stand-in replaces, also if it ended up in a text or in a regular expression, which can be made from several. Undefined for every other value. */
 export function standInLabel(value: unknown): string | undefined {
-  if (typeof value === 'string') return IN_TEXT.exec(value)?.[1];
+  if (typeof value === 'string') return labelInText(value);
   if ((typeof value !== 'object' || value === null) && typeof value !== 'function') return undefined;
-  if (value instanceof RegExp) return IN_TEXT.exec(textIn(value))?.[1];
+  if (value instanceof RegExp) return labelInText(textIn(value));
   try {
     const label = (value as Record<PropertyKey, unknown>)[LABEL];
     return typeof label === 'string' ? label : undefined;
