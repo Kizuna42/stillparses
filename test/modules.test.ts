@@ -709,6 +709,50 @@ await new Promise((resolve) => setTimeout(resolve, 50));
   assert.deepEqual([brief(traced), traced.notChecked], [['rejected trace trace.ts:7  6'], []]);
 });
 
+test('a time or a random number that is taken once instead of each time', () => {
+  const schemas = {
+    Event: ['z.object({ at: z.number().default(() => Date.now()) })', 'z.object({ at: z.number().default(Date.now()) })'],
+    Note: ['z.object({ at: z.date().default(() => new Date()) })', 'z.object({ at: z.date().default(new Date()) })'],
+    Stamp: ['z.object({ n: z.number() }).transform((value) => ({ ...value, at: Date.now() }))', 'z.object({ n: z.number() }).transform((value) => ({ ...value, at: now }))'],
+    Item: ['z.object({ id: z.string().default(() => crypto.randomUUID()) })', 'z.object({ id: z.string().default(crypto.randomUUID()) })'],
+  };
+  const source = (zod: string, index: number) => `import { z } from '${zod}';
+import { validator } from 'server-kit';
+const now = Date.now();
+${Object.entries(schemas).map(([name, both]) => `export const ${name} = ${both[index]};\n`).join('')}
+validator('json', ${schemas.Event[index]});
+`;
+  const wait = (time: number) => `await new Promise((resolve) => setTimeout(resolve, ${time}));\n`;
+  // The others are not ready before all of them have begun, so they take turns.
+  const files = (zod: string, index: number, more = ''): Files => ({ 'a.ts': source(zod, index) + more, 'b.ts': wait(250) + more + source(zod, index), 'c.ts': wait(300) + source(zod, index) });
+  const expected = ['a.ts', 'b.ts', 'c.ts'].flatMap((file) => [...Object.keys(schemas), 'validator("json")'].map((name) => file + ' ' + name));
+  for (const zod of ['zod', 'zod/v3']) {
+    for (const [older, newer] of [[0, 1], [1, 0]] as const) {
+      const { findings } = json(repository(files(zod, older), files(zod, newer)), '--base', 'main');
+      assert.deepEqual(findings.map(({ kind, file, schema }) => kind + ' ' + file + ' ' + schema).sort(), expected.map((one) => 'changed ' + one).sort());
+    }
+  }
+});
+
+test('a time or a random number that both versions take in the same way', () => {
+  const source = `import { z } from 'zod';
+import { validator } from 'server-kit';
+let last = Date.now();
+setInterval(() => (last = Date.now()), 1);
+export const once = z.object({ at: z.number().default(Date.now()), on: z.date().default(new Date()), id: z.string().default(crypto.randomUUID()) });
+export const each = z.object({ at: z.number().default(() => Date.now()), on: z.date().default(() => new Date()), id: z.string().default(() => crypto.randomUUID()) });
+export const often = z.object({ n: z.number() }).transform((value) => ({ ...value, at: last }));
+validator('json', z.object({ at: z.number().default(Date.now()), id: z.string().default(crypto.randomUUID()) }));
+`;
+  const wait = (time: number) => `await new Promise((resolve) => setTimeout(resolve, ${time}));\n`;
+  // One file now asks for a random number between the others, which are still waiting.
+  const files = (most: number, more: string): Files => ({ 'a.ts': source, 'b.ts': wait(250) + `import { z } from 'zod';\n${more}export const name = z.string().max(${most});\n`, 'c.ts': wait(300) + source });
+  for (const add of ['', 'export const other = z.string().default(crypto.randomUUID());\n']) {
+    const root = repository(files(9, ''), { ...files(5, 'Math.random();\n'), 'a.ts': source + add, 'c.ts': files(5, '')['c.ts'] + add });
+    assert.deepEqual(brief(json(root, '--base', 'main')), ['rejected name b.ts:4  "aaaaaa"']);
+  }
+});
+
 test('modules that fail in part, for want of an environment or for another reason', () => {
   const source = (most: number) => `import { z } from 'zod';
 import { createEnv } from '@t3-oss/env-nextjs';

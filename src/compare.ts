@@ -2,7 +2,7 @@ import { clock, misses } from './ask.ts';
 import { constantsIn } from './constants.ts';
 import { forget } from './doubt.ts';
 import { hiding, type Hidden } from './hidden.ts';
-import { isRandom, isSame, look, THREW, type Kind, type Note } from './look.ts';
+import { isRandom, isSame, look, THREW, type Kind, type Look, type Note } from './look.ts';
 import { Reader, type Model, type Schema } from './model.ts';
 import { isNew, isSimpler, Payloads, SAME_CODE, type Hints, type Limits } from './payloads.ts';
 import { children, equal, fingerprint, OF_ZOD } from './same.ts';
@@ -132,13 +132,19 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
   let findings: Finding[] = [];
   const until = clock() + 3_000;
   const budget = { left: 1_000 };
+  // A record with a thousand new keys has as many findings, and all of them have the same payload.
+  let latest: { text: string; looks: Map<number, Look> } | undefined;
   for (const [signature, known] of found) {
     const { values, recorded } = known;
     const shows = async (payload: unknown) => (await look(...versions, payload, { recorded, most: SHORT })).notes.get(signature);
     const { payload, note } = await shrink(known, shows, until);
+    const text = show(payload) + recorded;
+    if (latest?.text !== text) latest = { text, looks: new Map() };
+    const { looks } = latest;
     // Both versions have confirmed this. That one of them takes too long now is no reason to drop it.
     const isGone = async (seed: number) => {
-      const { late, notes } = await look(...versions, payload, { seed, recorded });
+      if (!looks.has(seed)) looks.set(seed, await look(...versions, payload, { seed, recorded }));
+      const { late, notes } = looks.get(seed)!;
       return !late && !notes.has(signature);
     };
     if ((await isGone(1)) || (await isGone(2)) || (await isRandom(...versions, payload, note, budget))) continue;

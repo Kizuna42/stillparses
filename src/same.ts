@@ -99,8 +99,9 @@ export function differs(one: Model, two: Model, paths: PropertyKey[][], assumed 
     return ones.length !== twos.length || ones.some(([, child], index) => isMore(child, twos[index]![1], further));
   }
   const [before, after] = [new Map(ones), new Map(twos)];
+  const under = Map.groupBy(paths.filter((path) => path.length), ([first]) => String(first));
   return [...new Set([...before.keys(), ...after.keys()])].some((key) => {
-    const further = paths.filter(([first]) => first !== undefined && String(first) === key).map((path) => path.slice(1));
+    const further = (under.get(key) ?? []).map((path) => path.slice(1));
     const [child, other] = [before.get(key), after.get(key)];
     return child && other ? isMore(child, other, further) : further.every((path) => path.length);
   });
