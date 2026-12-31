@@ -346,7 +346,7 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const few = (post: any, context: any) => void (post.tags.length > 2_000 && context.addIssue({ code: 'custom', path: ['tags'], message: 'Too many' }));
     await rejected(post, post.superRefine(few), [2_000], '{"name":"a","body":"a","tags":Array(2001).fill("a")}');
     const record = z.record(z.string(), z.number());
-    await rejected(record.refine((all: object) => Object.keys(all).length <= 5_000), record.refine((all: object) => Object.keys(all).length <= 2_000), items, 'Object.fromEntries(Array.from({length:2001},(_,i)=>["a"+i,1]))');
+    await rejected(record.refine((all: object) => Object.keys(all).length <= 5_000), record.refine((all: object) => Object.keys(all).length <= 2_000), [...items, ...texts], 'Object.fromEntries(Array.from({length:2001},(_,i)=>["a"+i,1]))');
   });
 
   test(version + ': a large number in a rule for an object with many texts', async () => {

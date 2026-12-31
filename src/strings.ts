@@ -65,6 +65,9 @@ export const REALISTIC = [
 /** Strings longer than this are not built. */
 export const LONGEST = 20_000_000;
 
+/** Above this many characters, one text of a kind has to do. Each takes milliseconds to try, and all of them fill the memory. */
+export const HUGE = 1_000_000;
+
 export function formatValues(format: string): string[] {
   return (ALIASES[format] ?? [format]).flatMap((name) => FORMATS[name] ?? []);
 }
@@ -90,15 +93,15 @@ export function stringValues(rules: StringRules): unknown[] {
   const parts = head + tail;
   if (parts) values.push(parts, `${parts}a`, `a${parts}`, `a${parts}a`, parts.toUpperCase());
   const lengths = [...limits].flatMap((limit) => [limit, limit + 1, limit - 1]).filter((length) => length >= 0 && length <= LONGEST);
-  const resize = resizing(patterns, valid, lengths.filter((length) => length > 0 && length <= 1_000_000));
+  const { resize, one } = resizing(patterns, valid, lengths.filter((length) => length > 0));
   for (const length of lengths) {
-    values.push('a'.repeat(length));
+    if (length <= HUGE) values.push('a'.repeat(length));
     if (parts && length > parts.length) values.push(parts + 'a'.repeat(length - parts.length), 'a'.repeat(length - parts.length) + parts);
     if (head && tail && length > parts.length) values.push(head + 'a'.repeat(length - parts.length) + tail);
-    values.push(...resize(length));
+    values.push(...(length <= HUGE ? resize(length) : one(length)));
   }
   const bases = valid.length ? [...valid] : [parts];
-  for (const limit of [...limits].filter((limit) => limit > 0 && limit <= 1_000_000)) {
+  for (const limit of [...limits].filter((limit) => limit > 0 && limit <= HUGE)) {
     // PLAIN has what there is to try with a single letter.
     for (const length of [limit, limit - 1]) bases.push(...(length > 1 ? ['a'.repeat(length)] : []), ...resize(length));
   }
@@ -157,23 +160,47 @@ const PLACES = 8;
 /** Makes a text longer or shorter. */
 type Way = (text: string, length: number) => string[];
 
-/** The ways that were found. The same field is in many schemas, and an expression that is too slow should be so only once. */
-const known = new Map<string, Map<string, Way>>();
+/** The ways that were found, and for a very long text the first one that fits. */
+interface Ways {
+  ways: Map<string, Way>;
+  picks: Map<number, Way>;
+}
 
-/** Resizes all texts to one of the lengths. Without an answer in time, their ends are repeated or cut off. */
-function resizing(patterns: RegExp[], texts: string[], lengths: number[]): (length: number) => string[] {
+/** The same field is in many schemas, and an expression that is too slow should be so only once. */
+const known = new Map<string, Ways>();
+
+/**
+ * Resizes all texts to one of the lengths. Without an answer in time, their ends are repeated or cut off. "one" makes as few
+ * texts as it can, which are aaaa or the first of the others that fits. If that is not known, it makes one of each.
+ */
+function resizing(patterns: RegExp[], texts: string[], lengths: number[]): { resize: (length: number) => string[]; one: (length: number) => string[] } {
   const key = JSON.stringify([patterns.map(String), texts, lengths]);
-  let ways = known.get(key);
-  if (!ways) {
-    const found = (ways = new Map<string, Way>());
+  let found = known.get(key);
+  if (!found) {
+    const { ways, picks } = (found = { ways: new Map(), picks: new Map() } as Ways);
     known.set(key, found);
     const fits = (text: string) => patterns.every((pattern) => pattern.test(text));
     if (patterns.length && texts.length && lengths.length) finishes(TIME, () => {
-      for (const length of lengths) for (const text of texts) found.set(length + ' ' + text, wayFor(text, length, fits));
+      for (const length of lengths) {
+        for (const text of texts) {
+          const way = wayFor(text, length, fits);
+          ways.set(length + ' ' + text, way);
+          if (length <= HUGE || picks.has(length)) continue;
+          const at = [...plain(text, trialOf(text, length)), ...way(text, trialOf(text, length))].findIndex(fits);
+          if (at >= 0) picks.set(length, (_, length) => [...plain(text, length), ...way(text, length)].slice(at, at + 1));
+        }
+      }
     });
   }
-  return (length) => (lengths.includes(length) ? texts.flatMap((text) => (ways.get(length + ' ' + text) ?? atEnds)(text, length)) : []);
+  const { ways, picks } = found;
+  const each = (length: number) => (lengths.includes(length) ? texts.map((text) => (ways.get(length + ' ' + text) ?? atEnds)(text, length)) : []);
+  return {
+    resize: (length) => each(length).flat(),
+    one: (length) => picks.get(length)?.('', length) ?? ['a'.repeat(length), ...(each(length)[0] ?? []).slice(0, 1)],
+  };
 }
+
+const plain: Way = (_, length) => ['a'.repeat(length)];
 
 /** What a text ends or begins with is repeated, as that is most likely to be allowed. */
 const atEnds: Way = (text, length) => {
@@ -197,10 +224,14 @@ export function resized(text: string, length: number, fits: (text: string) => bo
   return undefined;
 }
 
+/** A shorter length that says as much. The difference is a multiple of the text, so that it ends at the same character when all of it is repeated. */
+function trialOf(text: string, length: number): number {
+  return length > TRIAL ? TRIAL + ((length - TRIAL) % text.length) : length;
+}
+
 /** The first way that leads to a text that fits. */
 function wayFor(text: string, length: number, fits: (text: string) => boolean): Way {
-  // Shorter by a multiple of the text, so that it ends at the same character when all of it is repeated.
-  const trial = length > TRIAL ? TRIAL + ((length - TRIAL) % text.length) : length;
+  const trial = trialOf(text, length);
   const works = (way: Way, length = trial) => way(text, length).some(fits);
   if (text.length > TRIAL || works(atEnds)) return atEnds;
   const isWord = (at: number) => Number(/\w/.test(text[at]!));

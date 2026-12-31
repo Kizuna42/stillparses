@@ -156,7 +156,7 @@ function tooSlow(): TooSlow {
 }
 
 /** The length of the longest text in a payload. */
-function longest(value: unknown): number {
+export function longest(value: unknown): number {
   if (typeof value === 'string') return value.length;
   let most = 0;
   for (const item of itemsOf(value)) most = Math.max(most, longest(item));

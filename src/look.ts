@@ -244,7 +244,7 @@ export function isSame(one: Note, two: Note, payloads: unknown[]): boolean {
 
 /** A message without what it quotes from the payload, so that the same rule has the same signature each time. */
 function template(message: string, payload: unknown): string {
-  const quotes = new Set([...show(payload).matchAll(/"(?:[^"\\]|\\.)*"/g)].map(([quote]) => JSON.parse(quote) as string));
+  const quotes = new Set([...quoted(show(payload))].map((quote) => JSON.parse(quote) as string));
   let text = message;
   for (const quote of [...quotes].sort((a, b) => b.length - a.length)) {
     // Single letters follow below. A key such as id must not be cut out of the word invalid.
@@ -252,6 +252,21 @@ function template(message: string, payload: unknown): string {
     else if (!/^\w?$/.test(quote)) text = text.replace(new RegExp((/^\w/.test(quote) ? '\\b' : '') + quote.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&') + (/\w$/.test(quote) ? '\\b' : ''), 'g'), '…');
   }
   return text.replace(/\b\w\b|\d+/g, '…').replace(/[\s…]+/g, ' ').replace(/(["'`])\1/g, '$1 $1');
+}
+
+/** Every text in quotes. A regular expression runs out of stack for one with millions of characters. */
+function* quoted(text: string): Generator<string> {
+  for (let start = text.indexOf('"'); start >= 0; ) {
+    let end = start;
+    let slashes: number;
+    do {
+      end = text.indexOf('"', end + 1);
+      if (end < 0) return;
+      for (slashes = 0; text[end - 1 - slashes] === '\\'; ) slashes++;
+    } while (slashes % 2);
+    yield text.slice(start, end + 1);
+    start = text.indexOf('"', end + 1);
+  }
 }
 
 /** Schemas that have asked to be waited for. */
