@@ -55,7 +55,7 @@ export function run(cwd: string, ...args: string[]): { code: number | null; out:
 }
 
 export interface Json {
-  findings: { kind: string; schema: string; file: string; line: number; path: string; payload?: unknown; code: string; through: string[]; missing: string[] }[];
+  findings: { kind: string; schema: string; file: string; line: number; path: string; reason: string; payload?: unknown; code: string; through: string[]; missing: string[] }[];
   compared: number;
   notCompared: number;
   ignored: number;
