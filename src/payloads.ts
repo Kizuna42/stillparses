@@ -12,7 +12,7 @@ import { EACH, made, show } from './show.ts';
 import { touched } from './stand-in.ts';
 import { REALISTIC, resized } from './strings.ts';
 import { takeTurns } from './turns.ts';
-import { accepts, along, at, complaints, facing, ignores, inside, isPlain, keeps, like, opposite, prune, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, complaints, facing, hasToWait, ignores, inside, isPlain, keeps, learn, like, opposite, prune, set, STRANGER, unanswered, unwrap } from './walk.ts';
 
 /** Tried in every position, whatever the schema asks for. In an object, undefined means that the key is left out. */
 const WRONG: unknown[] = [undefined, null, true, 0, '', 'a', '1', [], {}];
@@ -42,6 +42,9 @@ const AS_IS: Model = {
 
 /** Pairs of fields are only tried while there are fewer than this. */
 const MOST_PAIRS = 2_000;
+
+/** How many values one search asks about at once if the answers do not come at once, and how often it does so. */
+const [MOST_UNSURE, MOST_ROUNDS] = [200, 10];
 
 /** How many values from the code of a rule each field gets in these pairs. */
 const MOST_CONSTANTS = 12;
@@ -117,6 +120,17 @@ interface Place {
   judge?: { model: Model; value: unknown };
 }
 
+/** Values about which a schema has to be asked that does not answer at once. */
+interface Question {
+  models: Model[];
+  values: unknown[];
+  /** Whether a value has to be accepted by all of the models, or by one of them. */
+  by: 'all' | 'one';
+  /** After this many of such values, the others do not matter. */
+  enough: number;
+  until: number;
+}
+
 interface Field {
   key: string;
   model: Model;
@@ -174,6 +188,10 @@ export class Payloads {
   readonly #makeshift = new Map<string, Ordinary>();
   readonly #rows = new Map<Model, { other: Model | undefined; length: number; row: Row }[]>();
   #cuts = 0;
+  /** What all() has to find out before it goes on. */
+  #questions: Question[] = [];
+  /** Whether the answers have come in time so far. */
+  #isPatient = true;
 
   constructor({ constants = [], mentions = () => [], most = 20_000, time = Infinity }: Limits & Hints = {}) {
     this.#constants = constants;
@@ -184,13 +202,14 @@ export class Payloads {
   }
 
   /** The payloads that are worth trying on the whole schema. */
-  *all(older: Model, newer: Model): Generator<unknown> {
+  async *all(older: Model, newer: Model): AsyncGenerator<unknown> {
     for (const size of ['full', 'small'] as const) yield* [this.ordinary(older, newer, size, start(false)), this.ordinary(newer, older, size, start(true))];
     const part = this.#part(older, newer, []);
     this.accepted = part.accepted;
     this.hollow = part.hollow;
     for (const { value } of part.telling.values()) yield value;
     if (!part.waits) return;
+    await this.#answer();
     let left = this.#most;
     for (const value of takeTurns([this.values(older, newer), this.values(newer, older, true)])) {
       if (left-- <= 0 || clock() > this.#until) {
@@ -199,7 +218,42 @@ export class Payloads {
       }
       yield value;
       yield* pruned(older, newer, value);
+      await this.#answer();
     }
+  }
+
+  /** Gets the answers to all open questions. What was found without them is looked for again. */
+  async #answer(): Promise<void> {
+    if (!this.#questions.length) return;
+    for (const question of this.#questions.splice(0)) if (this.#isPatient) await this.#settle(question);
+    this.#makeshift.clear();
+  }
+
+  async #settle({ models, values, by, enough, until }: Question): Promise<void> {
+    let left = enough;
+    for (const value of values) {
+      let isFit = false;
+      for (const model of models) {
+        if (clock() > until || !(await learn(model, value))) {
+          this.#isPatient = false;
+          this.stopped = true;
+          return;
+        }
+        isFit = accepts(model, value);
+        if (isFit === (by === 'one')) break;
+      }
+      if (isFit && --left <= 0) return;
+    }
+  }
+
+  /** The same as ordinary(), but once the answers are there that it takes. Until then it gives out what there is, so that all() can get them. */
+  *#known(model: Model, other: Model | undefined, size: 'small' | 'full', place: Place): Generator<unknown, unknown> {
+    let value = this.ordinary(model, other, size, place);
+    for (let round = 0; this.#questions.length && !this.#busy.length && !place.searching && round < MOST_ROUNDS; round++) {
+      yield value;
+      value = this.ordinary(model, other, size, place);
+    }
+    return value;
   }
 
   /** All payloads for one version of a schema. */
@@ -332,14 +386,15 @@ export class Payloads {
       return makeshift[size];
     }
 
-    const [cuts, began, missed] = [this.#cuts, clock(), misses()];
+    const [cuts, began, missed, open] = [this.#cuts, clock(), misses(), unanswered()];
     makeshift[size] = undefined;
     const { value, good } = this.#search(model, other, size, place);
     // It may only be this deep inside a schema that contains itself, or out of time, that there is nothing better.
     const now = clock();
     const late = misses() !== missed;
     if (late) makeshift.late = true;
-    if (good || (cuts === this.#cuts && (now < this.#ready || now - began > 1_000))) {
+    const isKnown = !this.#isPatient || unanswered() === open;
+    if (isKnown && (good || (cuts === this.#cuts && (now < this.#ready || now - began > 1_000)))) {
       shared[size] = value;
       if (late) shared.late = true;
     }
@@ -348,10 +403,19 @@ export class Payloads {
 
   #search(model: Model, other: Model | undefined, size: 'small' | 'full', place: Place): { value: unknown; good: boolean } {
     let best: { value: unknown; own: boolean } | undefined;
+    const unsure: unknown[] = [];
     for (const value of this.#candidates(model, other, size, place)) {
+      if (unsure.length && (unsure.length >= MOST_UNSURE || isLong(value))) break;
+      const open = unanswered();
       const own = accepts(model, value);
-      if (own && (!other || accepts(other, value))) return { value, good: true };
+      const good = own && (!other || accepts(other, value));
+      if (good && this.#isPatient && unanswered() !== open) unsure.push(value);
+      else if (good) return { value, good: true };
       if (!best || (own && !best.own)) best = { value, own };
+    }
+    if (unsure.length) {
+      this.#ask(model, other, unsure);
+      return { value: unsure[0], good: false };
     }
     // Where this only passes a value on, there is nothing to repair that has not been tried further in.
     if (!best || (['wrap', 'union'].includes(model.kind) && !model.functions.length)) return { value: best?.value, good: false };
@@ -447,6 +511,7 @@ export class Payloads {
     // If a part is at fault on its own, there was no better value for it.
     const isLost = (value: unknown, [first]: Issue[]) => !!first && [model, other].some((one) => one && this.#isAtFault(one, value, first.path));
     const tried = new Set([show(start)]);
+    const unsure: unknown[] = [];
     let value = start;
     let issues = against(value);
     let left = 500;
@@ -455,7 +520,12 @@ export class Payloads {
       for (const candidate of this.#near(model, other, value, first!.path, place)) {
         if (left-- <= 0 || clock() > this.#ready) break search;
         if (!isNew(tried, show(candidate))) continue;
+        const open = unanswered();
         const after = against(candidate);
+        if (!after.length && this.#isPatient && unanswered() !== open) {
+          unsure.push(candidate);
+          continue;
+        }
         // A value of the wrong type is no progress: the rules come after the types, and would only keep quiet.
         if (after.some((one) => one.message === first!.message) || basic(after) > basic(issues) || isLost(candidate, after)) continue;
         [value, issues] = [candidate, after];
@@ -463,7 +533,13 @@ export class Payloads {
       }
       break;
     }
+    if (issues.length && unsure.length) this.#ask(model, other, unsure);
     return value;
+  }
+
+  /** Asks for the first of some values that both versions accept. */
+  #ask(model: Model, other: Model | undefined, values: unknown[]): void {
+    this.#questions.push({ models: other ? [model, other] : [model], values, by: 'all', enough: 1, until: this.#ready });
   }
 
   /** Whether one of the parts on the way to the place of a complaint does not even accept its own value. */
@@ -494,7 +570,7 @@ export class Payloads {
   *#vary(model: Model, other: Model | undefined, outer: Place): Generator<unknown> {
     if (repeats(model, outer)) return;
     const place = this.#within(model, other, outer);
-    const full = this.ordinary(model, other, 'full', outer);
+    const full = yield* this.#known(model, other, 'full', outer);
     if (other && !place.searching && !place.made && !accepts(model, full) && isNews(model, other)) this.hollow = true;
     if (model.functions.length) place.judge ??= { model, value: full };
     yield full;
@@ -512,7 +588,7 @@ export class Payloads {
         break;
       }
       case 'object': {
-        const small = this.ordinary(model, other, 'small', outer);
+        const small = yield* this.#known(model, other, 'small', outer);
         yield small;
         if (isPlain(small)) {
           yield { ...small, [STRANGER]: 1 };
@@ -651,17 +727,31 @@ export class Payloads {
     const isLate = () => clock() > (outer?.until ?? this.#until) && ((outer ?? this).stopped = true);
     const fits = (text: string) => !isLate() && this.#fitting([text], model, other).length > 0;
     const canMake = (length: number) => length > 0 && length <= LONGEST_TEXT;
+    const models = other ? [model, other] : [model];
+    // The answers are there when this goes on, see all().
+    const ask = function* (this: Payloads, values: unknown[], enough: number): Generator<unknown> {
+      if (!models.some(hasToWait) || !this.#isPatient) return;
+      this.#questions.push({ models, values, by: 'one', enough, until: this.#until });
+      yield full;
+    }.bind(this);
     // If the rule lets aaaa through, that has been tried with all of these lengths.
-    if (typeof full === 'string' && /^a+$/.test(full) && inner.lengths.filter(canMake).every((length) => fits('a'.repeat(length)))) return;
+    if (typeof full === 'string' && /^a+$/.test(full)) {
+      const plain = inner.lengths.filter(canMake).map((length) => 'a'.repeat(length));
+      yield* ask(plain, Infinity);
+      if (plain.every(fits)) return;
+    }
     const texts: string[] = [];
+    yield* ask([full, ...REALISTIC], 3);
     for (const text of new Set([full, ...REALISTIC])) if (texts.length < 3 && typeof text === 'string' && text && fits(text)) texts.push(text);
     const inOrder = [...lengths].filter(canMake).sort((a, b) => a - b);
     // What is allowed goes from the length of the text to a limit, so after a few that are not, the next ones will not be either.
-    const resize = function* (text: string, some: number[]): Generator<string> {
+    const resize = function* (text: string, some: number[]): Generator<unknown> {
       let missed = 0;
       for (const length of some) {
         if (missed === MOST_MISSED || isLate()) return;
-        const next = resized(text, length, fits);
+        const ways = resized(text, length);
+        yield* ask(ways, 1);
+        const next = ways.find(fits);
         missed = next === undefined ? missed + 1 : 0;
         if (next !== undefined) yield next;
       }

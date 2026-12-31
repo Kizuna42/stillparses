@@ -125,7 +125,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     if (result?.rejected || result?.late) rejected.push(visible(show(payload)));
   }
   const payloads = new Payloads({ ...options, time: equal(...versions, 'same code') ? Math.min(time, SAME_CODE) : time });
-  for (const payload of payloads.all(...versions)) await attempt(payload);
+  for await (const payload of payloads.all(...versions)) await attempt(payload);
 
   // A payload can have a word in common with a message by chance, which makes that look like another one.
   for (const [signature, one] of found) {
