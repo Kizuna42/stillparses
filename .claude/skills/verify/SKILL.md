@@ -5,7 +5,9 @@ description: "Runs stillparses on a small project, the way a user calls it, and 
 
 # Use the change like a user does
 
-Tests that pass show the forms that somebody thought of. Here you try to break what you changed. The tool runs from its source, so there is nothing to build.
+Tests that pass show the forms that somebody thought of. Here you try to break what you changed. The tool runs from its source, so there is nothing to build, but it needs `npm ci`.
+
+Start in the root of the repository. A new shell does not know `here` and `try`, so set them there again.
 
 ## 1. A project, and main next to your change
 

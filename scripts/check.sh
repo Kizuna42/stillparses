@@ -1,5 +1,5 @@
 #!/bin/bash
-# What a cloud session of Claude Code has to pass before it may stop, if it changed something here. It takes about three minutes there.
+# What a cloud session of Claude Code has to pass before it may stop, if it changed something here. It takes two to three minutes there.
 # The tests of the command line run one after another and take five minutes on their own, so they are left to CI and `npm run check`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -10,5 +10,9 @@ tests=()
 for file in test/*.test.ts; do
   [ "$file" = test/cli.test.ts ] || tests+=("$file")
 done
-# This reporter names the tests that failed at the end, which is the part that the session gets to see.
-node --test --test-reporter=spec "${tests[@]}"
+log=$(mktemp)
+node --test --test-reporter=spec "${tests[@]}" | tee "$log" && exit
+# The session gets to see only the end, so the tests that failed are listed there.
+echo 'Failed:'
+awk '/^test at / { place = $3; getline; print place, $0 }' "$log"
+exit 1
