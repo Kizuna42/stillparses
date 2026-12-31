@@ -84,8 +84,8 @@ const DAY = 86_400_000;
 function dates(rules: NumberRules): Date[] {
   const values = [new Date('2024-01-02T03:04:05Z')];
   for (const limit of rules.limits) {
-    // Zod 3 keeps the milliseconds.
-    const time = limit instanceof Date ? limit.getTime() : Number(limit);
+    // Zod 3 keeps the milliseconds. Zod 4 compares with the date itself, so getTime() of a class that extends Date has no say.
+    const time = Number(limit);
     // One that comes from the clock moves on. A payload for it has to be good for a while.
     if (Math.abs(time - TODAY) < DAY) values.push(new Date(TODAY + DAY), new Date(TODAY - DAY));
     else if (!Number.isNaN(time)) values.push(new Date(time), new Date(time + 1), new Date(time - 1));

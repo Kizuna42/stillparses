@@ -4,7 +4,7 @@ import { z } from 'zod';
 import * as mini from 'zod/mini';
 import { z as z3 } from 'zod/v3';
 import { ask, TooSlow } from '../src/ask.ts';
-import { compare, type Finding, type Options } from '../src/compare.ts';
+import { compare, count, type Finding, type Options } from '../src/compare.ts';
 import type { Schema } from '../src/model.ts';
 import { standIn } from '../src/stand-in.ts';
 import { install, restart } from '../src/steady.ts';
@@ -30,6 +30,18 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
   test(version + ': the same definition is not run at all', async () => {
     const schema = () => z.object({ id: z.string().uuid(), tags: z.array(z.enum(['a', 'b'])).max(5), at: z.coerce.date(), more: z.record(z.string(), z.number()).optional() }).strict();
     assert.deepEqual(await run(schema(), schema()), { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [] });
+  });
+
+  test(version + ': recorded payloads for the same definition', async () => {
+    const schema = () => z.object({ name: z.string().max(5) });
+    const recorded = [{ name: 'Ann' }, { name: 'Ann' }, { name: 'Bob', id: 7 }, { name: 'Alexander' }, { total: 1 }];
+    // They are counted later, so until then it says that not all of them were tried.
+    const { same, stopped } = await run(schema(), schema(), { recorded });
+    assert.deepEqual([same, stopped], [true, true]);
+    assert.deepEqual(await count(schema(), recorded, Infinity), { recorded: 2, stopped: false });
+    assert.deepEqual(await count(schema(), recorded, 0), { recorded: 0, stopped: true });
+    const deep = JSON.parse('['.repeat(20_000) + ']'.repeat(20_000)) as unknown;
+    assert.deepEqual(await count(schema(), [deep, ...recorded], Infinity), { recorded: 2, stopped: true });
   });
 
   test(version + ': a new optional field is no trouble', () => expect(z.object({ a: z.string() }), z.object({ a: z.string(), b: z.string().optional() })));
@@ -540,6 +552,38 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     // Which of these accepts a certain second is decided by when they run.
     await expect(from(new Date()), from(new Date(Date.now() - 1000)));
     await expect(from(new Date('2020-01-01')), from(new Date()), ['rejected', 'start', '{"start":"2020-01-01"}']);
+  });
+
+  test(version + ': a class that extends Date', async () => {
+    const day = (length: number) => class Day extends Date {
+      override toJSON() { return this.toISOString().slice(0, length); }
+      addDays(days: number) { return new Day(+this + days * 86_400_000); }
+    };
+    const [Day, Month] = [day(10), day(7)];
+    const text = (change: (at: string) => unknown) => z.string().datetime().transform(change);
+    const short = version === 'Zod 3' ? '"2024-01-02T03:04Z"' : '"2024-01-02T03:04:05Z"';
+    const written = text((at) => new Day(at).toJSON());
+    await expect(written, text((at) => new Month(at).toJSON()), ['changed', '', short, /^"2024-01-02" is now "2024-01"$/]);
+    await expect(text((at) => new Date(at).toISOString().slice(0, 10)), written);
+    // These call a method that only the class has.
+    const later = (days: number) => text((at) => new Day(at).addDays(days).toJSON());
+    await expect(later(7), later(8), ['changed', '', short, /^"2024-01-09" is now "2024-01-10"$/]);
+    const until = (year: number) => z.coerce.date().refine((at: Date) => new Day(at).addDays(1).getUTCFullYear() < year);
+    await expect(until(2101), until(2100), ['rejected', '', '"2100-01-01"']);
+    // Its own methods are not asked when a result is written down.
+    class Local extends Date {
+      override toISOString(): string { throw new Error('This one has no time zone'); }
+      override [Symbol.toPrimitive](): never { throw new Error('This one is not a number'); }
+    }
+    const moved = (by: number) => text((at) => new Local(new Date(at).getTime() + by));
+    await expect(moved(0), text((at) => new Local(at)));
+    await expect(moved(0), moved(1000), ['changed', '', short, /^new Date\("2024-01-02T03:04:0\d\.000Z"\) is now new Date\("2024-01-02T03:04:0\d\.000Z"\)$/]);
+    // This one is a Date only by its class, and the methods of Date do not work with it.
+    const around = (by: number) => text((at) => new Proxy(new Date(new Date(at).getTime() + by), {
+      get: (date, key) => { const value = Reflect.get(date, key); return typeof value === 'function' ? value.bind(date) : value; },
+    }));
+    await expect(around(0), text((at) => new Date(at)));
+    await expect(around(0), around(1000), ['changed', '', short, /^new Date\("2024-01-02T03:04:0\d\.000Z"\) is now new Date\("2024-01-02T03:04:0\d\.000Z"\)$/]);
   });
 
   test(version + ': objects that keep what they hold to themselves', () =>
@@ -1092,4 +1136,20 @@ test('the clock and the random numbers repeat', () => {
   assert.deepEqual(draw(), one);
   restart(8);
   assert.notDeepEqual(draw(), one);
+});
+
+test('the clock also stands still for a class that extends Date', () => {
+  class Day extends Date {}
+  class Deadline extends Date { constructor() { super(); } }
+  restart(7);
+  const now = Date.now();
+  assert.deepEqual([new Day(), new Deadline()].map((date) => [date.getTime(), date.constructor.name]), [[now, 'Day'], [now, 'Deadline']]);
+  assert.ok(new Day() instanceof Day);
+  assert.equal(new Day(5).getTime(), 5);
+});
+
+test('Zod 4: a limit of a class that extends Date and counts in seconds', async () => {
+  class Seconds extends Date { override getTime() { return Math.floor(super.getTime() / 1000); } }
+  const from = (date: string) => z.date().min(new Seconds(date));
+  await expect(from('2024-02-02'), from('2024-03-02'), ['rejected', '', 'new Date("2024-02-02T00:00:00.000Z")']);
 });

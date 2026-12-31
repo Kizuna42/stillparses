@@ -261,7 +261,9 @@ export function unchecked(report: Report, recorded = 0): string[] {
   if (report.unread.length) gaps.push('Files of a kind that is not read: ' + list(report.unread, 3));
   if (report.absent.length) gaps.push('Files that are not on the disk, as in a sparse checkout: ' + list(report.absent, 3));
   if (report.submodules.length) gaps.push('Submodules that changed, unless stillparses is run in there: ' + list(report.submodules, 3));
-  if (recorded && checked.length && !checked.some(({ comparison }) => comparison.recorded)) gaps.push('The recorded payloads, as the old version of no schema accepts any of them');
+  // If there was no time for all of them, the list of those schemas says so.
+  const isKnown = ({ comparison: { recorded, same, stopped } }: Checked) => recorded > 0 || (same && stopped);
+  if (recorded && checked.length && !checked.some(isKnown)) gaps.push('The recorded payloads, as no schema that was compared accepts any of them in the old version');
   const shipped = [...new Set([...zod.older, ...zod.newer].filter(({ installed }) => !installed).map(({ version }) => version))];
   if (shipped.length) gaps.push('Zod is not installed here, so this ran on the copy that comes with stillparses, version ' + shipped.join(' and '));
   return gaps;
