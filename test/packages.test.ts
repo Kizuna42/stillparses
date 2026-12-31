@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { brief, git, installZod, json, prefixed, put, repository, run, type Files } from './project.ts';
@@ -14,7 +14,7 @@ test('a package next to those that it uses, with a file that does not compile', 
   const root = put({ ...prefixed('one', files(9)), ...prefixed('two', files(5)) });
   for (const name of ['one', 'two']) installZod(join(root, name));
   const result = json(root, 'one/node_modules/acme', 'two/node_modules/acme');
-  assert.deepEqual(brief(result), ['rejected Slug index.js:4  "aaaaaa"']);
+  assert.deepEqual(result.findings.map(({ schema, code, missing }) => [schema, code, missing]), [['Slug', '"aaaaaa"', []], ['Fine', '"aaaaaa"', ['gone']]]);
   assert.deepEqual(result.notChecked, ['more.js did not load: Unexpected ";" in line 1', 'Rules that use gone, which is not installed: Fine']);
 });
 
@@ -105,7 +105,7 @@ test('a package that lacks a part does not keep the others from being loaded', (
     'node_modules/inner/inner.node': '',
   }, root);
   const { findings, notChecked } = json(root, '--base', 'main');
-  assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing]), [['slug', '"aaaaaa"', []]]);
+  assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing]), names.map((name) => [name, '"aaaaaa"', name === 'slug' ? [] : [name === 'late' ? 'inner' : name]]));
   assert.deepEqual(notChecked.toSorted(), [
     'deep, where something failed (it needs inner): deep',
     'fast, where something failed (fast/index.js: Could not resolve "./build/Release/fast.node"): fast',
@@ -133,7 +133,7 @@ test('a package that fails when it is loaded does not keep the others from being
     'node_modules/outer/index.js': "let letters;\ntry { letters = require('letters'); } catch {}\nexports.check = (text) => letters === undefined && /^a+$/.test(text);\n",
   }, root);
   const { findings, notChecked } = json(root, '--base', 'main');
-  assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing]).sort(), ['agent', 'outer', 'probe', 'slug'].map((name) => [name, '"aaaaaa"', []]));
+  assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing]).sort(), names.toSorted().map((name) => [name, '"aaaaaa"', ['letters', 'words'].includes(name) ? [name] : []]));
   assert.deepEqual(notChecked.map((one) => one.replace(/(?<=to read )[A-Z]:\\/, '/')).toSorted(), ['letters', 'words'].map((name) => 'Rules that use ' + name + ', where something failed (it needs to read /' + name + '.txt): ' + name));
 });
 
@@ -172,7 +172,7 @@ test('a part of a package that is of no use does not keep the rest from being lo
     'node_modules/plugins/all/one.js': 'exports.one = 1;\n',
   }, root);
   const { findings, notChecked } = json(root, '--base', 'main');
-  assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing]).sort(), ['maker', 'orm', 'plugins', 'torn_whole'].map((name) => [name, '"aaaaaa"', []]));
+  assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing]).sort(), ['maker', 'orm', 'orm_driver', 'plugins', 'torn', 'torn_gone', 'torn_whole'].map((name) => [name, '"aaaaaa"', { orm_driver: ['orm'], torn: ['torn'], torn_gone: ['torn'] }[name] ?? []]));
   assert.deepEqual(notChecked.toSorted(), ['Rules that use orm, where something failed (it needs database): orm_driver', 'Rules that use torn, where something failed (torn/gone.js: Could not resolve "./nowhere"): torn, torn_gone']);
 });
 
@@ -191,7 +191,7 @@ test('code outside of the project that does not compile does not keep the rest f
   mkdirSync(join(root, 'node_modules/@acme'));
   symlinkSync(join(root, 'shared'), join(root, 'node_modules/@acme/shared'), 'junction');
   const result = json(join(root, 'app'), 'old.ts', 'new.ts');
-  assert.deepEqual(brief(result), ['rejected words new.ts:3  "aaaaaa"']);
+  assert.deepEqual(result.findings.map(({ schema, code, missing }) => [schema, code, missing]), [['words', '"aaaaaa"', []], ['linked', '"aaaaaa"', ['@acme/shared']], ['near', '"aaaaaa"', ['../shared/near']]]);
   assert.deepEqual(result.notChecked, ['Rules that use @acme/shared, where something failed (../shared/index.ts: Unexpected "}"): linked', 'Rules that use ../shared/near, where something failed (../shared/near.ts: Expected ";" but found ")"): near']);
 });
 
@@ -224,6 +224,27 @@ export const cart = z.object({ items: z.array(item), slug: z.string().max(${most
     ['cart', 'items[].name', '{"items":[{"name":"aaaaaa","price":"a"}],"slug":"a"}', ['money']],
   ]);
   assert.deepEqual(notChecked, ['Schemas with a part that accepts nothing that was tried: item, cart']);
+});
+
+test('a rule of a package is left out until the package is there, and then it has the last word', () => {
+  const source = (zod: string, most: number) => `import { z } from '${zod}';
+import { taken, isCode } from 'directory-kit';
+export const User = z.string().max(${most}).refine((name) => !taken(name));
+export const Code = z.string().max(${most}).refine((text) => isCode(text));
+export const Both = z.object({ code: z.string().refine((text) => isCode(text)), name: z.string().max(${most}).refine((name) => !taken(name)) });
+export const Keys = z.record(z.string().max(${most}).refine((text) => isCode(text)), z.number()).refine((all) => Object.keys(all).length > 0);
+`;
+  const root = repository({ 'three.ts': source('zod/v3', 5), 'four.ts': source('zod', 5) }, { 'three.ts': source('zod/v3', 3), 'four.ts': source('zod', 3) });
+  const found = () => json(root, '--base', 'main').findings.map(({ schema, file, code, missing }) => [file, schema, code, ...missing].join(' ')).sort();
+  const both = (...lines: string[]) => ['four.ts ', 'three.ts '].flatMap((file) => lines.map((line) => file + line));
+  assert.deepEqual(found(), both('Both {"code":"a","name":"aaaa"} directory-kit', 'Code "aaaa" directory-kit', 'Keys {"aaaa":1} directory-kit', 'User "aaaa" directory-kit'));
+  assert.match(run(root, '--base', 'main', '--only', 'User').out, /"aaaa"\n.*3.*\n(?: +the same in .*\n)? +leaving out rules that use directory-kit\n/);
+  // No value that was tried is a code, so "aaaa" was never accepted.
+  put({ 'node_modules/directory-kit/index.js': "exports.taken = (name) => name === 'root';\nexports.isCode = () => false;\n" }, root);
+  assert.deepEqual(found(), both('User "aaaa"'));
+  assert.deepEqual(json(root, '--base', 'main').notChecked, ['Schemas with a part that accepts nothing that was tried: Code, Both, Keys, Code, Both and 1 more']);
+  put({ 'node_modules/directory-kit/index.js': 'exports.taken = (name) => name.length > 3;\nexports.isCode = (text) => text.length < 3;\n' }, root);
+  assert.deepEqual(found(), []);
 });
 
 test('constants that move to a package', () => {
@@ -422,6 +443,38 @@ test('a workspace that has been installed and built', () => {
     ['job', '{"country":"US"}', ''],
     ['name', '"aaaaaa"', 'packages/schemas/src/limits.ts'],
   ]);
+});
+
+test('a version of Zod in which two of its names lead to the same classes', () => {
+  // This is how it is in 3.25. The Zod 4 in the other tests has classes of its own for each.
+  const same = (root: string) => {
+    const zod = join(root, 'node_modules/zod');
+    const v3 = join(realpathSync(zod), 'v3');
+    rmSync(zod, { recursive: true });
+    cpSync(v3, join(zod, 'v3'), { recursive: true });
+    put({
+      'node_modules/zod/package.json': '{"name":"zod","version":"3.25.76","type":"module","exports":{".":"./index.js","./v3":"./v3/index.js"}}',
+      'node_modules/zod/index.js': "export * from './v3/index.js';\nexport { default } from './v3/index.js';\n",
+      // Like zod-to-json-schema, this one asks for zod/v3 whatever the project does.
+      'node_modules/zod-to-words/package.json': '{"name":"zod-to-words","type":"module","main":"index.js"}',
+      'node_modules/zod-to-words/index.js': "import { ZodFirstPartyTypeKind } from 'zod/v3';\nexport const wordFor = (schema) => (schema._def.typeName === ZodFirstPartyTypeKind.ZodObject ? 'object' : 'other');\n",
+    }, root);
+    return json(root, '--base', 'main');
+  };
+  const name = (most: number) => "import { z } from 'zod';\nexport const Name = z.string().max(" + most + ');\n';
+  const direct = same(repository({ 'name.ts': name(9), 'age.ts': "import { z } from 'zod/v3';\nexport const Age = z.number();\n" }, { 'name.ts': name(5) }));
+  assert.deepEqual([brief(direct), direct.notChecked], [['rejected Name name.ts:2  "aaaaaa"'], []]);
+
+  const search = (most: number) => `import { z } from 'zod';
+import { wordFor } from 'zod-to-words';
+import { entity } from 'entities';
+export const Search = z.object({ query: z.string().max(${most}) });
+export const word = wordFor(Search);
+export const List = z.object({ all: z.record(z.string(), entity('user')), n: z.number().max(${most}) });
+`;
+  const { findings, notChecked } = same(repository({ 'a.ts': search(9) }, { 'a.ts': search(5) }));
+  assert.deepEqual(findings.map(({ schema, code, missing }) => [schema, code, missing]), [['Search', '{"query":"aaaaaa"}', []], ['List', '{"all":{},"n":6}', ['entities']]]);
+  assert.deepEqual(notChecked, ['Rules that use entities, which is not installed: List']);
 });
 
 test('the version of Zod that a package takes from a catalog with a name', () => {

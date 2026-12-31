@@ -19,7 +19,7 @@ export const DERIVE: ReadonlySet<string> = new Set((
 const TELLING = new Set('extend safeExtend merge pick omit partial deepPartial required strict strip passthrough catchall superRefine nullish optional nullable'.split(' '));
 
 /** The ones that run a schema. */
-const USE = /^(?:safe)?(?:parse|decode|encode)(?:Async)?$/;
+const USE = /^(?:parse|decode|encode|safeParse|safeDecode|safeEncode)(?:Async)?$/;
 
 /** Zod itself, and packages whose functions make Zod schemas out of tables. */
 const ZOD = /^(?:zod|@zod\/mini|drizzle-zod|drizzle-orm\/zod)(?:\/|$)/;
@@ -109,7 +109,7 @@ function find(program: Node, code: string): { schemas: Found[]; local: Node[] } 
   const schemas: Found[] = [];
   const local: Node[] = [];
   /** Zod, and the variables that seem to hold a schema. */
-  const known = new Set(roots);
+  const known = new Set(roots.keys());
 
   // Anything that has a value can hold a schema, or an object of schemas.
   const add = (name: string, node: Node, text = name) => {
@@ -131,13 +131,30 @@ function find(program: Node, code: string): { schemas: Found[]; local: Node[] } 
 
   const visit = (node: Node, around: Node[]) => {
     const outer = around.at(-1);
-    const schema = chain(node, outer, roots);
+    // A longer chain is looked at before its parts.
+    const schema = chainOf(node, roots);
     if (schema) {
+      const after = [...links(node, schema)];
+      const visitArguments = (some: Iterable<Node>) => [...some].forEach((link) => (link.arguments ?? []).forEach((one: Node) => visit(one, [...around, link])));
+      const names = after.map(({ property }) => property?.name);
+      const isUsed = names.some((name) => USE.test(name));
+      const isProperty = node.type === 'MemberExpression';
+      // The fields of a shape have been added along with the variable that they are in, and only their lines are missing. What
+      // did not start with Zod and is not used like a schema may be none, but there can be some in it.
+      if (isProperty && !isUsed && (names.includes('shape') ? isInVariable(around) : !startsWith(node, roots))) return visitArguments(links(node));
       // A module-level variable has been added by its name already, unless it is for what the schema returns.
-      const isVariable = outer?.type === 'VariableDeclarator' && outer.id.type === 'Identifier' && !USE.test(node.callee.property?.name);
+      const isVariable = outer?.type === 'VariableDeclarator' && outer.id.type === 'Identifier' && !isProperty && !isUsed;
       if (isVariable && !around.some(({ type }) => BLOCK.test(type) || FUNCTION.test(type))) return;
       if (isClosed(schema, around)) schemas.push({ name: nameOf(around, node) || 'schema', likely: isLikely(schema, known), own: false, node: schema, text: code.slice(schema.start, schema.end) });
-      else local.push(schema);
+      else {
+        // Some of its fields can still be compared. The others need no line of their own.
+        const count = local.length;
+        if (isProperty) visitArguments(links(schema));
+        local.length = count;
+        local.push(schema);
+      }
+      // There may be more schemas after this one, as in schema.parse(other.parse(input)).
+      visitArguments(after);
       return;
     }
     for (const child of children(node)) visit(child, [...around, node]);
@@ -156,34 +173,41 @@ function isLikely(schema: Node, known: Set<string>): boolean {
   return namesIn(schema).used.some((name) => known.has(name) || /schema/i.test(name) || /^[zZ][A-Z]/.test(name));
 }
 
-/** Local names of everything imported from Zod, and of anything called z. */
-function zodNames(program: Node): Set<string> {
-  const names = new Set<string>();
+/** Local names of everything imported from Zod, and of anything called z, each with what it is called over there. */
+function zodNames(program: Node): Map<string, string> {
+  const names = new Map<string, string>();
   for (const node of program.body as Node[]) {
     if (node.type === 'ImportDeclaration') {
       const direct = ZOD.test(node.source.value);
       // Some modules pass z on, along with other things.
-      for (const { local, imported } of node.specifiers) if (direct || /^z(?:od)?$/i.test(imported?.name)) names.add(local.name);
+      for (const { local, imported } of node.specifiers) if (direct || /^z(?:od)?$/i.test(imported?.name)) names.set(local.name, imported?.name ?? local.name);
     } else if (node.type === 'VariableDeclaration') {
       for (const { id, init } of node.declarations) {
-        if (init?.type === 'CallExpression' && init.callee.name === 'require' && ZOD.test(init.arguments[0]?.value ?? '')) for (const name of bound(id)) names.add(name);
+        if (init?.type === 'CallExpression' && init.callee.name === 'require' && ZOD.test(init.arguments[0]?.value ?? '')) for (const name of bound(id)) names.set(name, name);
       }
     }
   }
   return names;
 }
 
-/** The schema that a chain of calls builds, without a final .parse() or anything else that is not a schema. */
-function chain(node: Node, parent: Node | undefined, roots: Set<string>): Node | undefined {
-  if (node.type !== 'CallExpression') return undefined;
-  if (parent && ((parent.type === 'MemberExpression' && parent.object === node) || (parent.type === 'CallExpression' && parent.callee === node))) {
-    // Part of a longer chain, which was looked at first.
-    if (chainOf(parent, roots)) return undefined;
-  }
-  return chainOf(node, roots);
+/** Whether something is what a variable of the module holds, or stands in an object that it holds. */
+function isInVariable(around: Node[]): boolean {
+  return around.at(-1)?.type !== 'ExportDefaultDeclaration' && around.every(({ type }) => /^(?:Export(?:Named|Default)Declaration|VariableDeclarat(?:ion|or)|(?:Object|Conditional|Logical)Expression|Property|SpreadElement)$/.test(type));
 }
 
-function chainOf(node: Node, roots: Set<string>): Node | undefined {
+/** The calls and properties that a chain consists of, from the last one back to "end", which is not part of them. */
+function* links(chain: Node, end?: Node): Generator<Node> {
+  for (let here = chain; here !== end && /^(?:Call|Member)Expression$/.test(here.type); here = here.callee ?? here.object) yield here;
+}
+
+/** Whether a chain starts with one of some names. */
+function startsWith(chain: Node, names: { has(name: string): boolean }): boolean {
+  const first = [...links(chain)].at(-1)!;
+  return names.has((first.callee ?? first.object).name);
+}
+
+/** The schema that a chain of calls builds, without a final .parse(), .shape or anything else that is not a schema. */
+function chainOf(node: Node, roots: Map<string, string>): Node | undefined {
   const calls: { node: Node; method: string }[] = [];
   let here = node;
   for (;;) {
@@ -192,7 +216,7 @@ function chainOf(node: Node, roots: Set<string>): Node | undefined {
       if (callee.type === 'Identifier') {
         // import { object } from 'zod/mini'; object({ ... })
         if (!roots.has(callee.name)) return undefined;
-        calls.push({ node: here, method: callee.name });
+        calls.push({ node: here, method: roots.get(callee.name)! });
         break;
       }
       if (callee.type !== 'MemberExpression' || callee.computed) return undefined;
@@ -210,7 +234,8 @@ function chainOf(node: Node, roots: Set<string>): Node | undefined {
     let last = fromZod ? first : first + 1;
     while (last > 0 && DERIVE.has(calls[last - 1]!.method)) last--;
     const schema = calls[last]?.node;
-    return schema && !/^(?:config|setErrorMap|toJSONSchema|registry|treeifyError|prettifyError|flattenError|formatError|locales)$/.test(calls[first]!.method) ? schema : undefined;
+    // What z.parse(schema, input) or z.globalRegistry.get(schema) returns is no schema, but there is one in it.
+    return schema && !USE.test(calls[first]!.method) && !/^(?:config|setErrorMap|toJSONSchema|registry|get|has|add|remove|treeifyError|prettifyError|flattenError|formatError|locales)$/.test(calls[first]!.method) ? schema : undefined;
   }
   return undefined;
 }
