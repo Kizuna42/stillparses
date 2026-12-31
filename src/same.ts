@@ -1,8 +1,9 @@
 import { hash } from 'node:crypto';
-import { originalOf } from './doubt.ts';
+import { ALWAYS, originalOf } from './doubt.ts';
 import type { Model } from './model.ts';
 import { show } from './show.ts';
 import { isGuessed, standInLabel } from './stand-in.ts';
+import { unwrap } from './walk.ts';
 
 /** Parts of a definition that hold other schemas, or that have no influence on what is accepted. */
 const NOT_OWN = new Set((
@@ -51,6 +52,9 @@ export function describe(definitions: Record<string, unknown>[]): { rules: strin
  */
 const DEEPEST = 60;
 const MOST = 5_000;
+
+/** The same for its fields. Only what is not inside another field counts, so this is a lot. */
+const MOST_PARTS = 500;
 
 /**
  * Whether two schemas are defined the same way. If they hold no code either, such as a refinement, then they cannot but
@@ -122,4 +126,42 @@ export function children(model: Model): [string, () => Model][] {
     default:
       return [];
   }
+}
+
+/**
+ * Whether one schema can be what became of another one: at least a third of all the fields that either of them has are in
+ * both. Choices count if there are no fields. Without any of these, or if nobody knows all of them, there is nothing to go by.
+ */
+export function isAlike(one: Model, two: Model): boolean {
+  const [ones, twos] = [partsOf(one), partsOf(two)];
+  if (!ones || !twos || (!ones.size && !twos.size)) return true;
+  const shared = [...ones].filter((part) => twos.has(part)).length;
+  return shared * 3 >= ones.size + twos.size - shared;
+}
+
+/** The fields of a schema, of its items or of all its options, or else the choices. Nothing if a stand-in is in the place of some. */
+function partsOf(model: Model): Set<string> | undefined {
+  const [fields, choices] = [new Set<string>(), new Set<string>()];
+  const seen = new Set<Model>();
+  let isKnown = true;
+  /** Whether other values than the choices are fine, too, as in z.url().or(z.literal('')). */
+  let isOpen = false;
+  const visit = (outer: Model): void => {
+    const inner = unwrap(outer);
+    if (seen.has(inner) || seen.size > MOST_PARTS) return;
+    seen.add(inner);
+    if (inner.kind === 'unknown' || inner.doubts.some(({ last, rule }) => last === ALWAYS && !rule)) isKnown = false;
+    // With { ...shape } of a shape that was not loaded, one of the keys is a stand-in.
+    else if (inner.kind === 'object') for (const key of inner.keys.keys()) standInLabel(key) === undefined ? fields.add('.' + key) : (isKnown = false);
+    else if (inner.kind === 'array' || inner.kind === 'set') visit(inner.item());
+    else if (inner.kind === 'record' || inner.kind === 'map') visit(inner.value());
+    else if (inner.kind === 'union') inner.options.forEach((option) => visit(option()));
+    else if (inner.kind === 'both') inner.sides.forEach((side) => visit(side()));
+    else if (inner.kind !== 'leaf' || !inner.complete) isOpen = true;
+    // That it can be null is no more of a choice than .nullable().
+    else for (const value of inner.values) if (value !== null && value !== undefined) choices.add(typeof value + ' ' + String(value));
+  };
+  visit(model);
+  if (!isKnown) return undefined;
+  return fields.size || isOpen ? fields : choices;
 }
