@@ -17,9 +17,10 @@ import { compare, count } from './compare.ts';
 import { constants } from './constants.ts';
 import { actual, apart, decider, made } from './decisions.ts';
 import type { Entry } from './instrument.ts';
-import { isSchema, zodOf, type Issue, type Schema } from './model.ts';
+import { isSchema, Reader, zodOf, type Issue, type Schema } from './model.ts';
 import { start } from './modules.ts';
 import { isAsked, keyOf, namesAround, onesided, pair, type Loss, type Losses, type Name, type Named } from './pair.ts';
+import { isAlike } from './same.ts';
 import { remade, show, showPath } from './show.ts';
 import { aside, blame, deny, explained, labelFor, messages, nameIn, origins, standIn, standInLabel } from './stand-in.ts';
 import { isPlain } from './walk.ts';
@@ -155,12 +156,22 @@ async function work(job: Job): Promise<void> {
   const before = (file: string) => job.renamed[file] ?? file;
   const unknown = new Map(older.foreign.map(({ schema: { file, name }, from }) => [file + '#' + name, from]));
   const found = new Set(newer.foreign.map(({ schema: { file, name } }) => before(file) + '#' + name));
-  const { pairs, gone, added } = pair(older.schemas, newer.schemas, job.renamed, new Set([...unknown.keys(), ...found]));
-
   const files = job.files && new Set(job.files);
   const wanted = job.wanted && new Map(Object.entries(job.wanted));
   const asked = (file: string, name?: string) => (!files || files.has(file)) && isAsked(job.only, file, name);
   const nameOf = ({ file, name, line, id }: Name): Name => ({ file, name, line, id });
+  const { pairs, gone, added } = await pair(older.schemas, newer.schemas, job.renamed, new Set([...unknown.keys(), ...found]), async (one, two) => {
+    if (!asked(two.file, two.name) || job.skip.includes(keyOf(two))) return true;
+    // To read a schema can run code in it, such as a default, and this process may not survive that.
+    await tell({ type: 'start', schema: nameOf(two) });
+    try {
+      return isAlike(new Reader().read(one.schema), new Reader().read(two.schema));
+    } catch {
+      // To compare them says what is wrong.
+      return true;
+    }
+  });
+
   const some = pairs.filter(([, one]) => asked(one.file, one.name) && (!wanted || [keyOf(one), ...namesAround(one.file, one.name)].some((name) => wanted.has(name))));
 
   // What is a schema in one version may be out of reach in the other one. Then it is neither gone nor new.
