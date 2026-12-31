@@ -1,10 +1,10 @@
 import { stop } from 'esbuild';
-import { lstatSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { availableParallelism, totalmem } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bundle, packageName, zodRanges, type Bundle, type Tree, type Zod } from './bundle.ts';
+import { bundle, packageName, rerouted, zodRanges, type Bundle, type Tree, type Zod } from './bundle.ts';
 import type { Failure, Foreign, Result } from './child.ts';
 import type { Finding } from './compare.ts';
 import { keyOf, type Name } from './pair.ts';
@@ -49,7 +49,7 @@ export interface Request {
 }
 
 export interface Checked extends Result {
-  /** Changed files that this schema's module imports, if the module itself did not change. */
+  /** Changed files that this schema's module imports, or that decide what it imports, if the module itself did not change. */
   through: string[];
 }
 
@@ -132,6 +132,14 @@ function target(tree: Tree, file: string): string {
   return real.startsWith('..') || isAbsolute(real) ? file : real.split(sep).join('/');
 }
 
+/** What changed about a file: itself, a link on the way to it, or what a link leads to. */
+function origin(tree: Tree, file: string, changed: ReadonlySet<string>): string | undefined {
+  for (let here = file; here !== '.' && here !== dirname(here); here = dirname(here)) if (changed.has(here)) return here;
+  const path = join(tree.root, file);
+  const real = existsSync(path) ? relative(realpathSync(tree.root), realpathSync(path)).split(sep).join('/') : file;
+  return changed.has(real) ? real : undefined;
+}
+
 export async function check(request: Request): Promise<Report> {
   const { older, newer, renamed } = request;
   const targets = (tree: Tree, some: string[]) => [...new Set(some.map((file) => target(tree, file)))];
@@ -150,9 +158,20 @@ export async function check(request: Request): Promise<Report> {
 
   say('Compiling the new version');
   const first = await compile(newer, files.newer, 'newer', nothing);
-  // Only a module that changed, or that imports one that did, can hold a schema that behaves differently.
   const reach = new Map(files.newer.map((file) => [file, closure(first.imports, file)]));
-  const some = files.newer.filter((file) => !changed || [...reach.get(file)!].some((one) => changed.has(one)));
+  // Only a module that changed, or that imports one that did, can hold a schema that behaves differently. Or a file with
+  // settings makes an import lead to another file, which may have been there before.
+  const settings = [...changed ?? []].some((file) => !/\.[cm]?[jt]sx?$/.test(file)) ? rerouted(older, newer) : () => [];
+  const causes = new Map<string, string[]>();
+  const causesOf = (file: string) => {
+    if (!causes.has(file)) {
+      const deciding = settings(file, first.names.get(file) ?? []);
+      const those = deciding.flatMap((one) => origin(newer, one, changed!) ?? []);
+      causes.set(file, [...(changed!.has(file) ? [file] : []), ...(those.length ? those : deciding.slice(0, 1))]);
+    }
+    return causes.get(file)!;
+  };
+  const some = files.newer.filter((file) => !changed || [...reach.get(file)!].some((one) => causesOf(one).length));
   const existing = new Set(older.files);
   const kept = new Set([...files.newer, ...absent].map((file) => renamed[file] ?? file));
   const counterparts = request.packaged ? files.older : [
@@ -263,14 +282,15 @@ export async function check(request: Request): Promise<Report> {
     }
   }
 
-  const through = (file: string) => (changed && !changed.has(file) ? [...reach.get(file) ?? []].filter((one) => changed.has(one)) : []);
+  const through = (file: string) => (changed && !changed.has(file) ? [...new Set([...reach.get(file) ?? []].flatMap(causesOf))] : []);
   report.checked = [...results.values()].map((result) => ({ ...result, through: through(result.schema.file) }));
   return report;
 }
 
 /**
  * The result with the real packages. One of their rules can be such that no value was found for it, and then what is known
- * without the rule still counts. "causeOf" gives the packages that made something fail.
+ * without the rule still counts, unless it is about the very value that was in doubt: that one is not accepted. "causeOf"
+ * gives the packages that made something fail.
  */
 function joined(before: Result, after: Result, causeOf: (from: string) => string[]): Result {
   const [without, comparison] = [before.comparison, after.comparison];
@@ -278,7 +298,7 @@ function joined(before: Result, after: Result, causeOf: (from: string) => string
   const signOf = ({ kind, path, reason }: Finding) => [kind, path, reason].join('|');
   const known = new Set(comparison.findings.map(signOf));
   const missing = [...new Set(without.missing.flatMap(causeOf))];
-  const findings = without.findings.filter((one) => comparison.rejected.includes(one.payload) && !known.has(signOf(one))).map((one) => ({ ...one, missing: [...new Set([...(one.missing ?? []), ...missing])] }));
+  const findings = without.findings.filter((one) => !one.open && comparison.rejected.includes(one.payload) && !known.has(signOf(one))).map((one) => ({ ...one, missing: [...new Set([...(one.missing ?? []), ...missing])] }));
   return { ...after, comparison: { ...comparison, accepted: without.accepted, findings: [...comparison.findings, ...findings], hollow: true } };
 }
 

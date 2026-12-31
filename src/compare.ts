@@ -26,6 +26,8 @@ export interface Finding {
   short: string;
   /** Packages that were loaded, but whose rules this one does without. See joined() in check.ts. */
   missing?: string[];
+  /** See Note in look.ts. */
+  open?: boolean | undefined;
 }
 
 export interface Comparison {
@@ -126,12 +128,13 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     findings.push({
       kind: note.kind,
       path: visible(showPath(note.path)),
-      reason: visible(note.reason.replace(/\s+/g, ' ')),
+      reason: visible(note.kind === 'changed' ? note.reason : onOneLine(note.reason)),
       values: [...new Set([note.value, ...values])].filter((value) => value !== undefined).map(visible),
       rule: note.rule ? note.rule() : '',
       there: show(note.there),
       payload: visible(show(payload)),
       short: visible(showShort(payload)),
+      ...(note.open && { open: true }),
     });
   }
   const missing = [...new Set([...readers[0].standIns, ...readers[1].standIns, ...touched])];
@@ -149,6 +152,11 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     rejected,
     beyond: [...payloads.beyond],
   };
+}
+
+/** Puts a message on one line. Other spaces stay, as they may be in a value that it quotes. */
+function onOneLine(message: string): string {
+  return message.replace(/[ \t\n\v\f\r\u2028\u2029]+/g, (space) => (/[^ ]/.test(space) ? ' ' : space));
 }
 
 /** Makes a payload smaller for as long as it still shows the same. */
