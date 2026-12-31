@@ -3,14 +3,14 @@ import { ask, clock, LONG, miss, misses } from './ask.ts';
 import { constantsIn, toTry } from './constants.ts';
 import { remembered } from './doubt.ts';
 import { fileValues } from './files.ts';
-import { glance } from './look.ts';
+import { declares, glance, look } from './look.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { asTexts } from './numbers.ts';
 import { rowOf, type Row } from './rows.ts';
 import { equal, fingerprint } from './same.ts';
 import { EACH, made, show } from './show.ts';
 import { touched } from './stand-in.ts';
-import { REALISTIC } from './strings.ts';
+import { REALISTIC, resized } from './strings.ts';
 import { takeTurns } from './turns.ts';
 import { accepts, along, at, complaints, facing, ignores, inside, isPlain, keeps, like, opposite, prune, set, STRANGER, unwrap } from './walk.ts';
 
@@ -42,6 +42,9 @@ const AS_IS: Model = {
 
 /** Pairs of fields are only tried while there are fewer than this. */
 const MOST_PAIRS = 2_000;
+
+/** How many values from the code of a rule each field gets in these pairs. */
+const MOST_CONSTANTS = 12;
 
 /** How many keys of a list a record gets, and how many if it is not accepted without the others. */
 const [FEW_KEYS, ALL_KEYS] = [50, 1_000];
@@ -81,6 +84,9 @@ interface Part {
 
 /** Schemas have many parts in common, such as an address, and each one has to be tried only once. */
 const parts = new Map<string, Part>();
+
+/** Schemas for which there is an object in old data that both versions accept, as the prints of the two, with every rule around it. */
+const met = new Set<string>();
 
 /** An ordinary value for each part. */
 const ordinaries = new Map<string, Ordinary>();
@@ -203,6 +209,27 @@ export class Payloads {
     yield* takeTurns(place.later);
   }
 
+  /**
+   * Whether there is old data for an object that both versions accept. "older" and "newer" are all that has a say in this
+   * place, such as a union, and "one" and "two" are the objects in there.
+   */
+  async meet(older: Model, newer: Model, one: Model, two: Model): Promise<boolean> {
+    // What a union accepts may have been for another option.
+    if (unwrap(older) === one && met.has(pairOf(older, newer))) return true;
+    const ordinary = (['full', 'small'] as const).flatMap((size) => [this.ordinary(one, two, size, start(false)), this.ordinary(two, one, size, start(true))]);
+    for (const value of ordinary.flatMap((value) => [value, prune(one, value)])) {
+      if (!isPlain(value) || !declares(one, value)) continue;
+      const missed = misses();
+      const isFit = [older, newer].every((model) => accepts(model, value));
+      // Without an answer in time nobody knows, and the report has the schema in another list.
+      if (misses() !== missed) return true;
+      // This also asks the rules that have to be waited for.
+      const { both, late } = isFit ? await look(older, newer, value) : {};
+      if (both || late) return true;
+    }
+    return false;
+  }
+
   #part(older: Model, newer: Model, mentioned: unknown[]): Part {
     const outer = this.#busy.at(-1);
     const level = this.#busy.length;
@@ -248,6 +275,7 @@ export class Payloads {
     const before = [...touched];
     touched.clear();
     const seen = new Set<string>();
+    const pair = pairOf(older, newer);
     for (const value of takeTurns([this.values(older, newer, false, mentioned), this.values(newer, older, true, mentioned)])) {
       if (this.tried >= part.most || clock() > part.until) {
         part.stopped = true;
@@ -263,6 +291,7 @@ export class Payloads {
           return;
         }
         if (result.accepted) part.accepted++;
+        if (result.both && !met.has(pair) && isPlain(payload) && declares(older, payload)) met.add(pair);
         for (const [signature, note] of result.notes) {
           const sign = signature + note.value;
           if (isSimpler(text, part.telling.get(sign)?.text)) part.telling.set(sign, { value: payload, text });
@@ -491,11 +520,15 @@ export class Payloads {
             for (const value of this.#explore(model.others(), inside(other, EACH, like(model)), place)) yield { ...small, [STRANGER]: value };
           }
         }
-        if (isPlain(full)) yield* this.#objects(model, other, full, place);
+        const last: Generator<unknown>[] = [];
+        if (isPlain(full)) last.push(this.#telling(yield* this.#objects(model, other, full, place), full, place));
         // Only the outermost object is worth trying both ways: deeper down the number of payloads would double each time.
         // It can have a rule, a transform, another option or the like around it.
         const isOutermost = !place.searching && outer.around.every(({ kind }) => ['wrap', 'pipe', 'both', 'union'].includes(kind));
-        if (isOutermost && isPlain(small)) place.later.push(this.#objects(model, other, small, place));
+        if (isOutermost && isPlain(small)) last.unshift(this.#objects(model, other, small, place));
+        // These are many, so they are not to take the time from what is next to this object.
+        if (isOutermost) place.later.push(chained(last));
+        else if (!place.searching) yield* chained(last);
         break;
       }
       case 'array':
@@ -603,6 +636,40 @@ export class Payloads {
         break;
     }
     yield* WRONG;
+    // Where something around this is the same text to a rule, it has been done there.
+    const outermost = outer.around.at(-1);
+    if (isMade(model) && !(outermost && unwrap(outermost) === unwrap(model))) yield* this.#lengths(model, other, full, place);
+  }
+
+  /** A rule in code may only let a certain kind of text through. So the limits on its length are tried with texts that it lets through. */
+  *#lengths(model: Model, other: Model | undefined, full: unknown, place: Place): Generator<unknown> {
+    const inner = unwrap(model);
+    if (inner.kind !== 'leaf' || !inner.lengths) return;
+    const lengths = new Set([...inner.lengths.flatMap((limit) => [limit, limit + 1, limit - 1]), ...counts(place, LONGEST_TEXT)]);
+    const outer = this.#busy.at(-1);
+    // A rule that takes its time may reject all of these, and then nobody else gets to look at the clock.
+    const isLate = () => clock() > (outer?.until ?? this.#until) && ((outer ?? this).stopped = true);
+    const fits = (text: string) => !isLate() && this.#fitting([text], model, other).length > 0;
+    const canMake = (length: number) => length > 0 && length <= LONGEST_TEXT;
+    // If the rule lets aaaa through, that has been tried with all of these lengths.
+    if (typeof full === 'string' && /^a+$/.test(full) && inner.lengths.filter(canMake).every((length) => fits('a'.repeat(length)))) return;
+    const texts: string[] = [];
+    for (const text of new Set([full, ...REALISTIC])) if (texts.length < 3 && typeof text === 'string' && text && fits(text)) texts.push(text);
+    const inOrder = [...lengths].filter(canMake).sort((a, b) => a - b);
+    // What is allowed goes from the length of the text to a limit, so after a few that are not, the next ones will not be either.
+    const resize = function* (text: string, some: number[]): Generator<string> {
+      let missed = 0;
+      for (const length of some) {
+        if (missed === MOST_MISSED || isLate()) return;
+        const next = resized(text, length, fits);
+        missed = next === undefined ? missed + 1 : 0;
+        if (next !== undefined) yield next;
+      }
+    };
+    yield* takeTurns(texts.flatMap((text) => [
+      resize(text, inOrder.filter((length) => length < text.length).reverse()),
+      resize(text, inOrder.filter((length) => length >= text.length)),
+    ]));
   }
 
   /** The values of a part, and what to try for each of them. That goes for those that come later, too. */
@@ -615,8 +682,8 @@ export class Payloads {
     place.later.push(...later.map(each));
   }
 
-  /** The same object with one key changed, or two if a refinement may compare them. */
-  *#objects(model: Model & { kind: 'object' }, other: Model | undefined, base: Record<string, unknown>, place: Place): Generator<unknown> {
+  /** The same object with one key changed, or two if a refinement may compare them. Returns the fields. */
+  *#objects(model: Model & { kind: 'object' }, other: Model | undefined, base: Record<string, unknown>, place: Place): Generator<unknown, Field[]> {
     const all: Field[] = [...model.keys].map(([key, inner]) => ({ key, model: inner(), other: inside(other, key, like(model)), few: [undefined] }));
     const same = (field: Field) => field.other !== undefined && equal(field.model, field.other, 'same code');
     // Fields that changed come first, in case the time runs out.
@@ -627,22 +694,63 @@ export class Payloads {
     if (!place.refined) {
       yield* takeTurns(values);
       if (other) yield* this.#gone(fields.filter((field) => !field.other && ignores(other, field.key) && keeps(other, field.key)), base, place);
-      return;
+      return fields;
     }
     // Pairs come after the first values of every field, but do not wait for the last ones.
     yield* takeTurns(values, 30);
+    yield* this.#pairs(fields, base);
+    yield* takeTurns(values);
+    return fields;
+  }
+
+  /** The same object with two fields changed, each to one of the first values that it accepts. */
+  *#pairs(fields: Field[], base: Record<string, unknown>): Generator<unknown> {
     let left = MOST_PAIRS;
     for (const [index, one] of fields.entries()) {
       for (const two of fields.slice(index + 1)) {
         for (const first of one.few) {
           for (const second of two.few) {
-            if (left-- <= 0) return yield* takeTurns(values);
+            if (left-- <= 0) return;
             yield replace(replace(base, one.key, first), two.key, second);
           }
         }
       }
     }
-    yield* takeTurns(values);
+  }
+
+  /**
+   * The same with at least one value from the code of a rule, such as 101 for "at most 100 if it is a percentage". All pairs
+   * of fields take turns, and begin with what the rule mentions first, so that the last fields of a large object get theirs.
+   */
+  *#telling(fields: Field[], base: Record<string, unknown>, place: Place): Generator<unknown> {
+    if (!place.refined) return;
+    // The rule may be hidden in a function of Zod, and then only the definition says what it mentions.
+    const mentioned = [...new Set(takeTurns([place.constants.values(), place.mentioned.values()]))];
+    const its = { ...place, constants: mentioned };
+    const lengths = counts(its, LONG).map((length) => 'a'.repeat(length));
+    const constants = [...new Set(takeTurns<unknown>([mentioned.values(), lengths.values(), written(its).values()]))].filter((value) => !isLong(value));
+    const each = fields.map(({ key, model, few }) => {
+      const own: unknown[] = [];
+      for (const value of constants) {
+        if (own.length === MOST_CONSTANTS) break;
+        if (accepts(model, value)) own.push(value);
+      }
+      const texts = new Set(own.map((value) => show(value)));
+      return { key, own: own.length, values: [...own, ...few.filter((value) => !texts.has(show(value)))] };
+    });
+    const both = function* (one: (typeof each)[number], two: (typeof each)[number]): Generator<unknown> {
+      for (let sum = 0; sum < one.values.length + two.values.length - 1; sum++) {
+        for (let first = Math.max(0, sum - two.values.length + 1); first <= sum && first < one.values.length; first++) {
+          const second = sum - first;
+          if (first < one.own || second < two.own) yield replace(replace(base, one.key, one.values[first]), two.key, two.values[second]);
+        }
+      }
+    };
+    let left = MOST_PAIRS;
+    for (const value of takeTurns(each.flatMap((one, index) => each.slice(index + 1).map((two) => both(one, two))))) {
+      if (left-- <= 0) return;
+      yield value;
+    }
   }
 
   /**
@@ -763,6 +871,14 @@ export class Payloads {
   }
 }
 
+function pairOf(older: Model, newer: Model): string {
+  return fingerprint(older) + ' ' + fingerprint(newer);
+}
+
+function* chained<T>(generators: Generator<T>[]): Generator<T> {
+  for (const generator of generators) yield* generator;
+}
+
 function start(flipped: boolean, mentioned: unknown[] = []): Place {
   return { around: [], constants: [], mentioned, refined: false, watched: false, searching: false, flipped, made: false, later: [] };
 }
@@ -804,10 +920,13 @@ export function isNew(seen: Set<string>, text: string): boolean {
   return seen.size < seen.add(id).size;
 }
 
-/** Which of two payloads is easier to read: the shorter one, or the one with fewer different characters, as in aaaa and true. */
+/** Which of two payloads is easier to read: the shorter one, or the one with fewer different characters, as in aaaa and true, and fewer capital letters. */
 export function isSimpler(one: string, two: string | undefined): boolean {
   if (two === undefined) return true;
-  const size = (text: string) => text.length + new Set(text.slice(0, 200).replaceAll('a', '')).size;
+  const size = (text: string) => {
+    const start = text.slice(0, 200);
+    return text.length + new Set(start.replaceAll('a', '')).size + start.replace(/[^A-Z]/g, '').length;
+  };
   const plain = (text: string) => text.replaceAll('a', ' ');
   return size(one) - size(two) < 0 || (size(one) === size(two) && plain(one) < plain(two));
 }
@@ -844,6 +963,9 @@ function written(place: Place): string[] {
 const LONGEST_TEXT = 1_000_000;
 const MANY = 1_000;
 
+/** How many lengths in a row a rule may reject before a text is not made any longer or shorter. */
+const MOST_MISSED = 5;
+
 /** How large a list may be in which all items differ, in characters and with something for each item: to be tried before other things, and at all. */
 const SOON = 20_000;
 const LATE = 500_000;
@@ -857,8 +979,10 @@ function isPossible(length: number, item: unknown): boolean {
 }
 
 /** Whether a value is the result of a function. */
-function isMade(model: Model): boolean {
-  return model.functions.length > 0 || (model.kind === 'pipe' && [model.from(), model.to()].some(isMade)) || (model.kind === 'wrap' && isMade(model.inner()));
+function isMade(model: Model, depth = 0): boolean {
+  if (model.functions.length || depth > 20) return model.functions.length > 0;
+  const further = model.kind === 'pipe' ? [model.from, model.to] : model.kind === 'wrap' ? [model.inner] : [];
+  return further.some((inner) => isMade(inner(), depth + 1));
 }
 
 /** The limits on the number of items in any part of a schema that takes such a list. */

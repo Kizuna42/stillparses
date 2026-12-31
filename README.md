@@ -59,7 +59,7 @@ On GitHub Actions:
 
 This takes the latest version each time. To stay on one, add `#` and a commit to `github:Kizuna42/stillparses`. It also runs without `npm ci`, but then on its own copy of Zod instead of yours, and without the rules that need another package.
 
-A change that is intended fails as well. `--ignore 'upsertApiKeySchema:scopes[]'` accepts it. Once it is merged, both versions have it, and the option can go. `--ignore src/legacy.ts` leaves out a whole file, for example one that does not load.
+A change that is intended fails as well. `--ignore 'upsertApiKeySchema:scopes[]'` accepts it. Once it is merged, both versions have it, and the option can go. `--ignore src/legacy.ts` leaves out a whole file, for example one that does not load. A new required field that is accepted this way can hide other changes to the same object, such as another default, since the new version then rejects all old data for it. The report ends with a list of such objects.
 
 <details>
 <summary>The output of <code>--json</code></summary>
@@ -139,6 +139,7 @@ This is a search and not a proof. "No difference found" means that none of the p
 
 - A schema that a function makes from its arguments, such as `(max) => z.string().max(max)`, is listed but not checked.
 - A schema that begins with a function of another module, as in `nonEmpty().max(9)`, is only found in a variable, and only if that module is part of the project. In a route or a function it is not listed either. The same goes for one that begins with a schema of a package and depends on the function around it, as in `(max) => Email.max(max)`, and for a variable that only calls a method on one that texts, promises or servers have as well: `.trim()`, `.toLowerCase()`, `.toUpperCase()`, `.startsWith()`, `.endsWith()`, `.includes()`, `.normalize()`, `.with()`, `.register()`, `.meta()`, or `.catch()` with a function.
+- A schema that is made with a `z` that a function gets as an argument, as in `(z) => z.string()` or `import('zod').then(({ z }) => …)`, is not listed either. With `const { z } = await import('zod')` in the function it is listed, but not checked.
 - Schemas are paired by name. One that is renamed counts as removed. So does one that moves to another file and has mostly other fields there, and one in a route whose path changes, since its name is `post("/users").validator("json")`.
 - A module matters if it uses Zod or derives something from a schema that it imports, as in `User.extend({ … })`. One that only passes a schema to a function, as in `paginated(User)`, is not looked at, and neither is one that only calls `.catch()` on what a function returns, or `.includes()` with a variable.
 - A module that only gives an imported schema another name, as in `export const Member = User`, is not looked at. Neither is a name in `export { User as Member } from './user'`, in any module.

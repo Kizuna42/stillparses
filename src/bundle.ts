@@ -209,11 +209,12 @@ async function settingsOf(path: string): Promise<CompilerOptions | undefined> {
   return isOlder || isAssigned || isVerbatim ? { experimentalDecorators: isOlder, useDefineForClassFields: !isAssigned, verbatimModuleSyntax: isVerbatim } : undefined;
 }
 
-/** Makes both versions of Zod prepare the messages that they are given. See messages() in stand-in.ts. */
+/** Makes both versions of Zod prepare the messages that they are given, and Zod 4 the fields. See messages() in stand-in.ts and fields() in decisions.ts. */
 function prepared(zod: string): string {
   return zod
     .replace(/\b(?:normalizeParams|processCreateParams|cleanParams)\d*\((\w+)(?:,\w+)?\)\{|\brefine\(\w+,(message\d*)\)\{/g, (start, params, message) => start + (params ?? message) + '=globalThis.__messages(' + (params ?? message) + ');')
     .replace(/\.(errToObj|toString)=(message\d*)=>/g, '.$1=(given,$2=globalThis.__messages(given))=>')
+    .replace(/\b(?:extend|safeExtend)\d*\(\w+,(\w+)\)\{(?=if\(!isPlainObject\d*\(\1\)\))/g, '$&$1=globalThis.__fields($1);')
     // A default of Zod 4 does not show whether a function makes it. See watchMaker() in doubt.ts.
     .replace(/\bget defaultValue\(\)\{return typeof (\w+)==="function"/g, 'isPlain:typeof $1!=="function",$&');
 }

@@ -301,6 +301,30 @@ export const settings = z.object({ theme: z.enum(['light'${more}]).optional().ca
   ]);
 });
 
+test('a change inside of an undeclared key is an entry of its own next to a schema that keeps or drops these keys now', () => {
+  const source = (isNew: boolean) => {
+    const [value, trim, color, kept, dropped] = isNew ? ['2', '.trim()', '', '.passthrough()', ''] : ['1', '', ', color: z.string().optional()', '', '.passthrough()'];
+    return `import { z } from 'zod';
+export const Kept = z.object({ a: z.string() })${kept};
+export const Dropped = z.object({ b: z.string() })${dropped};
+export const Env = z.object({ PORT: z.string() }).catchall(z.string()${trim});
+export const Flags = z.object({ flag: z.string() }).catchall(z.object({ on: z.boolean().default(${!isNew}) }));
+export const Points = z.object({ point: z.string() }).catchall(z.object({ x: z.number().default(${value}), y: z.number().default(${value}) }));
+export const Labels = z.object({ label: z.string() }).catchall(z.object({ text: z.string()${color} }));
+`;
+  };
+  const root = installZod(put({ 'old.ts': source(false), 'new.ts': source(true) }));
+  const entries = run(root, 'old.ts', 'new.ts').out.split('\n\n').slice(1, -1).map((entry) => entry.split('\n').map((line) => line.trim()));
+  assert.deepEqual(entries, [
+    ['Kept  new.ts:2', '{"a":"a","undeclaredKey":1}', 'undeclared keys are now kept'],
+    ['Dropped  new.ts:3', '{"b":"a","undeclaredKey":1}', 'undeclared keys are now dropped'],
+    ['Flags  new.ts:5', '{"flag":"a","undeclaredKey":{}}', 'undeclaredKey.on: true is now false'],
+    ['Env  new.ts:4', '{"PORT":"a","undeclaredKey":" "}', 'undeclaredKey: " " is now ""'],
+    ['Points  new.ts:6', '{"point":"a","undeclaredKey":{}}', 'undeclaredKey.x: 1 is now 2', 'the same for undeclaredKey.y'],
+    ['Labels  new.ts:7', '{"label":"a","undeclaredKey":{"text":"a","color":"a"}}', 'undeclaredKey.color: is now dropped'],
+  ]);
+});
+
 test('two defaults that only differ in the number of spaces are two entries', () => {
   const source = (one: string, two: string) => `import { z } from 'zod';
 export const Options = z.object({ indent: z.string().default('${one}') });
@@ -479,6 +503,37 @@ test('a schema is asked for by its name, and its file does not load', () => {
   // It has moved to a file that does load, and is compared there.
   const away = repository({ 'shop.ts': file(order, 'Shop = z.string()'), 'order.ts': file('Other = z.string()') }, { 'shop.ts': file('Shop = z.string('), 'order.ts': file('Other = z.string()', order) });
   assert.deepEqual([outcome(away, 'Order'), outcome(away, 'Shop')], [[0], [2, now]]);
+});
+
+test('a schema is asked for by its name, and its file ends the process in one version, or does not load in either', () => {
+  const file = (...schemas: string[]) => "import { z } from 'zod';\n" + schemas.map((schema) => 'export const ' + schema + ';\n').join('');
+  const lines = file('OrderLine = z.object({ sku: z.string() })');
+  const longer = lines.replace(' })', ', note: z.string().optional() })');
+  const outcome = (root: string, ...only: string[]) => {
+    const { code, out } = run(root, '--base', 'main', ...only.flatMap((one) => ['--only', one]));
+    return [code, ...(out.match(/(?<=\n {2})\S+ did not load(?: in the old version)?(?=: )/g) ?? [])];
+  };
+  const between = (older: string, newer: string) => repository({ 'shop.ts': older, 'lines.ts': lines }, { 'shop.ts': newer, 'lines.ts': longer });
+  const shop = file('Order = z.object({ id: z.string() })', 'routes = { post: z.string() }');
+  const [ends, broken] = [shop + '(process as any).reallyExit(3);\n', shop + '(;\n'];
+  const [now, before] = ['shop.ts did not load', 'shop.ts did not load in the old version'];
+
+  // One that ends the process is left out of both versions, so nobody knows the names in it. What counts is whether its text
+  // mentions the one that was asked for.
+  for (const [older, newer] of [[shop, ends], [ends, shop]] as const) {
+    const root = between(older, newer);
+    assert.deepEqual(['Order', 'routes.post', 'OrderLine', 'lines.ts'].map((only) => outcome(root, only)), [[2, now], [2, now], [0], [0]]);
+  }
+
+  const root = between(broken, broken + '// changed\n');
+  for (const only of ['Order', 'shop.ts#Order', 'routes.post']) assert.deepEqual(outcome(root, only, 'OrderLine'), [2, now], only);
+  for (const only of ['OrderLine', 'lines.ts', 'lines.ts#Order']) assert.deepEqual(outcome(root, only), [0], only);
+  assert.deepEqual(outcome(between(broken, ends), 'Order'), [2, now]);
+  // It is enough if one of the versions does, and the file can have another name now.
+  const other = broken.replace('Order', 'Purchase');
+  assert.deepEqual([outcome(between(broken, other), 'Order'), outcome(between(other, broken), 'Order')], [[2, now], [2, now]]);
+  const moved = repository({ 'old/shop.ts': broken, 'old/lines.ts': lines }, { 'old/shop.ts': null, 'old/lines.ts': null, 'new/shop.ts': broken, 'new/lines.ts': longer });
+  assert.deepEqual(['Order', 'old/shop.ts#Order', 'OrderLine'].map((only) => outcome(moved, only)), [[2, 'new/' + now, 'old/' + before], [2, 'new/' + now, 'old/' + before], [0]]);
 });
 
 test('the exit code when nothing was compared', () => {
@@ -671,6 +726,71 @@ test('findings that are fine', () => {
   const { code: none, out: rest } = run(root, '--base', 'main', '--ignore', 'body');
   assert.equal(none, 0);
   assert.match(rest, /\nNo other difference found in 1 schema for data that the old version accepts\.\n1 finding ignored\.\n/);
+});
+
+test('other changes behind a finding that is ignored', () => {
+  // The fields before and after, and the path that is ignored. What the new version always rejects is Job, or the place at the end.
+  const team = 'team: z.string(), ';
+  const [three, five] = ['retries: z.number().default(3)', 'retries: z.number().default(5)'];
+  const job = (fields: string) => 'z.object({ ' + fields + ' })';
+  const event = (fields: string) => "z.discriminatedUnion('type', [z.object({ type: z.literal('a'), " + fields + " }), z.object({ type: z.literal('b') })])";
+  const hiding: Record<string, [older: string, newer: string, ignored: string, place?: string]> = {
+    Default: [job('to: z.string(), ' + three), job('to: z.string(), ' + team + five), 'team'],
+    Dropped: [job('to: z.string(), note: z.string().optional()'), job('to: z.string(), ' + team), 'team'],
+    Refined: [job('to: z.string()'), job('to: z.string(), ' + team) + ".refine((job) => job.to !== 'a')", 'team'],
+    Turned: [job('to: z.string()'), job('to: z.string(), ' + team) + '.transform(({ to }) => to)', 'team'],
+    Trimmed: [job('to: z.string()'), job(team + 'to: z.string().trim()'), 'team'],
+    Typed: [job('id: z.number(), ' + three), job('id: z.string(), ' + five), 'id'],
+    Limited: [job('to: z.string().max(10), ' + three), job(team + 'to: z.string().max(5), ' + five), 'team'],
+    Ruled: [job('job: ' + job('to: z.string(), ' + three)), job('job: ' + job('to: z.string(), team: z.string().optional(), ' + five) + '.refine((job) => job.team)'), 'job', 'job'],
+    Sided: [job('job: z.intersection(' + job(three) + ', z.object({}))'), job('job: z.intersection(' + job(five) + ', ' + job('team: z.string().optional()') + '.refine((job) => job.team))'), 'job', 'job'],
+    List: [job('jobs: z.array(' + job(three) + ')'), job('jobs: z.array(' + job(team + five) + ')'), 'jobs[].team', 'jobs[]'],
+    Optional: [job('job: ' + job(three) + '.optional()'), job('job: ' + job(team + five) + '.optional()'), 'job.team', 'job'],
+    Union: [event(three), event(team + five), 'team'],
+    Pair: [job('pair: z.tuple([z.object({}), ' + job('team: z.number().default(3)') + '])'), job('pair: z.tuple([' + job('team: z.string()') + ', ' + job('team: z.number().default(5)') + '])'), 'pair[0].team'],
+    Unnamed: [job("'': z.number().default(3)") + '.catchall(z.number())', job("'': z.number().default(5), " + team) + '.catchall(z.number())', 'team'],
+    Chosen: ['z.union([' + job('n: z.number()') + '.transform(({ n }) => n + 1), z.string()])', 'z.union([' + job('n: z.number(), ' + team) + '.transform(({ n }) => n + 2), z.string()])', 'team'],
+    Awaited: [job(three), job('team: z.string().optional(), ' + five) + ".refine(async (job) => !!job.team, { path: ['team'] })", 'team'],
+    // Base has the same object without the rule, and is compared before this one.
+    Guarded: [job(three), job('team: z.string().optional(), ' + five) + ".refine((job) => job.team, { path: ['team'] })", 'team'],
+  };
+  const open: typeof hiding = {
+    Base: [job(three), job('team: z.string().optional(), ' + five), 'retries'],
+    Alone: [job('to: z.string().trim(), ' + three), job('to: z.string().trim(), ' + team + three), 'team'],
+    Inside: [job('job: ' + job('to: z.string()')), job('job: ' + job('to: z.string(), ' + team)), 'job.team'],
+    Nested: ["z.object({ to: z.string(), get jobs() { return z.array(Nested).optional(); } })", 'z.object({ to: z.string(), ' + team + "get jobs() { return z.array(Nested).optional(); } })", 'team'],
+    // The same change in another field is a finding of its own there.
+    Shared: [job('one: Part, two: Part.optional()'), job('one: Part, two: Part.optional()'), 'one.team'],
+    Asked: [job('to: z.string(), ' + three), job('to: z.string(), ' + five) + ".refine(async (job) => job.to === 'x', { path: ['to'] })", 'to'],
+    Shorter: [job('to: z.string().max(10), ' + three), job('to: z.string().max(5), ' + five), 'to'],
+    Choice: [job("to: z.enum(['a', 'b']), " + three), job("to: z.enum(['b']), " + five), 'to'],
+    Null: [job('to: z.string().nullable(), ' + three), job('to: z.string(), ' + five), 'to'],
+    Beside: [job('job: ' + job('to: z.string()') + '.optional(), ' + three), job('job: ' + job('to: z.string(), ' + team) + '.optional(), ' + five), 'job.team'],
+    Both: [job(three), job(team + 'owner: z.string(), ' + five), 'team'],
+  };
+  const all = { ...open, ...hiding };
+  const schemas = (version: string, side: 0 | 1) => 'import { z } from ' + JSON.stringify(version) + ';\nconst Part = ' + job(side ? 'team: z.string()' : 'team: z.number()') + ';\n' + Object.entries(all).map(([name, one]) => 'export const ' + name + ' = ' + one[side] + ';\n').join('');
+  const files = (side: 0 | 1): Files => ({ 'four.ts': schemas('zod', side), 'three.ts': schemas('zod/v3', side) });
+  const root = repository(files(0), files(1));
+  const left = (...entries: string[]) => json(root, '--base', 'main', ...entries.flatMap((entry) => ['--ignore', entry]));
+  const START = 'Other changes in an object that the new version always rejects because of what is ignored: ';
+  const plain = left();
+  assert.deepEqual(plain.notChecked, []);
+  const fields = Object.entries(all).map(([name, [, , path]]) => name + ':' + path);
+  const names = Object.keys(hiding);
+  // A list shows five of them.
+  for (const some of [names.slice(0, 5), names.slice(5, 10), names.slice(10, 15), names.slice(15)]) {
+    const [entries, places] = [some.map((name) => name + ':' + all[name]![2]), some.map((name) => name + (all[name]![3] ? ':' + all[name]![3] : ''))];
+    for (const file of ['four.ts', 'three.ts']) assert.deepEqual(left(...entries.map((entry) => file + '#' + entry)).notChecked, [START + places.join(', ')]);
+  }
+  const rest = left(...Object.keys(open).map((name) => name + ':' + all[name]![2]));
+  assert.deepEqual([rest.notChecked, rest.findings.length + rest.ignored], [[], plain.findings.length]);
+  assert.deepEqual(left('Both:team', 'Both:owner').notChecked, [START + 'Both, Both']);
+  // Whoever ignores a whole file or a whole schema does not want to know.
+  assert.deepEqual(left('four.ts', ...Object.keys(all).map((name) => 'three.ts#' + name), ...fields).notChecked, []);
+  const { code, out } = run(root, '--base', 'main', '--only', 'four.ts#Default', '--ignore', 'four.ts#Default:team');
+  assert.equal(code, 0);
+  assert.match(out, /\nNo other difference found in 1 schema .*\n1 finding ignored\.\n[^]*\nNot checked\n  Other changes in an object that .* is ignored: Default\n$/);
 });
 
 test('nothing that has changed, and names that nothing has', () => {
@@ -1046,6 +1166,35 @@ test('the result for other programs', () => {
   assert.equal(a!.payload, undefined);
   assert.match(a!.code, /^\{"at":new Date\("[^"]+"\),"text":"aaaaaa"\}$/);
   assert.deepEqual([b!.payload, b!.code], [{ n: 6 }, '{"n":6}']);
+});
+
+test('a file that gets Zod in another way than with an import', () => {
+  const heads: Files = {
+    'a.cjs': "const z = require('zod').z;",
+    'b.cjs': "const { z } = require('./zod.cjs');",
+    'c.cjs': "const __importStar = (one) => ({ ...one, default: one });\nconst z = __importStar(require('zod'));",
+    'd.js': "import * as zod from 'zod';\nconst { z } = zod;",
+    'e.js': "import z from './z.js';",
+    'f.js': "import * as z from './z.js';",
+    'g.js': "const { z } = await import('zod');",
+    'h.js': "import { object, string } from 'zod';\nconst z = { object, string };",
+    'i.cjs': "const z = require('./z.cjs');",
+  };
+  const files = (most: number): Files => Object.fromEntries(Object.entries(heads).map(([file, head]) => [file, head + '\n' + (file.endsWith('.cjs') ? 'exports.User = ' : 'export const users = { check: (input) => ') + `z.object({ name: z.string().max(${most}) })` + (file.endsWith('.cjs') ? ';' : '.parse(input) };') + '\n']));
+  const helpers = { 'zod.cjs': "exports.z = require('zod').z;\n", 'z.cjs': "module.exports = require('zod');\n", 'z.js': "import { z } from 'zod';\nexport * from 'zod';\nexport default z;\n" };
+  for (const zod3 of [false, true]) {
+    const root = repository({ ...helpers, ...files(50) }, files(20));
+    if (zod3) {
+      rmSync(join(root, 'node_modules/zod'));
+      installZod3(root);
+    }
+    const report = json(root, '--base', 'main');
+    assert.deepEqual(brief(report), Object.keys(heads).map((file) => `rejected ${file.endsWith('.cjs') ? 'User' : 'users.check'} ${file}:${/^[cdh]/.test(file) ? 3 : 2} name {"name":"${'a'.repeat(21)}"}`).sort());
+    assert.deepEqual(report.notChecked, []);
+    assert.equal(run(root, '--base', 'main').code, 1);
+  }
+  const root = repository({ 'a.js': "export async function read(input) {\n  const { z } = await import('zod');\n  return z.string().max(50).parse(input);\n}\n" }, { 'a.js': "export async function read(input) {\n  const { z } = await import('zod');\n  return z.string().max(20).parse(input);\n}\n" });
+  assert.deepEqual(json(root, '--base', 'main').notChecked, ['Schemas inside functions that depend on their local values: a.js:3']);
 });
 
 test('schemas that are made from another one, also from one of a package', () => {
