@@ -18,6 +18,8 @@ export interface Names {
   variables: Pick<ReadonlySet<string>, 'has'>;
   /** Functions whose answer is a condition somewhere. */
   judges: Pick<ReadonlySet<string>, 'has'>;
+  /** Variables that may be asked for before their module has run, and the name of the function that runs it. See forgiving.ts. */
+  early: Pick<ReadonlyMap<string, string>, 'get'>;
 }
 
 interface Edit {
@@ -89,7 +91,7 @@ const CHOICES = /^(?:enum|nativeEnum|literal|union|discriminatedUnion)$/;
 const ZOD = /^z(?:od)?\d*$/i;
 
 /** Finds the questions in a statement, in a function or in an expression. In a function, a value is not divided into parts. */
-export function questions(root: Node, code: string, { packages, natives, variables, judges: known }: Names): Questions {
+export function questions(root: Node, code: string, { packages, natives, variables, judges: known, early }: Names): Questions {
   const all: { node: Node; parent: number }[] = [];
   /** Which function to call with a value: __look() if a stand-in would not show in what comes of it, and otherwise __own(). */
   const asked = new Map<Node, string>();
@@ -335,11 +337,23 @@ export function questions(root: Node, code: string, { packages, natives, variabl
   // From the inside out: where there is a question that no smaller part has around it.
   const isOpen = new Array<boolean>(all.length).fill(false);
   const isPart = (index: number) => isOpen[index]! && parts.has(all[index]!.node);
+  /** For a variable that may have no value yet, the module that gives it one. */
+  const moduleOf = (index: number) => {
+    const { node, parent } = all[index]!;
+    const module = node.type === 'Identifier' ? early.get(node.name) : undefined;
+    return module && parent >= 0 && isRead(node, all[parent]!.node, all[all[parent]!.parent]?.node) ? module : undefined;
+  };
+  const isShort = (index: number) => {
+    const { node, parent } = all[index]!;
+    return all[parent]!.node.shorthand && !asked.get(node)?.startsWith(node.name + ':');
+  };
   const ends: Edit[] = [];
   for (let index = all.length; index--; ) {
     const { node: { type, end, callee, tag, operator, argument }, node, parent } = all[index]!;
     const isType = operator === 'typeof' && argument.type === 'Identifier';
     if (isType || asked.has(node) || ((callee ?? tag) && !isForeign(callee ?? tag))) isOpen[index] = true;
+    const module = moduleOf(index);
+    if (module) ends.push({ at: end, text: '??(' + module + '.early(),' + node.name + '))' });
     // A variable that does not exist has a type, but it cannot be read.
     if (isType) ends.push({ at: end, text: ',()=>' + argument.name + ')' });
     if (asked.has(node) || isPart(index)) ends.push({ at: end, text: '))' });
@@ -347,7 +361,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     if (parent >= 0 && isOpen[index] && !isPart(index) && !FUNCTION.test(type)) isOpen[parent] = true;
   }
   const starts = all.flatMap(({ node }, index): Edit[] => {
-    const text = (spread.has(node) ? '__items((' : '') + (asked.has(node) ? asked.get(node) + '((' : isPart(index) ? '__part(__open(),(' : '') + (node.operator === 'typeof' && node.argument.type === 'Identifier' ? '__typeOf(' : '');
+    const text = (spread.has(node) ? '__items((' : '') + (asked.has(node) ? asked.get(node) + '((' : isPart(index) ? '__part(__open(),(' : '') + (node.operator === 'typeof' && node.argument.type === 'Identifier' ? '__typeOf(' : '') + (moduleOf(index) ? (isShort(index) ? node.name + ':' : '') + '(' : '');
     return text ? [{ at: node.start, text: (/[\w$]/.test(code[node.start - 1] ?? '') ? ' ' : '') + text }] : [];
   });
   // Where one ends and another one begins, the first one comes first. This keeps the order of those at the same place.
@@ -369,6 +383,25 @@ export function questions(root: Node, code: string, { packages, natives, variabl
 const OWN = '__own';
 
 const isLength = ({ type, computed, property }: Node): boolean => type === 'MemberExpression' && !computed && /^(?:length|size)$/.test(property.name);
+
+/** Whether a name stands for the value of a variable, and not for a field or a label, or for a variable that gets a value. */
+function isRead(node: Node, parent: Node, around: Node | undefined): boolean {
+  switch (parent.type) {
+    case 'MemberExpression':
+      return parent.object === node || parent.computed;
+    case 'Property':
+      return (parent.value === node && around?.type !== 'ObjectPattern') || (parent.key === node && parent.computed);
+    case 'PropertyDefinition':
+    case 'MethodDefinition':
+      return parent.value === node || parent.computed;
+    case 'AssignmentExpression':
+    case 'AssignmentPattern':
+    case 'ForInStatement':
+    case 'ForOfStatement':
+      return parent.left !== node;
+  }
+  return !/^(?:UpdateExpression|ArrayPattern|RestElement|LabeledStatement|BreakStatement|ContinueStatement)$/.test(parent.type);
+}
 
 /** What takes a value apart. All that it finds there depends on whatever has decided about the value. */
 const isPattern = ({ type }: Node): boolean => type === 'ObjectPattern' || type === 'ArrayPattern';

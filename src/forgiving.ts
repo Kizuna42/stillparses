@@ -9,6 +9,10 @@ const HARMLESS = /^(?:Literal|FunctionExpression|ArrowFunctionExpression|Functio
  * as they are loaded, and stop if it is not there. Most schemas do not care, so each statement of a module fails alone, and
  * a stand-in takes the place of what it should have defined. The same goes for what a stand-in has decided about. Modules
  * without a label are left as they are.
+ *
+ * Of two modules that import each other, one has to run first. If that is the wrong one, it asks for what the other one has
+ * before that is there, and the project itself would not even start. The project knows where to begin, and this does not. So
+ * whoever asks for such a variable too early lets its module go on first. See modules.ts.
  */
 export function forgiving(code: string, labelOf: (path: string) => string | undefined): string {
   const program = parse(code, { ecmaVersion: 'latest', sourceType: 'module' }) as unknown as Node;
@@ -20,15 +24,30 @@ export function forgiving(code: string, labelOf: (path: string) => string | unde
   };
   const variables = (program.body as Node[]).filter(({ type }) => type === 'VariableDeclaration').map(({ declarations }) => declarations[0] as Node);
   const modules = modulesIn(program, labelOf);
-  const names = namesOf(modules, code);
+  const [names, circular] = [namesOf(modules, code), circles([...modules.values()], code)];
+  const ids = new Set([...modules.values()].map(({ id }) => id));
+  /** Which module of a circle gives a variable its value. */
+  const owners = new Map([...circular].flatMap(({ id, variables }) => variables.map((name) => [name, id])));
   for (const { id, init } of variables) {
     const module = modules.get(init);
     if (module?.label !== undefined) {
-      const [file, known] = [JSON.stringify(module.label), names(module)];
+      const [file, isCircular] = [JSON.stringify(module.label), circular.has(module)];
+      const known: Names = { ...names(module), early: isCircular ? owners : NOBODY };
+      if (isCircular && module.exported) replace(module.exported, questions(module.exported, code, known).source(module.exported));
+      // The functions are there from the start, so others can call them before the module itself has run.
       for (const one of module.functions) replace(one, questions(one, code, known).source(one));
+      if (isCircular) known.early = { get: (name) => (owners.get(name) === module.id ? undefined : owners.get(name)) };
+      let isWaiting = isCircular;
       for (const statement of module.statements) {
         const text = protect(statement, code, file, known);
-        if (text !== undefined) replace(statement, text);
+        if (text === undefined) continue;
+        if (isWaiting && !isImport(statement, ids)) {
+          isWaiting = false;
+          replace(statement, 'if (' + module.id + '.isDone()) return ' + module.id + '.result(); ' + text);
+        } else if (isWaiting && statement.expression.type === 'AwaitExpression') {
+          const { start, end } = statement.expression.argument;
+          replace(statement, 'if (' + module.id + '.isEarly()) { try { globalThis.__step(); ' + code.slice(start, end) + '; } catch {} } else { ' + text + ' }');
+        } else replace(statement, text);
       }
       continue;
     }
@@ -53,27 +72,63 @@ interface Module {
   /** The functions and the variables that it declares. esbuild puts them in front of it. */
   functions: Node[];
   variables: string[];
+  /** Where it says what it exports, for those who ask by name while the program runs. */
+  exported: Node | undefined;
+  isCommon: boolean;
 }
+
+const NOBODY: ReadonlyMap<string, string> = new Map();
 
 /** Finds the modules in a program, by what is assigned: var init_schemas = __esm({ "src/schemas.ts"() { ... } }); */
 function modulesIn(program: Node, labelOf: (path: string) => string | undefined): Map<Node, Module> {
   const found = new Map<Node, Module>();
   let [functions, variables]: [Node[], string[]] = [[], []];
+  let exported: Node | undefined;
   for (const statement of program.body as Node[]) {
     if (statement.type === 'FunctionDeclaration') functions.push(statement);
+    if (/^__export\d*$/.test(statement.expression?.callee?.name)) exported = statement;
     if (statement.type !== 'VariableDeclaration') continue;
     const [{ id, init }] = statement.declarations;
     if (!init) variables.push(...statement.declarations.map((one: Node) => one.id.name));
     if (init?.type !== 'CallExpression' || !/^__(?:esm|commonJS)\d*$/.test(init.callee.name)) continue;
     const module: Node | undefined = init.arguments[0]?.properties?.[0];
-    if (module?.key.type === 'Literal') found.set(init, { id: id.name, isNative: module.key.value.startsWith('builtin:'), label: labelOf(module.key.value), statements: module.value.body.body, functions, variables });
-    [functions, variables] = [[], []];
+    if (module?.key.type === 'Literal') found.set(init, { id: id.name, isNative: module.key.value.startsWith('builtin:'), label: labelOf(module.key.value), statements: module.value.body.body, functions, variables, exported, isCommon: init.callee.name.startsWith('__common') });
+    [functions, variables, exported] = [[], [], undefined];
   }
   return found;
 }
 
+/**
+ * Finds the modules of the project that import each other, directly or not. Those on the way from one such circle to
+ * another are in here as well. CommonJS is not: there it is no error to ask too early, and what comes of it is what the project gets.
+ */
+function circles(modules: Module[], code: string): Set<Module> {
+  const byId = new Map(modules.map((module) => [module.id, module]));
+  const [imports, users] = [new Map<Module, Set<Module>>(), new Map<Module, Set<Module>>(modules.map((module) => [module, new Set()]))];
+  for (const module of modules) {
+    const [first, last] = [module.statements[0], module.statements.at(-1)];
+    const text = first ? code.slice(first.start, last!.end) : '';
+    const others = Array.from(text.matchAll(RUNS), ([, id]) => byId.get(id!)).filter((one) => one !== undefined && one !== module) as Module[];
+    imports.set(module, new Set(others));
+    for (const one of others) users.get(one)!.add(module);
+  }
+  // A module that imports nothing is in no circle. Without it, others import nothing. The same goes for one that nobody imports.
+  const left = new Set(modules);
+  for (const [these, those] of [[imports, users], [users, imports]] as const) {
+    const waiting = [...left].filter((module) => !these.get(module)!.size);
+    for (const module of waiting) {
+      left.delete(module);
+      for (const one of those.get(module)!) if (these.get(one)!.delete(module) && !these.get(one)!.size && left.has(one)) waiting.push(one);
+    }
+  }
+  return new Set([...left].filter(({ label, isCommon }) => label !== undefined && !isCommon));
+}
+
+/** Where a module runs another one, other than by import(). */
+const RUNS = /(?<!\.then\(\(\)=>\()\b((?:init|require)_[\w$]+)\(\)(?!\.then\()/g;
+
 /** Tells what the names in a module of the project stand for. */
-function namesOf(modules: Map<Node, Module>, code: string): (module: Module) => Names {
+function namesOf(modules: Map<Node, Module>, code: string): (module: Module) => Omit<Names, 'early'> {
   const own = [...modules.values()].filter(({ label }) => label !== undefined);
   const local = new Set(own.map(({ id }) => id));
   const native = new Set([...modules.values()].filter(({ isNative }) => isNative).map(({ id }) => id));
@@ -99,6 +154,13 @@ function namesOf(modules: Map<Node, Module>, code: string): (module: Module) => 
 function importIn(node: Node | null): string | undefined {
   const call = /^__toESM\d*$/.test(node?.callee?.name) ? node!.arguments[0] : node;
   return call?.type === 'CallExpression' && !call.arguments.length && /^require_/.test(call.callee.name) ? call.callee.name : undefined;
+}
+
+/** Whether a statement only runs a module that this one imports. esbuild puts these first, and to do that again changes nothing. */
+function isImport({ type, expression }: Node, ids: ReadonlySet<string>): boolean {
+  if (type !== 'ExpressionStatement') return false;
+  const call = expression.type === 'AwaitExpression' ? expression.argument : expression;
+  return ids.has(call.callee?.name) || ids.has(importIn(expression.right ?? null) ?? '') || /^__reExport\d*$/.test(call.callee?.name);
 }
 
 /** What takes the place of functions that esbuild adds to a program. */

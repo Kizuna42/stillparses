@@ -236,6 +236,50 @@ export const first = undefined || null || 0 || 'first', second = undefined ?? (n
   assert.deepEqual(Object.fromEntries(Object.entries(exports).map(([name, value]) => [name, actual(value)])), { next: 2, seen: 1, none: 0, some: 5, more: 8, first: 'first', second: 'second', both: 'both' });
 });
 
+test('a module that is asked for a value before it has run goes on first', async () => {
+  Object.assign(globalThis, { __inherit: () => {} });
+  const { exports, failures } = await load({
+    'a.ts': `export * from 'e.ts';
+import { b, seen } from 'b.ts';
+import { d } from 'd.ts';
+note('a');
+export const one = 1, none = undefined;
+export function note(name) { (globalThis.order ??= []).push(name); }
+export function twice() { let [one, two] = [2, one2()]; one++; return { one, two }; }
+const one2 = () => one * 2;
+export enum Kind { A = 'a' }
+export class Base { static name2 = 'base'; }
+export { b, d, seen };
+export const later = () => seen.later();
+`,
+    'b.ts': `import * as a from 'a.ts';
+import { one, none, note, twice, Kind, Base } from 'a.ts';
+import { c } from 'c.ts';
+note('b');
+class Own extends Base {}
+export const b = [one, a['one'], c, Kind.A, new Own() instanceof Base, typeof one, twice()], names = Object.entries(a).length;
+export const seen = { one, none, [one]: one, later: () => one, label() { one: for (;;) break one; return { one: 5 }.one; } };
+`,
+    // This one asks while the first one is on its way already.
+    'c.ts': "import { one } from 'a.ts';\nimport { d } from 'd.ts';\nexport const c = [one, d];\n",
+    'd.ts': "import { one } from 'a.ts';\nexport const d = one + 1;\n",
+    'e.ts': "exports.e = 'e';\n",
+  });
+  assert.deepEqual(failures, []);
+  const { note, twice, Base, Kind, seen, later, ...rest } = exports as Record<string, any>;
+  assert.deepEqual([rest, (globalThis as any).order], [{ e: 'e', one: 1, none: undefined, b: [1, 1, [1, 2], 'a', true, 'number', { one: 3, two: 2 }], d: 2 }, ['a', 'b']]);
+  assert.deepEqual([seen.one, seen.none, seen[1], seen.label(), later()], [1, undefined, 1, 5, 1]);
+});
+
+test('the same with a top-level await', async () => {
+  const { exports, failures } = await load({
+    'a.ts': "import { b } from 'b.ts';\nexport const one = 1;\nexport const two = await Promise.resolve(2);\nexport { b };\n",
+    'b.ts': "import { one } from 'a.ts';\nexport const b = one + 1;\n",
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(exports, { one: 1, two: 2, b: 2 });
+});
+
 test('packages are left as they are', async () => {
   const files = { 'a.ts': "import { b } from 'b.ts';\nexport const a = 1;\nexport const c = b;\n", 'b.ts': "export const b = 1;\nthrow new Error('b');\n" };
   const { exports, failures } = await load(files, (path) => (path === 'a.ts' ? 'of ' + path : undefined));
