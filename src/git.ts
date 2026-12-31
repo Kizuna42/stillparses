@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { copyFile, mkdir, stat, utimes } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Tree } from './bundle.ts';
+import { addConfigs } from './configs.ts';
 import { constantsOfLines } from './constants.ts';
 import { tracked } from './processes.ts';
 
@@ -68,7 +69,9 @@ export class Repository {
     const env = { GIT_INDEX_FILE: join(directory, '.stillparses-index'), GIT_LFS_SKIP_SMUDGE: '1' };
     await git(this.root, ['read-tree', commit], { env });
     await git(this.root, ['checkout-index', '-z', '--stdin', '--force', '--prefix=' + directory + '/'], { env, input: names.join('\0') + '\0' });
-    return { root: directory, files: names, installed: this.root };
+    const tree = { root: directory, files: names, installed: this.root };
+    addConfigs(tree);
+    return tree;
   }
 
   /** What changed between two commits, or between a commit and the working tree. The latter needs an empty directory. */
