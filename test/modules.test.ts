@@ -232,6 +232,40 @@ test('what functions do to a variable of the module when a package has a say in 
   assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code).sort(), notChecked], [Object.keys(cases).map((name) => name + ' "aaaaaa"').sort(), []]);
 });
 
+test('a getter for an item of a list that is looked through', () => {
+  const start = `const limits = { get most() { return flags.wide ? 1 : 2; } };\nconst options = [];\nObject.defineProperty(options, 0, { get: () => limits.most });\n`;
+  const unknown: Record<string, (most: number) => string> = {
+    includes: (most) => start + `export const S = z.string().max(options.includes(2) ? 9 : ${most});`,
+    indexOf: (most) => start + `export const S = z.string().max(options.indexOf(2) === 0 ? 9 : ${most});`,
+    // The first question is no reason to take the list for one without a stand-in.
+    twice: (most) => start + `const isOne = options.includes(3);\nexport const S = z.string().max(options.includes(2) ? 9 : ${most});`,
+    frozen: (most) => start + `options.push(flags.wide ? 3 : 4);\nObject.freeze(options);\nexport const S = z.string().max(options.includes(2) && options.includes(4) ? 9 : ${most});`,
+    renamed: (most) => start + `options.has = Array.prototype.includes;\nexport const S = z.string().max(options.has(2) ? 9 : ${most});`,
+  };
+  const simple = 'const options = [];\nObject.defineProperty(options, 0, { get: () => 2, enumerable: true });\n';
+  const known: Record<string, (most: number) => string> = {
+    // Only an item that nobody gets to is up to the package.
+    before: (most) => `const options = [2];\nObject.defineProperty(options, 1, { get: () => (flags.wide ? 1 : 2) });\nexport const S = z.string().max(options.includes(2) ? ${most} : 100);`,
+    reads: (most) => `let reads = 0;\nconst options = [];\nObject.defineProperty(options, 0, { get: () => ++reads });\nObject.defineProperty(options, 1, { get: () => ++reads });\noptions.push(flags.wide);\nexport const other = options.includes(1);\nexport const S = z.string().max(reads + ${most} - 1);`,
+    // A method of the project gets the list itself.
+    own: (most) => `class Limits extends Array { #most = ${most}; includes() { return this.#most; } }\nconst options = new Limits();\nObject.defineProperty(options, 0, { get: () => 1 });\nexport const S = z.string().max(options.includes(1));`,
+    // The files share one Array.prototype, so each of these cleans up.
+    added: (most) => simple + `Array.prototype.has = function (one) { return Object.values(this).includes(one); };\nexport const S = z.string().max(options.has(2) ? ${most} : 100);\ndelete Array.prototype.has;`,
+    readOnce: (most) => simple + `let reads = 0;\nObject.defineProperty(Array.prototype, 'has', { configurable: true, get() { reads++; return () => true; } });\noptions.has(2);\nexport const S = z.string().max(reads === 1 ? ${most} : 100);\ndelete Array.prototype.has;`,
+    unbound: (most) => simple + `options.has = Object.assign((one) => one === 2, { bind: null });\nexport const S = z.string().max(options.has(2) ? ${most} : 100);`,
+  };
+  const files = (most: number) => Object.fromEntries(Object.entries({ ...unknown, ...known }).map(([name, make]) => [name + '.js', `import { z } from 'zod';\nimport { flags } from 'flag-kit';\n${make(most)}\n`]));
+  const root = repository(files(5), files(3));
+  const found = Object.keys(known).map((name) => name + '.js "aaaa"').sort();
+  const list = () => {
+    const { findings, notChecked } = json(root, '--base', 'main', '--only', 'S');
+    return [findings.map(({ file, code }) => file + ' ' + code).sort(), notChecked];
+  };
+  assert.deepEqual(list(), [found, ['Rules that use flag-kit, which is not installed: S, S, S and 2 more']]);
+  put({ 'node_modules/flag-kit/index.js': 'exports.flags = { wide: false };\n' }, root);
+  assert.deepEqual(list(), [found, []]);
+});
+
 test('schemas that a package only seems to have a say in', () => {
   const cases: Record<string, (most: number) => string> = {
     empty: (most) => `const get = () => { try { /* later */ } catch {} return ${most}; };\nexport const S = z.string().max(get());`,
@@ -642,6 +676,46 @@ export const One = z.object({ l: L1, n: z.number().max(${most}) });\nexport cons
   // It is enough if one version of it does not load.
   put({ 'l1.ts': "import { z } from 'zod';\nexport const L1 = z.string();\n" }, root);
   assert.deepEqual(json(root, '--base', 'main', '--only', 'One').notChecked, ['Rules that use l1.ts, which did not load in the old version: One']);
+});
+
+test('a file of a kind that is not read is not taken for a package, however an import leads to it', () => {
+  const uses = (most: number) => `import { z } from 'zod';\nimport one from 'query.graphql';\nimport two from '@app/icon.svg';\nimport three from 'made.graphql';\nimport { isDecimal } from 'decimal.js';\nimport { isColor } from '@app/colors.js';
+export const One = z.object({ l: one, n: z.number().max(${most}) });\nexport const Two = z.object({ l: two, n: z.number().max(${most}) });\nexport const Three = z.object({ l: three, n: z.number().max(${most}) });
+export const Four = z.number().max(${most}).refine((value) => isDecimal(value));\nexport const Five = z.number().max(${most}).refine((value) => isColor(value));\n`;
+  const root = repository({
+    '.gitignore': 'node_modules\nmade.graphql\n', 'tsconfig.json': '{"compilerOptions":{"baseUrl":".","paths":{"@app/*":["./app/*"]}}}',
+    'query.graphql': 'query { a }\n', 'app/icon.svg': '<svg/>\n', 'uses.ts': uses(9),
+  }, { 'made.graphql': 'query { b }\n', 'uses.ts': uses(5) });
+  const found = json(root, '--base', 'main');
+  assert.equal(found.findings.length, 5);
+  assert.deepEqual(found.notChecked, [
+    ...['query.graphql, which was not loaded: One', '@app/icon.svg, which was not loaded: Two', 'made.graphql, which was not loaded: Three'],
+    ...['decimal.js, which is not installed: Four', '@app/colors.js, which is not installed: Five'],
+  ].map((rule) => 'Rules that use ' + rule));
+});
+
+test('a file of a kind that is not read, if only a second configuration file or another commit has it', () => {
+  const uses = (most: number, ...from: string[]) => "import { z } from 'zod';\n" + from.map((one, index) => `import a${index} from '${one}';\nexport const S${index} = z.object({ l: a${index}, n: z.number().max(${most}) });\n`).join('');
+  // Vite has the aliases in a file that the tsconfig.json refers to.
+  const names = ['query.graphql', '@app/icon.svg', '@app/pics/a.svg', 'decimal.js', '@app/gone.svg', 'shop-kit'];
+  const vite = repository({
+    'tsconfig.json': '{"files":[],"references":[{"path":"./tsconfig.app.json"}]}', 'tsconfig.app.json': '{"compilerOptions":{"baseUrl":".","paths":{"@app/*":["./app/*"],"shop-kit":["./types/shop-kit.d.ts"]}}}',
+    'types/shop-kit.d.ts': 'export default 1;\n', 'query.graphql': 'query { a }\n', 'app/icon.svg': '<svg/>\n', 'app/pics/a.svg': '<svg/>\n', 'uses.ts': uses(9, ...names),
+  }, { 'uses.ts': uses(5, ...names) });
+  const expected = [
+    ...['query.graphql, which was not loaded: S0', '@app/icon.svg, which was not loaded: S1', '@app/pics, which was not loaded: S2'],
+    ...['decimal.js, which is not installed: S3', '@app/gone.svg, which is not installed: S4', 'shop-kit, which is not installed: S5'],
+  ].map((rule) => 'Rules that use ' + rule);
+  assert.deepEqual(json(vite, '--base', 'main').notChecked, expected);
+  // Which commit is checked out makes no difference.
+  git(vite, 'commit', '-qam', 'two');
+  git(vite, 'switch', '-q', '--orphan', 'empty');
+  assert.deepEqual(json(vite, 'main..change').notChecked.slice(0, 6), expected);
+  // One name can be a file here, and a package that is not installed there.
+  const both = repository({
+    'a/tsconfig.json': '{"compilerOptions":{"paths":{"theme":["./theme.css"]}}}', 'a/theme.css': 'a {}\n', 'a/uses.ts': uses(9, 'theme'), 'b/uses.ts': uses(9, 'theme'),
+  }, { 'b/uses.ts': uses(5, 'theme') });
+  assert.deepEqual(json(both, '--base', 'main').notChecked, ['Rules that use theme, which is not installed: S0']);
 });
 
 test('modules that wait for an answer until they get one, or that do not come to an end at all', () => {
