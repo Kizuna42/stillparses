@@ -1,6 +1,6 @@
 import { describe } from './same.ts';
 import { blame, caller, standIn, standInLabel, touch, within, type Call } from './stand-in.ts';
-import { labelWithin } from './walk.ts';
+import { at, labelsWithin, labelWithin, placeOf } from './walk.ts';
 
 /**
  * A rule that needs something that was not loaded can only guess. So its verdict does not count, and the rest of the
@@ -251,11 +251,105 @@ function unread(value: unknown): unknown {
   return label === undefined ? value : standIn(label);
 }
 
+const lenient = new WeakSet<object>();
+
+interface Issue {
+  code?: string;
+  path?: PropertyKey[];
+  keys?: string[];
+  /** What it is about. Only Zod 4 says that, and its path does not lead to an item of a Set. */
+  input?: unknown;
+}
+
+/** Makes a schema accept a stand-in without a look at it, and what has one in it unless there is something wrong with the rest. */
+export function acceptWithin(schema: Definition): void {
+  accept(schema, isStandIn);
+  forgive(schema);
+}
+
+/**
+ * Makes a schema leave out what it has to say against a stand-in somewhere in a value. One that goes on without a part that
+ * fails, such as a union, needs this for each of these parts.
+ */
+export function forgive(schema: Definition): void {
+  if (!schema || isStandIn(schema) || lenient.has(schema)) return;
+  lenient.add(schema);
+  // Most values have none in them, and a union asks many options, so only an issue is a reason to look for one.
+  if (schema._zod) {
+    const { run } = schema._zod;
+    schema._zod.run = (payload: Payload, context: unknown) => {
+      const { value, issues } = payload;
+      const before = issues.length;
+      const settle = (result: Payload) => {
+        // The first ones are from what came before this schema. One that gives another payload does not have them.
+        const isLeft = pardon(result.issues, value, result.issues === issues ? before : 0);
+        if (isLeft) Object.assign(result, { value: unread(value), aborted: false });
+        return result;
+      };
+      const result = run(payload, context);
+      return result instanceof Promise ? result.then(settle) : settle(result);
+    };
+  } else {
+    const parse = schema._parse;
+    schema._parse = (input: { data: unknown; path: PropertyKey[]; parent: { common: { issues: Issue[] } } }) => {
+      const { data, path, parent } = input;
+      // Others may add theirs to the same list while this one waits.
+      const issues: Issue[] = [];
+      const settle = (result: unknown) => {
+        const isLeft = pardon(issues, data, 0, path.length);
+        parent.common.issues.push(...issues);
+        return isLeft ? { status: 'valid', value: unread(data) } : result;
+      };
+      const result = parse.call(schema, { data, path, parent: { ...parent, common: { ...parent.common, issues } } });
+      return result instanceof Promise ? result.then(settle) : settle(result);
+    };
+  }
+}
+
+interface Payload {
+  value: unknown;
+  issues: Issue[];
+}
+
+/** Takes the issues out that may only be there because of a stand-in, from a position on. Says whether that was all there was against the value. */
+function pardon(issues: Issue[], value: unknown, from: number, depth = 0): boolean {
+  if (issues.length === from) return false;
+  const rest = issues.filter((issue, index) => index < from || !isUnsure(issue, value, depth));
+  if (rest.length === issues.length) return false;
+  for (const label of labelsWithin(value)) touch(label, true);
+  issues.splice(0, issues.length, ...rest);
+  return rest.length === from;
+}
+
+/** Whether an issue may only be there because a value has a stand-in in it. "depth" is how much of its path leads to the value. */
+function isUnsure({ code, path = [], keys = [], input }: Issue, value: unknown, depth: number): boolean {
+  let here = value;
+  for (const key of path.length > depth ? placeOf(value, path.slice(depth)) : []) {
+    // It may have this key as well, or the key may be another one.
+    if (isStandIn(here) || hasStandIn(key) || (at(here, [key]) === undefined && isCopy(here))) return true;
+    if (here instanceof Set) {
+      const items = [...here];
+      // In Zod 4, the path begins at the item, and nobody knows which one that is.
+      if (!Object.hasOwn(items, key)) return hasStandIn(input ?? here);
+      here = items[key as number];
+    } else here = at(here, [key]);
+  }
+  if (isStandIn(here) || isStandIn(input)) return true;
+  if (code === 'unrecognized_keys') return keys.some(isStandIn);
+  // Nobody knows how many items there are if some of them come from a package. An issue about a key of a Map does not say which.
+  return /^(?:too_small|too_big|invalid_key|invalid_element)$/.test(code ?? '') && hasStandIn(input ?? here);
+}
+
+/** Whether everything in a package that was not loaded has been copied into an object. Then it can have any other key as well. */
+export function isCopy(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && Object.keys(value).some(isStandIn);
+}
+
 /** A stand-in is the result of a function that was not loaded, so nobody knows whether the real one would fit. */
 export const isStandIn: Condition = (value) => standInLabel(value) !== undefined;
 
-/** The same for a list or an object with one in it. */
-export const hasStandIn: Condition = (value) => labelWithin(value) !== undefined;
+/** The same for a list, an object, a Map or a Set with one in it. */
+const hasStandIn: Condition = (value) => labelWithin(value) !== undefined;
 
 /** For a schema that has parts of which nobody knows what they are. */
 export const isAnything: Condition = () => true;

@@ -1,11 +1,11 @@
 import { ask, askLater, clock, TooSlow } from './ask.ts';
-import { begin, isMatched, isRaised, isStandIn, type Doubt } from './doubt.ts';
+import { begin, isCopy, isMatched, isRaised, isStandIn, type Doubt } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
 import { blame, explained, standInLabel, touch } from './stand-in.ts';
 import { isByChance, restart } from './steady.ts';
-import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, labelsWithin, own, prune, ranked, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, labelsWithin, own, placeOf, prune, ranked, set, STRANGER, unwrap } from './walk.ts';
 
 /**
  * rejected: the old version accepts a payload that the new one rejects. Data written before the change is at risk.
@@ -114,7 +114,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
     if (!recorded && !declares(writer, payload)) return { accepted: before.ok, notes };
     const { issues } = (before.ok ? after : before) as { issues: Issue[] };
     for (const issue of issues.flatMap((one) => explain({ ...one, message: String(one.message) }, reader, payload))) {
-      const place = follow(payload, issue.path);
+      const place = placeOf(payload, issue.path);
       const [written, steps] = [along(writer, place, payload), along(reader, place, payload)];
       // The writer only accepted this if a guess was right, or the reader rejects what may have been a wrong one.
       if (isDoubtful([writer, written], [reader, steps], issue.rule) || isAlong(writer, written, isJudged) || isAlong(reader, steps, isGuess)) continue;
@@ -293,22 +293,6 @@ function threw(error: unknown): Outcome {
 
 function outcome(result: ReturnType<Schema['safeParse']>): Outcome {
   return result.success ? { ok: true, value: result.data, chance: isByChance() } : { ok: false, issues: result.error.issues };
-}
-
-/** Zod 3 writes 0.value for the first value in a Map, where Zod 4 writes its key. */
-function follow(payload: unknown, path: PropertyKey[]): PropertyKey[] {
-  const found: PropertyKey[] = [];
-  let here = payload;
-  for (let index = 0; index < path.length; index++) {
-    let key = path[index]!;
-    if (here instanceof Map && !here.has(key) && typeof key === 'number' && /^(?:key|value)$/.test(String(path[index + 1]))) {
-      key = [...here.keys()][key] as PropertyKey;
-      index++;
-    }
-    found.push(key);
-    here = at(here, [key]);
-  }
-  return found;
 }
 
 /**
@@ -714,11 +698,6 @@ export function* differences(before: unknown, after: unknown, path: PropertyKey[
     else if (typeof before === 'function' && typeof after === 'function') return;
     else if (show(before, false, false) !== show(after, false, false)) yield { path, before, after };
   }
-}
-
-/** Whether everything in a package that was not loaded has been copied into an object. Then it can have any other key as well. */
-function isCopy(value: object): boolean {
-  return Object.keys(value).some((key) => standInLabel(key) !== undefined);
 }
 
 function* whole(before: unknown, after: unknown, path: PropertyKey[], all: Part[]): Generator<Difference> {

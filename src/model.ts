@@ -1,4 +1,4 @@
-import { accept, ALWAYS, hasStandIn, isAnything, isChoice, isStandIn, watchCheck, watchEffect, watchMaker, watchTransform, type Doubt } from './doubt.ts';
+import { accept, acceptWithin, ALWAYS, forgive, isAnything, isChoice, isStandIn, watchCheck, watchEffect, watchMaker, watchTransform, type Doubt } from './doubt.ts';
 import { fileValues } from './files.ts';
 import { LONGEST, stringValues, type StringRules } from './strings.ts';
 import { numberValues, type NumberRules } from './numbers.ts';
@@ -242,6 +242,7 @@ export class Reader {
         return { ...base, kind: 'leaf', values: fileValues(sizes.flatMap((size) => [size, size + 1, size - 1]), checks.flatMap(({ mime }) => mime ?? [])) };
       case 'union':
         if (isStandIn(def.options)) return this.#open(schema, base, def.options);
+        def.options.forEach(forgive);
         return { ...base, kind: 'union', options: def.options.map(child), tag: def.discriminator && tryAll(def) };
       case 'intersection':
         return { ...base, kind: 'both', sides: [child(def.left), child(def.right)] };
@@ -251,20 +252,23 @@ export class Reader {
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [null] };
       case 'default':
       case 'prefault':
-        accept(def.innerType, hasStandIn);
+        acceptWithin(def.innerType);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined, ...this.#real([def.defaultValue])] };
+      case 'success':
+        forgive(def.innerType);
+        return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [] };
       case 'nonoptional':
       case 'readonly':
-      case 'success':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [] };
       case 'catch':
+        forgive(def.innerType);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [], catches: true };
       case 'pipe': {
         // For .transform() and z.preprocess(), one end is only a function. It gets to see or to make all of the value.
         const ends: Def[] = [def.in, def.out].filter((end) => !isStandIn(end)).map((end) => end._zod.def);
         functions.push(...ends.filter((end) => end.type === 'transform').map((end) => watchTransform(end).rule!));
         if (def.transform) this.#made(def, base);
-        accept(def.out, isStandIn);
+        acceptWithin(def.out);
         const words = def.transform && ends.map((end) => end.type).join() === 'string,boolean' ? wordsOf(schema) : [];
         if (words.length) return { ...base, kind: 'leaf', values: [...words, ...words.map((word) => word.toUpperCase()), 'a', ''] };
         return { ...base, kind: 'pipe', from: child(def.in), to: child(def.out) };
@@ -382,6 +386,7 @@ export class Reader {
         const options: Schema[] = [...(def.options.values?.() ?? def.options)];
         // A stand-in accepts everything, but this version does not see that in what it returns.
         if (options.some(isStandIn)) accept(schema, isAnything);
+        options.forEach(forgive);
         // The first versions with a discriminated union have the tags in the options.
         const tags = def.optionsMap ?? def.options;
         return { ...base, kind: 'union', options: options.map(child), tag: def.discriminator && tryAny(def.discriminator, tags, options) };
@@ -393,11 +398,12 @@ export class Reader {
       case 'ZodNullable':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [null] };
       case 'ZodDefault':
-        accept(def.innerType, hasStandIn);
+        acceptWithin(def.innerType);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined, ...this.#real([attempt(def.defaultValue)])] };
       case 'ZodReadonly':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [] };
       case 'ZodCatch':
+        forgive(def.innerType);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [], catches: true };
       case 'ZodBranded':
         return { ...base, kind: 'wrap', inner: child(def.type), extra: [] };
@@ -409,12 +415,12 @@ export class Reader {
           doubts.push(doubt);
           functions.push(doubt.rule!);
         } else this.#made(def.effect, base);
-        accept(def.schema, isStandIn);
+        acceptWithin(def.schema);
         return def.effect.type === 'preprocess'
           ? { ...base, kind: 'pipe', from: () => ({ ...base, kind: 'anything' }), to: child(def.schema) }
           : { ...base, kind: 'wrap', inner: child(def.schema), extra: [] };
       case 'ZodPipeline':
-        accept(def.out, isStandIn);
+        acceptWithin(def.out);
         return { ...base, kind: 'pipe', from: child(def.in), to: child(def.out) };
       case 'ZodAny':
       case 'ZodUnknown':
