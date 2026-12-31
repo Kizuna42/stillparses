@@ -301,6 +301,30 @@ export const settings = z.object({ theme: z.enum(['light'${more}]).optional().ca
   ]);
 });
 
+test('a change inside of an undeclared key is an entry of its own next to a schema that keeps or drops these keys now', () => {
+  const source = (isNew: boolean) => {
+    const [value, trim, color, kept, dropped] = isNew ? ['2', '.trim()', '', '.passthrough()', ''] : ['1', '', ', color: z.string().optional()', '', '.passthrough()'];
+    return `import { z } from 'zod';
+export const Kept = z.object({ a: z.string() })${kept};
+export const Dropped = z.object({ b: z.string() })${dropped};
+export const Env = z.object({ PORT: z.string() }).catchall(z.string()${trim});
+export const Flags = z.object({ flag: z.string() }).catchall(z.object({ on: z.boolean().default(${!isNew}) }));
+export const Points = z.object({ point: z.string() }).catchall(z.object({ x: z.number().default(${value}), y: z.number().default(${value}) }));
+export const Labels = z.object({ label: z.string() }).catchall(z.object({ text: z.string()${color} }));
+`;
+  };
+  const root = installZod(put({ 'old.ts': source(false), 'new.ts': source(true) }));
+  const entries = run(root, 'old.ts', 'new.ts').out.split('\n\n').slice(1, -1).map((entry) => entry.split('\n').map((line) => line.trim()));
+  assert.deepEqual(entries, [
+    ['Kept  new.ts:2', '{"a":"a","undeclaredKey":1}', 'undeclared keys are now kept'],
+    ['Dropped  new.ts:3', '{"b":"a","undeclaredKey":1}', 'undeclared keys are now dropped'],
+    ['Flags  new.ts:5', '{"flag":"a","undeclaredKey":{}}', 'undeclaredKey.on: true is now false'],
+    ['Env  new.ts:4', '{"PORT":"a","undeclaredKey":" "}', 'undeclaredKey: " " is now ""'],
+    ['Points  new.ts:6', '{"point":"a","undeclaredKey":{}}', 'undeclaredKey.x: 1 is now 2', 'the same for undeclaredKey.y'],
+    ['Labels  new.ts:7', '{"label":"a","undeclaredKey":{"text":"a","color":"a"}}', 'undeclaredKey.color: is now dropped'],
+  ]);
+});
+
 test('two defaults that only differ in the number of spaces are two entries', () => {
   const source = (one: string, two: string) => `import { z } from 'zod';
 export const Options = z.object({ indent: z.string().default('${one}') });

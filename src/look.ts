@@ -88,16 +88,16 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const steps = along(older, difference.path, payload);
       const path = general(difference.path, steps);
       const named = general(difference.path, steps, payload);
-      const strange = path.includes(STRANGER);
       const sides: [Side, Side] = [[older, steps], [newer, along(newer, difference.path, payload)]];
       if (isDoubtful(...sides) || isDoubtful(sides[1], sides[0]) || sides.some((side) => isAlong(...side, isGuess) || isAlong(...side, isCaught))) continue;
       if (isMistaken(...sides, difference.path, payload) || isMistaken(sides[1], sides[0], difference.path, payload)) continue;
       const how = !('after' in difference) ? 'dropped' : !('before' in difference) ? 'added' : 'changed';
       const there = at(payload, difference.path);
+      const strange = path.at(-1) === STRANGER && how !== 'changed' && !sides.some(([, steps]) => isEmptied(steps.at(-1)!.inner, there));
       const reason = how === 'added' ? (there === undefined ? 'was missing' : 'was dropped') + ', is now ' + show(difference.after, true)
         : how === 'changed' ? show(difference.before, true) + ' is now ' + show(difference.after, true)
         : there === undefined ? 'was ' + show(difference.before, true) + ', is now missing' : 'is now dropped';
-      const end = strange ? path.indexOf(STRANGER) : path.length;
+      const end = strange ? path.length - 1 : path.length;
       notes.set(['changed', how, strange, ...sides.map(([, steps]) => optionsOf(steps)), ...path.slice(0, end).map(String)].join('|'), {
         kind: 'changed',
         path: named.slice(0, end),
@@ -150,6 +150,12 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
     }
   }
   return { accepted: before.ok, ...(before.ok && after.ok && { both: true }), notes };
+}
+
+/** Whether a schema makes undefined of a value. The key is gone then because of this value, and another one may stay. */
+function isEmptied(model: Model | undefined, value: unknown): boolean {
+  const result = model && runNow(model.schema, value, 1);
+  return !!result?.ok && result.value === undefined;
 }
 
 /** What an issue has that depends on the payload, or that is given elsewhere. */
@@ -652,7 +658,7 @@ interface Part {
 function isChange({ path, within, ...sides }: Difference, model: Model | undefined, payload: unknown): boolean {
   if (!within && 'before' in sides) return true;
   const steps = model ? along(model, path, payload) : [];
-  if (!within) return !!model && (general(path, steps).includes(STRANGER) || steps.every(({ outer, inner }) => inner && outer?.kind !== 'anything'));
+  if (!within) return !!model && (general(path, steps).at(-1) === STRANGER || steps.every(({ outer, inner }) => inner && outer?.kind !== 'anything'));
   const inner = path.length ? steps.at(-1)?.inner : model;
   const there = at(payload, path);
   return within.some(({ place, index, differences }) => {
