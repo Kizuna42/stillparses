@@ -470,6 +470,33 @@ test('the exit code when a statement that a schema needs fails in one of the ver
   }
 });
 
+test('a commit without any code', () => {
+  const root = repository({ 'README.md': '# app\n' }, {});
+  git(root, 'rm', '-q', 'package.json');
+  git(root, 'commit', '-qm', 'no code');
+  git(root, 'branch', '-f', 'main');
+  put({ 'user.ts': "import { z } from 'zod';\nexport const User = z.object({ name: z.string() });\n" }, root);
+  const { code, out, err } = run(root, '--base', 'main');
+  assert.deepEqual([code, err], [0, '']);
+  assert.match(out, /^No schema to compare in the 1 module that changed\.$/m);
+  const { findings, compared, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual([findings, compared, notChecked], [[], 0, []]);
+
+  // The other way round, and with a commit that has no files at all.
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'two');
+  git(root, 'tag', 'v1');
+  for (const tag of ['v2', 'v3']) {
+    git(root, 'rm', '-q', tag === 'v2' ? 'user.ts' : '*');
+    git(root, 'commit', '-qm', tag);
+    git(root, 'tag', tag);
+    const { code, out, err } = run(root, 'v1..' + tag);
+    assert.deepEqual([code, err], [0, ''], tag);
+    assert.match(out, /Schemas that were removed: User\n$/, tag);
+  }
+  assert.equal(run(root, 'v3..v1').code, 0);
+});
+
 test('names and messages of the project do not get to control the terminal', () => {
   const source = (rule: string) => "import { z } from 'zod';\nexport const routes = { '\\x1b[31mred': z.string()" + rule + ' };\n';
   const root = installZod(put({ 'old.ts': source(''), 'new.ts': source(".max(1, '::error::made up')") }));
