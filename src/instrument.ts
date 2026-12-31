@@ -7,7 +7,7 @@ import { basename, extname } from 'node:path';
 type Node = { type: string; start: number; end: number } & Record<string, any>;
 
 /** Methods that turn a schema into another schema. A chain of them can be evaluated without side effects. */
-const DERIVE = new Set((
+export const DERIVE: ReadonlySet<string> = new Set((
   'and array base64 base64url brand catch catchall check cidr cuid cuid2 date datetime deepPartial default describe duration e164 email emoji ' +
   'endsWith exactOptional exclude extend extract finite gt gte guid includes int ip ipv4 ipv6 jwt keyof length loose lowercase lt lte max merge ' +
   'meta min multipleOf nanoid negative nonempty nonnegative nonoptional nonpositive normalize nullable nullish omit openapi optional or ' +
@@ -30,9 +30,9 @@ const BLOCK = /^(?:BlockStatement|ForStatement|ForInStatement|ForOfStatement|Swi
 /**
  * What a module hands over for one schema, or for a variable that may hold one. "hash" is of its source, "likely" says that
  * it looks like a schema, "own" that it is what a variable holds and not a copy of a schema that stands in the code, and
- * "code" gives the functions in it and what these use.
+ * "code" gives the functions in it and what these use, or is null if this is just another name for something.
  */
-export type Entry = [name: string, line: number, hash: string, likely: boolean, own: boolean, get: () => unknown, code?: () => unknown[]];
+export type Entry = [name: string, line: number, hash: string, likely: boolean, own: boolean, get: () => unknown, code?: (() => unknown[]) | null];
 
 interface Found {
   name: string;
@@ -72,7 +72,7 @@ export async function instrument(source: string, file: string, name: string): Pr
     const line = lineOf(node);
     if (line === undefined) return [];
     const functions = hidden(node, code, names);
-    return '[' + [JSON.stringify(name), line, JSON.stringify(hash('sha1', code.slice(node.start, node.end)).slice(0, 12)), likely, own, '() => (' + text + ')', ...(functions ? ['() => [' + functions + ']'] : [])].join(', ') + ']';
+    return '[' + [JSON.stringify(name), line, JSON.stringify(hash('sha1', code.slice(node.start, node.end)).slice(0, 12)), likely, own, '() => (' + text + ')', ...(node.type === 'Identifier' ? ['null'] : functions ? ['() => [' + functions + ']'] : [])].join(', ') + ']';
   });
   const itself = entries.some((entry) => entry.includes(ITSELF)) ? 'import * as ' + ITSELF + ' from ' + JSON.stringify('./' + basename(file)) + ';' : '';
   // All in the first line, so that the others keep their numbers.
@@ -119,22 +119,37 @@ function find(program: Node, code: string, sourceOf: (node: Node) => string): { 
   const local: Node[] = [];
   /** Zod, and the variables that seem to hold a schema. */
   const known = new Set(roots.keys());
+  /** What a variable can be another name for. */
+  const names = new Set([...declared(program)].filter((one) => !roots.has(one)));
 
   // Anything that has a value can hold a schema, or an object of schemas.
   const add = (name: string, node: Node, text = name) => {
-    if (FUNCTION.test(node.type) || /^(?:Literal|Identifier|ClassDeclaration|ClassExpression)$/.test(node.type)) return;
-    const isChain = chainOf(node, roots) === node && isLikely(node, known);
-    if (isChain) known.add(name);
-    schemas.push({ name, likely: /schema/i.test(name) || isChain, own: true, node, text });
+    // A variable that begins with null can get a schema later.
+    if (node.type === 'Literal') return;
+    if (FUNCTION.test(node.type) || /^Class(?:Declaration|Expression)$/.test(node.type)) return void names.delete(name);
+    // Zod itself is no schema, and neither is anything global.
+    const isAlias = node.type === 'Identifier';
+    if (isAlias && !names.has(node.name)) return void names.delete(name);
+    const isSchema = isAlias ? known.has(node.name) || /schema/i.test(node.name) : chainOf(node, roots) === node && isLikely(node, known);
+    if (isSchema) known.add(name);
+    schemas.push({ name, likely: /schema/i.test(name) || isSchema, own: true, node, text });
   };
   for (const statement of program.body as Node[]) {
     // An export like this without a name is copied below if it is a schema as it stands.
-    if (statement.type === 'ExportDefaultDeclaration' && !chainOf(statement.declaration, roots)) add('default', statement.declaration, ITSELF + '.default');
+    if (statement.type === 'ExportDefaultDeclaration' && !chainOf(statement.declaration, roots)) add('default', statement.declaration, statement.declaration.type === 'Identifier' ? statement.declaration.name : ITSELF + '.default');
     const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
     if (declaration?.type !== 'VariableDeclaration') continue;
     for (const { id, init } of declaration.declarations) {
       // What another module has is found over there.
       if (init && !(id.type !== 'Identifier' && init.callee?.name === 'require')) for (const name of bound(id)) add(name, init);
+    }
+  }
+  // These come last, since the first name of a schema is the one that it gets, and such a list can stand at the top.
+  for (const { type, source, specifiers } of program.body as Node[]) {
+    if (type !== 'ExportNamedDeclaration' || source) continue;
+    for (const { local, exported } of specifiers) {
+      const name: string = exported.name ?? exported.value;
+      if (name !== local.name) add(name, local, local.name);
     }
   }
 

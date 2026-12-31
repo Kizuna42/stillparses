@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import type { Comparison } from './compare.ts';
 import { compare, count } from './compare.ts';
 import { constants } from './constants.ts';
-import { actual, apart, decider, made } from './decisions.ts';
+import { actual, apart, decider, end as endLoading, made } from './decisions.ts';
 import type { Entry } from './instrument.ts';
 import { isSchema, Reader, zodOf, type Issue, type Schema } from './model.ts';
 import { start } from './modules.ts';
@@ -148,6 +148,7 @@ async function work(job: Job): Promise<void> {
   const newer = await load(job.newer, job.avoid, failed, lost);
   globalThis.__absent = standIn;
   loaded = true;
+  endLoading();
   const unfit = [...[...older.unfit].map(([file, reason]) => ({ file, reason, older: true })), ...[...newer.unfit].map(([file, reason]) => ({ file, reason }))].filter(({ file }) => !job.hopeless.includes(file));
   const before = (file: string) => job.renamed[file] ?? file;
   const unknown = new Map(older.foreign.map(({ schema: { file, name }, from }) => [file + '#' + name, from]));
@@ -201,7 +202,7 @@ async function work(job: Job): Promise<void> {
   if (unfit.length) return;
 
   const recorded = job.recorded?.map((line) => JSON.parse(line) as unknown);
-  const sources = new Map([...older.schemas, ...newer.schemas].map((one) => [one.schema, one]));
+  const sources = new Map([...older.schemas, ...newer.schemas].filter(({ code }) => code !== null).map((one) => [one.schema, one]));
   const known = new Map<Named, unknown[]>();
   const mentions = (schema: Schema) => {
     const one = sources.get(schema);
@@ -474,7 +475,7 @@ function reasonOf(error: unknown): string {
   if (code === 'ERR_ACCESS_DENIED' || (code === 'MODULE_NOT_FOUND' && resource)) return 'it needs ' + (resource ? access + resource.replace(/^\\\\\?\\/, '') : permission);
   if (Array.isArray(issues) && issues[0]) return (issues[0].path.length ? showPath(issues[0].path) + ': ' : '') + issues[0].message;
   // An error can name the code that it comes from. The calls in there are from questions.ts.
-  return explained(String((error as Error)?.message ?? error).split('\n')[0]!).replace(/(')?\b__(?:count|items|look|lookIn|own|ownKeys|part)(?:\(\.\.\.\)\1| is not a function or its return value(?= is not iterable))/g, 'it').slice(0, 200);
+  return explained(String((error as Error)?.message ?? error).split('\n')[0]!).replace(/(')?\b__(?:all|count|items|look|lookIn|own|ownKeys|part|wait|waitEach|waitOwner)(?:\(\.\.\.\)\1| is not a function or its return value(?= is not iterable))/g, 'it').slice(0, 200);
 }
 
 function settles(promise: Promise<void>, time: number): Promise<boolean> {

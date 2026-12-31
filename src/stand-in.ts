@@ -61,9 +61,17 @@ export function breathe(): void {
   awaited = 0;
 }
 
+/** Who else has to know that one has been used. See decisions.ts. */
+let tell: ((label: string) => void) | undefined;
+
+export function onUse(listener: typeof tell): void {
+  tell = listener;
+}
+
 /** Takes note that a stand-in has been used. Where there is a real value behind it, no loop waits for another one in vain. */
 export function touch(label: string, isReal = false): void {
   touched.add(label);
+  tell?.(label);
   for (let call = caller(); call; call = call.outer) (call.used ??= new Set()).add(label);
   if (!isReal && ++count - since > PATIENCE.used) throw new Error('it does not come to an end');
 }
