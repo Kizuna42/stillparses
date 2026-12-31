@@ -6,6 +6,7 @@ import * as mini from 'zod/mini';
 import { z as z3 } from 'zod/v3';
 import { ask, TooSlow } from '../src/ask.ts';
 import { compare, count, type Finding, type Options } from '../src/compare.ts';
+import { differences } from '../src/look.ts';
 import type { Schema } from '../src/model.ts';
 import { troubles } from '../src/report.ts';
 import { standIn } from '../src/stand-in.ts';
@@ -474,6 +475,69 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
         assert.deepEqual([findings, missing], [[], ['a-package']]);
       }
     }
+  });
+
+  test(version + ': a value that was not loaded inside of a list or an object', async () => {
+    // Each version has a stand-in of its own.
+    const [{ euro }, { yen, all }]: any[] = [standIn('shop-kit'), standIn('shop-kit')];
+    // Nor do they have a schema in common.
+    const list = () => z.array(z.string());
+    const price = (value: unknown) => z.object({ currency: z.string(), digits: z.number().default(2) }).default(value);
+    const made = (more: unknown) => z.string().transform((text: string) => ({ text, more }));
+    const pairs: [older: unknown, newer: unknown][] = [
+      [list().default([euro]), list().default([yen])],
+      [list().default(['EUR']), list().default([yen])],
+      [list().optional(), list().default([yen])],
+      [z.object({ currencies: list().default([euro]) }), z.object({ currencies: list().default([yen]) })],
+      [z.object({ currencies: list().default(['EUR']) }), z.object({ currencies: list().default([yen]) })],
+      [price({ currency: euro }), price({ currency: yen })],
+      [price({ currency: 'EUR' }), price({ currency: yen })],
+      [z.array(price({ currency: 'EUR' })).default([{ currency: 'EUR' }]), z.array(price({ currency: 'EUR' })).default([{ currency: yen }])],
+      // Nobody knows how many there are.
+      [list().max(2).default(['EUR', 'JPY']), list().max(2).default([...all])],
+      // Nor what else is in there.
+      [z.record(z.string(), z.string()).default({ euro: 'EUR' }), z.record(z.string(), z.string()).default({ ...all })],
+      [list().catch([euro]), list().catch([yen])],
+      [list().catch(['EUR']), list().catch([yen])],
+      [made([euro]), made([yen])],
+      [made({ all: ['EUR'] }), made({ all: [yen] })],
+    ];
+    if (z !== z3) pairs.push([(list() as any).prefault([euro]), (list() as any).prefault([yen])], [(list() as any).prefault(['EUR']), (list() as any).prefault([yen])]);
+    for (const [index, pair] of pairs.entries()) {
+      for (const [older, newer] of [pair, pair.toReversed()]) {
+        const { findings, missing } = await run(older, newer);
+        assert.deepEqual([findings, missing], [[], ['shop-kit']], String(index));
+      }
+    }
+    // Each package is listed, as the first one may not be installed.
+    const { usd }: any = standIn('bank-kit');
+    for (const [older, newer] of [[price({ currency: euro }), price({ currency: yen, more: [usd] })], [list().catch(['EUR']), list().catch([yen, usd])], [list().catch([euro]), list().catch([usd])], [list().default(['EUR']), list().default([`${yen}/${usd}`])]]) {
+      const { findings, missing } = await run(older, newer);
+      assert.deepEqual([findings, missing.toSorted()], [[], ['bank-kit', 'shop-kit']]);
+    }
+    // The rest is still compared.
+    const field = (value: unknown, most: number) => z.object({ currencies: list().default(value), n: z.number().max(most) });
+    await expect(field(['EUR'], 9), field([yen], 5), ['rejected', 'n', '{"n":6}']);
+  });
+
+  test(version + ': a very large default, and one that holds itself', { timeout: 60_000 }, async () => {
+    const [{ euro }, { yen }]: any[] = [standIn('shop-kit'), standIn('shop-kit')];
+    const large = (last: unknown) => z.array(z.string()).default([...Array.from({ length: 50_000 }, (_, index) => 'a' + index), last]);
+    const { findings, missing } = await run(large(euro), large(yen));
+    assert.deepEqual([findings, missing], [[], ['shop-kit']]);
+    // Many keys that are only there in one of them take no more time than others.
+    const keys = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => ['key' + index, 1]));
+    const start = performance.now();
+    assert.equal([...differences(keys(20_000), keys(10_000))].length, 10_000);
+    assert.ok(performance.now() - start < 3_000);
+    const round = (currency: unknown) => {
+      const value: Record<string, unknown> = { currency };
+      value.self = value;
+      return z.object({ currency: z.string() }).passthrough().default(value);
+    };
+    // Zod 4 gives it as it is, which cannot be compared. Then the report says so.
+    const result = await run(round(euro), round(yen)).catch((error: unknown) => error);
+    assert.ok(result instanceof RangeError || (result as { missing: string[] }).missing.includes('shop-kit'));
   });
 
   test(version + ': another change to a value with a rule that was left out', async () => {
