@@ -467,6 +467,8 @@ test('an import that leads somewhere else because of a tsconfig.json or a packag
   assert.deepEqual(outcome({ ...sharing('@acme/t/base.json'), 'packages/t/base.json': next('wide') }, { 'packages/t/base.json': next('narrow') }), both('packages/t/base.json'));
   // One package can extend another one, and it can say that another of its files is meant now.
   assert.deepEqual(outcome({ ...sharing('@acme/t/base.json'), 'packages/t/base.json': '{"extends":"@acme/u/base.json"}', 'packages/u/package.json': '{"name":"@acme/u"}', 'packages/u/base.json': limits('wide') }, { 'packages/u/base.json': limits('narrow') }), both('packages/u/base.json'));
+  // Vite has the paths in a file that this only refers to.
+  assert.deepEqual(outcome({ ...sharing('@acme/t/base.json'), 'app/tsconfig.json': '{"references":[{"path":"./tsconfig.app.json"}]}', 'app/tsconfig.app.json': '{"extends":"@acme/t/base.json"}', 'packages/t/base.json': limits('wide') }, { 'packages/t/base.json': limits('narrow') }), both('packages/t/base.json'));
   const pointing = (name: string) => sharing('@acme/t/base.json', { exports: { './base.json': './' + name + '.json' } });
   assert.deepEqual(outcome({ ...pointing('one'), 'packages/t/one.json': limits('wide'), 'packages/t/two.json': limits('narrow') }, pointing('two')), both('packages/t/package.json'));
   // Only the file that has something to do with it is named here as well.
