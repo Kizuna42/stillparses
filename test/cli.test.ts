@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readdirSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, readdirSync, symlinkSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { CLI, brief, git, installZod, json, prefixed, put, repository, run, type Files } from './project.ts';
+import { CLI, HOME, brief, git, installZod, json, prefixed, put, repository, run, type Files } from './project.ts';
 
 test('the working tree against the branch it came from', () => {
   const root = repository(
@@ -74,6 +74,54 @@ test('two files, two directories, and two versions of a package', () => {
   const built = (source: string) => ({ 'package.json': '{"name":"x","type":"module","exports":{".":{"types":"./dist/index.d.ts","import":"./dist/index.js"}}}', 'dist/index.js': "export { parse } from './chunk.js';\n", 'dist/chunk.js': source.replace('export const User', 'const User') + 'export const parse = (value) => User.parse(value);\n' });
   const packages = installZod(put({ ...prefixed('one', built(older)), ...prefixed('two', built(newer)) }));
   assert.deepEqual(brief(json(packages, 'one', 'two')), ['rejected User dist/chunk.js:2 name {"name":"a"}']);
+});
+
+test('a copy outside of the project runs on the Zod of the project', () => {
+  // Not the version that comes with stillparses, which reads this default in another way.
+  const three: Files = { 'node_modules/zod/package.json': '{"name":"zod","version":"3.25.76","type":"module","main":"index.js"}', 'node_modules/zod/index.js': "export * from './v3/index.js';\n" };
+  const project = (files: Files, place = '.') => {
+    const root = put({ ...prefixed(place, three), ...files });
+    cpSync(join(HOME, 'node_modules/zod/v3'), join(root, place, 'node_modules/zod/v3'), { recursive: true });
+    return root;
+  };
+  const schema = (most: number) => "import { z } from 'zod';\nexport const Settings = z.object({ theme: z.string().max(" + most + ").default('light').optional() });\n";
+  const root = project({ 'package.json': '{}', 'src/user.ts': schema(9) });
+  const copy = put({ 'user.ts': schema(9), 'old/src/user.ts': schema(9), 'changed/user.ts': schema(20) });
+  const same = [['src/user.ts', join(copy, 'user.ts')], ['src', join(copy, 'old/src')]] as const;
+  for (const [here, there] of same) {
+    for (const args of [[there, here], [here, there]]) {
+      const { code, out } = run(root, ...args);
+      assert.equal(code, 0, out);
+      assert.match(out, /Zod 3\.25\.76\./);
+      assert.doesNotMatch(out, /not installed/);
+    }
+  }
+  assert.deepEqual(brief(json(root, join(copy, 'changed/user.ts'), 'src/user.ts')), ['rejected Settings src/user.ts:2 theme {"theme":"aaaaaaaaaa"}']);
+
+  // Only Zod is shared. The file of the project with this name may have changed as well.
+  const limited = "import { z } from 'zod';\nimport { MAX } from './limits';\nexport const Name = z.string().max(MAX);\n";
+  const flat = project({ 'package.json': '{}', 'name.ts': limited, 'limits.ts': 'export const MAX = 5;\n' });
+  assert.match(json(flat, join(put({ 'name.ts': limited }), 'name.ts'), 'name.ts').notChecked.join('\n'), /Rules that use \.\/limits, which was not loaded/);
+
+  // In a monorepo, Zod may only be installed further down.
+  const nested = project({ 'packages/api/user.ts': schema(9) }, 'packages/api');
+  assert.deepEqual(brief(json(nested, put({ 'packages/api/user.ts': schema(9) }), '.')), []);
+  // What this version does not have still comes from the other one, in the copy as in the project.
+  const four = "import { z } from 'zod/v4';\nexport const Name = z.string();\n";
+  const later = project({ 'package.json': '{}', 'name.ts': four });
+  assert.equal(json(later, join(put({ 'name.ts': four }), 'name.ts'), 'name.ts').compared, 1);
+
+  // A file outside of the two directories needs the same Zod as those inside.
+  const split = (most: number): Files => ({ 'src/user.ts': "import { z } from 'zod';\nimport { Theme } from '../lib/theme';\nexport const Settings = z.object({ theme: Theme });\n", 'lib/theme.ts': "import { z } from 'zod';\nexport const Theme = z.string().max(" + most + ');\n' });
+  const shared = project({ 'package.json': '{}', ...split(5) });
+  assert.deepEqual(brief(json(shared, join(put(split(9)), 'src'), 'src')), ['rejected Settings user.ts:3 theme {"theme":"aaaaaa"}']);
+  assert.deepEqual(brief(json(shared, 'src', join(put(split(5)), 'src'))), []);
+
+  // A copy that asks for another version than the project is not the same project any more.
+  const asking = (range: string): Files => ({ 'package.json': JSON.stringify({ dependencies: { zod: range } }), 'user.ts': schema(9) });
+  const upgraded = (from: string, to: string) => brief(json(project(asking(from)), '.', put(asking(to))));
+  assert.deepEqual(upgraded('^3.25.0', '^4.0.0'), ['changed Settings user.ts:2 theme {}']);
+  assert.deepEqual(upgraded('^3.25.0', '^3.20.0 || ^4.0.0'), []);
 });
 
 test('several schemas in one place', () => {

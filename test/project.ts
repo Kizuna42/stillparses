@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const HOME = join(dirname(fileURLToPath(import.meta.url)), '..');
+export const HOME = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const CLI = join(HOME, 'src', 'cli.ts');
 
 const directories: string[] = [];
