@@ -290,6 +290,20 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
       ['rejected', 'files[].content', '{"files":[{"path":"a","content":"a".repeat(2000004)}]}']);
   });
 
+  test(version + ': a pause in one call with a long text', async () => {
+    // It stands for the garbage collector, or for anything else that makes a call slow that is fast otherwise.
+    for (const pause of [1, 41, 101]) {
+      let calls = 0;
+      const isBase64 = (text: string) => {
+        if (text.length > 1_000 && ++calls === pause) for (const until = performance.now() + 400; performance.now() < until; );
+        return text.length % 4 === 0;
+      };
+      const upload = (size: number) => z.object({ content: z.string().min(1).max(size).refine(isBase64) });
+      await expect(upload(4_000_000), upload(2_000_000), ['rejected', 'content', '{"content":"a".repeat(2000004)}']);
+      assert.ok(calls >= pause, calls + ' calls');
+    }
+  });
+
   test(version + ': two changes in one object are told apart', () =>
     expect(
       z.object({ name: z.string().max(100), scopes: z.array(z.enum(['read', 'all'])).min(1) }),
