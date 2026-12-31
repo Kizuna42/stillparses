@@ -160,6 +160,19 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     }
   });
 
+  test(version + ': fields that are gone leave enough room for what is still there', async () => {
+    const address = (most: number) => z.object(Object.fromEntries(Array.from({ length: 9 }, (_, index) => ['line' + index, z.string().max(most)])));
+    const item = (most: number) => z.object({ name: z.string().max(most), count: z.number().max(most) });
+    const all = (length: number, make: (index: number) => [string, unknown]) => Object.fromEntries(Array.from({ length }, (_, index) => make(index)));
+    const rejected = async (make: (object: any) => unknown, from: number) => {
+      const row = (less: number, more = {}) => make(z.object({ ...more, ...all(8, (index) => ['item' + index, item(from + index - less)]) }));
+      const { findings } = await run(row(0, all(12, (index) => ['address' + index, address(from + index).optional()])), row(9), { most: 600 });
+      return findings.filter(({ kind }) => kind === 'rejected').length;
+    };
+    // An object that drops these fields has nothing more to try. The limits differ, since what is known about a part is kept.
+    assert.equal(await rejected((object) => object.passthrough(), 20), await rejected((object) => object, 50));
+  });
+
   test(version + ': a type that no data has', () => expect(z.object({ a: z.string() }), z.object({ a: z.symbol() }), ['rejected', 'a', '{"a":"a"}']));
 
   test(version + ': refinements that compare two fields', () =>
