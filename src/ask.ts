@@ -64,6 +64,17 @@ const slow = { long: new WeakMap<Schema, number>(), short: new WeakMap<Schema, n
  */
 const answered = new WeakMap<Schema, Set<string>>();
 
+/** With no more characters than this, no expression takes long. Beyond that, each one can double the time. */
+const HARMLESS = 20;
+
+/** Texts that are not long, but only get so much time all the same. */
+const suspects = new Set<string>();
+
+/** Says that a text was made to be almost what a pattern allows. That is what an expression may take forever for. */
+export function suspect(text: string): void {
+  if (text.length > HARMLESS && text.length <= LONG) suspects.add(text);
+}
+
 let count = 0;
 
 /** Goes up whenever something is not known because an answer did not come in time. */
@@ -85,7 +96,7 @@ export function miss(): void {
 export function ask(schema: Schema, make: () => unknown, most = LONG): ParseResult {
   let value = make();
   const length = longest(value);
-  if (length <= most) return parse(schema, value, make);
+  if (length <= most && !(length > HARMLESS && hasSuspect(value))) return parse(schema, value, make);
   const known = answered.get(schema) ?? answered.set(schema, new Set()).get(schema)!;
   const id = hash('sha1', show(value, true));
   const slowest = length > LONG ? slow.long : slow.short;
@@ -147,9 +158,18 @@ function tooSlow(): TooSlow {
 /** The length of the longest text in a payload. */
 function longest(value: unknown): number {
   if (typeof value === 'string') return value.length;
-  if (typeof value !== 'object' || value === null) return 0;
-  const items = value instanceof Map ? [...value].flat() : Array.isArray(value) || value instanceof Set ? value : Object.values(value);
   let most = 0;
-  for (const item of items) most = Math.max(most, longest(item));
+  for (const item of itemsOf(value)) most = Math.max(most, longest(item));
   return most;
+}
+
+function hasSuspect(value: unknown): boolean {
+  if (typeof value === 'string') return suspects.has(value);
+  for (const item of itemsOf(value)) if (hasSuspect(item)) return true;
+  return false;
+}
+
+function itemsOf(value: unknown): Iterable<unknown> {
+  if (typeof value !== 'object' || value === null) return [];
+  return value instanceof Map ? [...value].flat() : Array.isArray(value) || value instanceof Set ? value : Object.values(value);
 }

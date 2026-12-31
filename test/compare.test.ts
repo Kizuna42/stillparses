@@ -1232,9 +1232,9 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const text = z.string();
     const kinds = async (older: unknown, newer: unknown) => (await run(older, newer)).findings.map(({ kind }) => kind);
     await expect(text.min(8), text.trim().min(8), ['rejected', '', '"aaaaaaa "'], ['changed', '', '"aaaaaaaa "']);
-    await expect(text.trim().regex(/^\d{6}$/), text.regex(/^\d{6}$/), ['rejected', '', '"000000 "']);
+    await expect(text.trim().regex(/^\d{6}$/), text.regex(/^\d{6}$/), ['rejected', '', '" 000000"']);
     await expect(text.length(3), text.length(3).toLowerCase(), ['changed', '', '"AAA"', /^"AAA" is now "aaa"$/]);
-    await expect(text.trim().max(50), text.max(50).trim(), ['rejected', '', '"' + 'a'.repeat(50) + ' "']);
+    await expect(text.trim().max(50), text.max(50).trim(), ['rejected', '', '"a".repeat(50) + " "']);
     await expect(text.min(1), text.trim().min(1), ['rejected', '', '" "'], ['changed', '', '" a "']);
     const trimmed = (value: unknown) => (typeof value === 'string' ? value.trim() : value);
     const forms: [unknown, unknown, Finding['kind']][] = [
@@ -1679,6 +1679,9 @@ test('a pattern that takes ever longer for a text that it does not match', async
   const path = /^\/(\w+\/?)+\.json$/;
   const { findings } = await run(row(path, 500, 9), row(path, 200, 5));
   assert.deepEqual(findings.map(({ kind, path }) => kind + ' ' + path).sort(), ['rejected n', 'rejected text']);
+  // The old pattern is quick, but a text made for it is what the new one takes forever for: "/aaaa….json" with a space after it.
+  const { findings: more } = await run(row(/^\/\w+\.json$/, 500, 9), row(path, 200, 5));
+  assert.ok(['rejected n', 'rejected text'].every((one) => more.some(({ kind, path }) => kind + ' ' + path === one)));
 });
 
 test('a rule that does nothing but wait when a text is long', async () => {

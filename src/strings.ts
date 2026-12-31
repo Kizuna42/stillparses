@@ -1,4 +1,5 @@
-import { finishes } from './ask.ts';
+import { hash } from 'node:crypto';
+import { finishes, suspect } from './ask.ts';
 import { matching, nearly } from './regex.ts';
 import { TODAY } from './steady.ts';
 
@@ -96,10 +97,47 @@ export function stringValues(rules: StringRules): unknown[] {
     if (head && tail && length > parts.length) values.push(head + 'a'.repeat(length - parts.length) + tail);
     values.push(...resize(length));
   }
+  const bases = valid.length ? [...valid] : [parts];
+  for (const limit of [...limits].filter((limit) => limit > 0 && limit <= 1_000_000)) {
+    // PLAIN has what there is to try with a single letter.
+    for (const length of [limit, limit - 1]) bases.push(...(length > 1 ? ['a'.repeat(length)] : []), ...resize(length));
+  }
+  values.push(...altered(bases.filter(Boolean), patterns));
   values.push(...PLAIN);
   // What becomes text by itself may have been a number, and it still has to look like the text that is asked for.
   if (rules.coerce) values.push(1, ...values.filter((text) => text && String(Number(text)) === text).map(Number), true, null, undefined, [], {});
   return values;
+}
+
+/** What was made of some texts. As with the ways to resize them, an expression that is too slow should be so only once. */
+const alterations = new Map<string, string[]>();
+
+/**
+ * The same texts with a space before or after them or in another case, as one version may trim a text or change its case.
+ * Next to a limit or a pattern, a text only shows that if it is valid in all other respects. Some expressions take forever
+ * for a text that is almost right, so the short ones come first, and what is not known in time is left out.
+ */
+function altered(texts: string[], patterns: RegExp[]): string[] {
+  const inOrder = [...new Set(texts)].sort((one, other) => one.length - other.length);
+  const key = hash('sha1', JSON.stringify([patterns.map(String), inOrder]));
+  let made = alterations.get(key);
+  if (!made) {
+    const found = new Set<string>();
+    const add = () => {
+      for (const text of inOrder) {
+        if (!patterns.every((pattern) => pattern.test(text))) continue;
+        const others = [text + ' ', ' ' + text, text.toUpperCase(), text.toLowerCase()].filter((other) => other !== text);
+        for (const other of others) for (const pattern of patterns) pattern.test(other);
+        for (const other of others) found.add(other);
+      }
+    };
+    if (patterns.length) finishes(TIME, add);
+    else add();
+    alterations.set(key, (made = [...found]));
+    // The other version may have an expression that is slow for them.
+    for (const text of made) suspect(text);
+  }
+  return made;
 }
 
 /** The numbers in braces, as in {6,} or {2,32}. */
