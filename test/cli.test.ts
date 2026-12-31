@@ -1058,9 +1058,10 @@ test('a file that gets Zod in another way than with an import', () => {
     'f.js': "import * as z from './z.js';",
     'g.js': "const { z } = await import('zod');",
     'h.js': "import { object, string } from 'zod';\nconst z = { object, string };",
+    'i.cjs': "const z = require('./z.cjs');",
   };
   const files = (most: number): Files => Object.fromEntries(Object.entries(heads).map(([file, head]) => [file, head + '\n' + (file.endsWith('.cjs') ? 'exports.User = ' : 'export const users = { check: (input) => ') + `z.object({ name: z.string().max(${most}) })` + (file.endsWith('.cjs') ? ';' : '.parse(input) };') + '\n']));
-  const helpers = { 'zod.cjs': "exports.z = require('zod').z;\n", 'z.js': "import { z } from 'zod';\nexport * from 'zod';\nexport default z;\n" };
+  const helpers = { 'zod.cjs': "exports.z = require('zod').z;\n", 'z.cjs': "module.exports = require('zod');\n", 'z.js': "import { z } from 'zod';\nexport * from 'zod';\nexport default z;\n" };
   for (const zod3 of [false, true]) {
     const root = repository({ ...helpers, ...files(50) }, files(20));
     if (zod3) {
@@ -1068,7 +1069,7 @@ test('a file that gets Zod in another way than with an import', () => {
       installZod3(root);
     }
     const report = json(root, '--base', 'main');
-    assert.deepEqual(brief(report), Object.entries(heads).map(([file, head]) => `rejected ${file.endsWith('.cjs') ? 'User' : 'users.check'} ${file}:${head.split('\n').length + 1} name {"name":"a".repeat(21)}`));
+    assert.deepEqual(brief(report), Object.keys(heads).map((file) => `rejected ${file.endsWith('.cjs') ? 'User' : 'users.check'} ${file}:${/^[cdh]/.test(file) ? 3 : 2} name {"name":"${'a'.repeat(21)}"}`).sort());
     assert.deepEqual(report.notChecked, []);
     assert.equal(run(root, '--base', 'main').code, 1);
   }
