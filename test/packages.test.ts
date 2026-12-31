@@ -365,6 +365,70 @@ export const a = z.object({ role: z.enum(Role), color: z.enum(Color), name: z.st
   assert.deepEqual(torn.notChecked, ['src/generated/colors.ts did not load: ' + reason, 'Rules that use src/generated/colors.ts, where something failed (src/generated/colors.ts: ' + reason + '): a']);
 });
 
+test('an old build next to its sources, which git ignores', () => {
+  const max = (from: string) => "import { z } from 'zod';\nimport { most } from '" + from + "';\nexport const text = z.string().max(most);\n";
+  const limit = (most: number) => 'export const most: number = ' + most + ';\n';
+  /** What imports the limit, what it is written in, and what was built from that. */
+  const cases: Record<string, [from: string, source: string, built: string, others?: Files]> = {
+    near: ['./most.js', 'most.ts', 'most.js'],
+    module: ['./most.mjs', 'most.mts', 'most.mjs'],
+    common: ['./most.cjs', 'most.cts', 'most.cjs'],
+    markup: ['./most.js', 'most.tsx', 'most.js'],
+    kept: ['./most.jsx', 'most.tsx', 'most.jsx'],
+    folder: ['./most/index.js', 'most/index.ts', 'most/index.js'],
+    alias: ['@/most.js', 'src/most.ts', 'src/most.js', { 'tsconfig.json': '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}' }],
+    referred: ['@/most.js', 'src/most.ts', 'src/most.js', { 'tsconfig.json': '{"references":[{"path":"./tsconfig.app.json"}]}', 'tsconfig.app.json': '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}' }],
+    inner: ['#most', 'src/most.ts', 'src/most.js', { 'package.json': '{"name":"inner","imports":{"#most":"./src/most.js"}}' }],
+    outer: ['@acme/most', 'lib/most.ts', 'lib/most.js', { 'package.json': '{"name":"@acme/most","exports":"./lib/most.js"}' }],
+    outerCommon: ['@acme/common', 'src/most.cts', 'src/most.cjs', { 'package.json': '{"name":"@acme/common","exports":"./src/most.cjs"}' }],
+  };
+  const each = (files: (one: (typeof cases)[string]) => Files): Files => Object.assign({}, ...Object.entries(cases).map(([name, one]) => prefixed(name, files(one))));
+  const ignored = 'node_modules\n' + Object.entries(cases).map(([name, [, , built]]) => '/' + name + '/' + built + '\n').join('');
+  const start = (after: number, note: string, built: number) => repository(
+    { '.gitignore': ignored, ...each(([from, source, , others]) => ({ 'a.ts': max(from), [source]: limit(9), ...others })) },
+    each(([from, source, output]) => ({ 'a.ts': max(from) + note, [source]: limit(after), [output]: output.endsWith('.cjs') ? 'exports.most = ' + built + ';\n' : 'export const most = ' + built + ';\n' })),
+  );
+  const found = (root: string, ...args: string[]) => json(root, ...args).findings.map(({ file, code }) => file + ' ' + code).sort();
+
+  const changed = start(5, '', 9);
+  assert.deepEqual(found(changed, '--base', 'main'), Object.keys(cases).map((name) => name + '/a.ts "aaaaaa"').sort());
+  assert.deepEqual(json(changed, '--base', 'main').findings.find(({ file }) => file === 'near/a.ts')!.through, ['near/most.ts']);
+  assert.deepEqual(found(start(9, '// Changed\n', 5), '--base', 'main'), []);
+  // An installation links the package, so that esbuild finds it as well.
+  mkdirSync(join(changed, 'node_modules/@acme'));
+  symlinkSync(join(changed, 'outer'), join(changed, 'node_modules/@acme/most'), 'junction');
+  assert.deepEqual(found(changed, '--base', 'main', '--only', 'outer/a.ts'), ['outer/a.ts "aaaaaa"']);
+});
+
+test('what an old build is not used for, and what it still is', () => {
+  const limit = (most: number) => 'export const most = ' + most + ';\n';
+  const text = (from: string) => "import { z } from 'zod';\nimport { most } from '" + from + "';\nexport const text = z.string().max(most);\n";
+  // A schema that extends another one changes with it.
+  const base = (most: number) => "import { z } from 'zod';\nexport const Base = z.object({ a: z.string().max(" + most + ') });\n';
+  const more = "import { z } from 'zod';\nimport { Base } from './base.js';\nexport const More = Base.extend({ b: z.string() });\n";
+  const extended = repository({ '.gitignore': 'node_modules\nsrc/*.js\n', 'src/base.ts': base(9), 'src/more.ts': more }, { 'src/base.ts': base(5), 'src/base.js': base(9) });
+  assert.deepEqual(brief(json(extended, '--base', 'main')).map((line) => line.split(' ')[1]), ['Base', 'More']);
+
+  // The decorators are still those that the tsconfig.json asks for.
+  const decorated = (most: number) => 'const limits = new Map<unknown, number>();\nconst Max = (most: number) => (target: object, _: string) => void limits.set(target.constructor, most);\nclass Name { @Max(' + most + ") text = ''; }\nexport const most = limits.get(Name)!;\n";
+  const older = repository({ '.gitignore': 'node_modules\nmost.js\n', 'tsconfig.json': '{"compilerOptions":{"experimentalDecorators":true}}', 'most.ts': decorated(9), 'a.ts': text('./most.js') }, { 'most.ts': decorated(5), 'most.js': limit(9) });
+  assert.deepEqual(brief(json(older, '--base', 'main')), ['rejected text a.ts:3  "aaaaaa"']);
+
+  // The aliases are only in the working tree, so both versions look there.
+  const aliases = '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}';
+  const generated = repository({ '.gitignore': 'node_modules\ntsconfig.json\nsrc/*.js\n', 'src/most.ts': limit(9), 'src/a.ts': text('@/most.js') }, { 'tsconfig.json': aliases, 'src/most.ts': limit(5), 'src/most.js': limit(5) });
+  assert.deepEqual(brief(json(generated, '--base', 'main')), ['rejected text src/a.ts:3  "aaaaaa"']);
+
+  // One that is under version control is used if it is asked for, whatever is next to it.
+  const both = repository({ 'most.js': limit(9), 'most.ts': limit(1), 'a.ts': text('./most.js') }, { 'most.js': limit(5) });
+  assert.deepEqual(brief(json(both, '--base', 'main')), ['rejected text a.ts:3  "aaaaaa"']);
+
+  // Without a source under version control, both versions use what is there. A folder of the same name is not its source.
+  const alone = repository({ '.gitignore': 'node_modules\nmost.js\n', 'most/index.ts': limit(9), 'a.ts': text('./most.js') }, { 'most.js': limit(5), 'a.ts': text('./most.js') + '// Changed\n' });
+  const { findings, notChecked } = json(alone, '--base', 'main');
+  assert.deepEqual([findings, notChecked], [[], []]);
+});
+
 test('a workspace that has been installed and built', () => {
   const countries = (...codes: string[]) => "import { z } from 'zod';\nexport const country = z.enum(" + JSON.stringify(codes) + ');\n';
   const files = (note: string): Files => ({
