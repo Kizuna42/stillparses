@@ -28,10 +28,13 @@ export function clock(): number {
 
 const run = new Script('__ask()');
 
-/** Runs something that may not come to an end, and says whether it did. "again" is called before another try. */
-export function finishes(limit: number, task: () => void, again: () => void = () => {}): boolean {
+/**
+ * Runs something that may not come to an end, and says whether it did. "again" is called before another try. "pauses" is
+ * how often it may be too slow although this process was working, say on the garbage of earlier calls.
+ */
+export function finishes(limit: number, task: () => void, again: () => void = () => {}, pauses = 0): boolean {
   Object.assign(globalThis, { __ask: task });
-  for (let longer = 1; ; longer *= 2) {
+  for (let longer = 1; ; ) {
     const [began, before] = [performance.now(), cpuUsage()];
     try {
       run.runInThisContext({ timeout: limit * longer });
@@ -42,7 +45,8 @@ export function finishes(limit: number, task: () => void, again: () => void = ()
       const { user, system } = cpuUsage(before);
       const worked = (user + system) / 1_000;
       waited = Math.min(MOST, waited + Math.max(0, performance.now() - began - worked));
-      if (worked > limit / 2 || longer === PATIENCE) return false;
+      if (worked > limit / 2 ? pauses-- <= 0 : longer === PATIENCE) return false;
+      if (worked <= limit / 2) longer *= 2;
       again();
     }
   }
@@ -88,8 +92,10 @@ export function ask(schema: Schema, make: () => unknown, most = LONG): ParseResu
   const least = slowest.get(schema) ?? Infinity;
   if (length >= least - 1 && !known.has(id)) throw tooSlow();
   const limit = length > LONG ? LEAST + Math.ceil(length / SPEED) : BRIEF;
+  // A single slow call may be a pause. A slow rule is slow the second time as well, and after that there is no need to make sure.
+  const pauses = least === Infinity || known.has(id) ? 1 : 0;
   let result: ParseResult | undefined;
-  if (finishes(limit, () => void (result = parse(schema, value, make)), () => (value = make()))) {
+  if (finishes(limit, () => void (result = parse(schema, value, make)), () => (value = make()), pauses)) {
     known.add(id);
     return result!;
   }
