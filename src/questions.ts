@@ -101,6 +101,9 @@ const READ = /^(?:(?:safe)?parse(?:Async)?|safeParseAsync|map|flatMap|filter|for
 const CHANGE = /^(?:push|pop|shift|unshift|splice|sort|reverse|fill|copyWithin|set|add|delete|clear|append)$/;
 const CHANGE_FIRST = /^(?:Object\.(?:assign|definePropert(?:y|ies))|Reflect\.(?:set|defineProperty|deleteProperty))$/;
 
+/** Functions of the language that are given an object and then the name of a field. */
+const FIELD = /^(?:Object\.(?:defineProperty|getOwnPropertyDescriptor)|Reflect\.(?:get|set|has|defineProperty|deleteProperty|getOwnPropertyDescriptor))$/;
+
 /** Methods of a schema that take an object with fields as it is written. */
 const FIELDS = /^(?:object|strictObject|looseObject|interface|extend|safeExtend|merge)$/;
 
@@ -213,7 +216,11 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     if (KEYED.test(full)) return given.slice(0, 1).forEach((one) => asked.set(one, '__ownKeys'));
     if (CONVERT.test(full)) return passed.has(node) ? undefined : given.forEach(askEach);
     if (isAssign(node) && isNative(callee) && !passed.has(node)) asked.set(callee, '__assign');
-    else if (isNative(callee)) given.forEach((one) => ask(one, OWN));
+    else if (isNative(callee)) {
+      given.forEach((one) => ask(one, OWN));
+      const field: Node | undefined = FIELD.test(full) && node.arguments[0]?.type !== 'SpreadElement' ? node.arguments[1] : undefined;
+      if (field && field.type !== 'SpreadElement') ask(field, CHANGE_FIRST.test(full) ? '__lookName' : undefined);
+    }
     if (name !== undefined && MASK.test(name)) given.forEach(askEach);
     // How often something is called can be all that comes of it.
     if (name === 'reduce' || name === 'reduceRight') askOwner(callee.object, '__count');
@@ -266,7 +273,10 @@ export function questions(root: Node, code: string, { packages, natives, variabl
       case 'AwaitExpression':
         return void asked.set(node.argument, '__wait');
       case 'Property':
+      case 'PropertyDefinition':
       case 'MethodDefinition':
+        // The key of a property depends on whether it is for an object or for a pattern, see there.
+        if (node.computed && node.type !== 'Property') ask(node.key, '__lookName');
         return void (node.kind === 'get' && getters.add(node.value.body));
       case 'IfStatement':
       case 'WhileStatement':
@@ -333,6 +343,9 @@ export function questions(root: Node, code: string, { packages, natives, variabl
           // Zod can do with a field whose name is not known, but nobody finds anything else by such a name.
           if (one.computed) !passed.has(node) ? ask(one.key, '__lookName') : owner || divide(one.key);
         }
+        return;
+      case 'ObjectPattern':
+        for (const one of node.properties as Node[]) if (one.computed) ask(one.key);
         return;
       case 'MemberExpression':
         if (node.computed) ask(node.property, passed.has(node) ? '__lookName' : undefined);
