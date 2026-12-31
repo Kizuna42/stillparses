@@ -275,8 +275,9 @@ export function questions(root: Node, code: string, { packages, natives, variabl
       case 'Property':
       case 'PropertyDefinition':
       case 'MethodDefinition':
-        // The key of a property depends on whether it is for an object or for a pattern, see there.
-        if (node.computed && node.type !== 'Property') ask(node.key, '__lookName');
+        // The key of a method, or of what an object of the class has, is mostly a symbol that the package itself looks for. If
+        // that counted, everything made of such a class would be up to the package.
+        if (node.static && node.computed && node.kind !== 'method') ask(node.key, '__lookName');
         return void (node.kind === 'get' && getters.add(node.value.body));
       case 'IfStatement':
       case 'WhileStatement':
@@ -549,7 +550,8 @@ function write(node: Node, { assigned, changed }: Effect, variables: Names['vari
 function alter({ type, callee, arguments: given }: Node, { changed }: Effect, variables: Names['variables'], rootOf: (node: Node) => Node): void {
   if (type !== 'CallExpression' || callee.type !== 'MemberExpression' || callee.computed) return;
   const method = callee.property.name;
-  const altered = CHANGE.test(method) ? callee.object : CHANGE_FIRST.test(callee.object.name + '.' + method) ? given[0] : undefined;
+  // Reflect.set() has the name of a method that changes what it is called on.
+  const altered = CHANGE_FIRST.test(callee.object.name + '.' + method) ? given[0] : CHANGE.test(method) ? callee.object : undefined;
   const owner = altered && rootOf(altered);
   if (owner?.type === 'Identifier' && variables.has(owner.name)) changed.add(owner.name);
 }
