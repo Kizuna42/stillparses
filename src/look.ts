@@ -20,6 +20,8 @@ export interface Note {
   path: PropertyKey[];
   /** For a rejection, the same place in this very payload. */
   place?: PropertyKey[];
+  /** For a changed result, where that is in it. */
+  where?: PropertyKey[];
   /** What the payload has in that place. */
   there: unknown;
   /** What the rejecting version says, or how the result changed. */
@@ -102,6 +104,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       notes.set(['changed', how, strange, ...sides.map(([, steps]) => optionsOf(steps)), ...path.slice(0, end).map(String)].join('|'), {
         kind: 'changed',
         path: named.slice(0, end),
+        where: difference.path,
         there: strange ? STRANGER : there,
         reason: strange ? (how === 'dropped' ? 'undeclared keys are now dropped' : 'undeclared keys are now kept') : reason,
         value: undefined,
@@ -286,6 +289,19 @@ function acceptsNow(schema: Schema, make: () => unknown, most?: number): boolean
     if (isWaiting(error)) throw error;
     return false;
   }
+}
+
+/**
+ * What two versions have in a place of their results, if they agree there and in every other place with the same name.
+ * Undefined if they do not, or if there is nothing.
+ */
+export async function agreed(older: Model, newer: Model, payload: unknown, path: string, where: PropertyKey[]): Promise<string | undefined> {
+  const { notes } = await look(older, newer, payload, { recorded: true });
+  if ([...notes.values()].some((note) => showPath(note.path) === path)) return undefined;
+  const [before, after] = [await run(older.schema, payload, 1), await run(newer.schema, payload, 1)];
+  if (!before.ok || !after.ok) return undefined;
+  const [one, two] = [at(before.value, where), at(after.value, where)];
+  return one === undefined || two === undefined || [...differences(one, two)].length ? undefined : show(one);
 }
 
 async function run(schema: Schema, payload: unknown, seed: number, most?: number): Promise<Outcome> {
