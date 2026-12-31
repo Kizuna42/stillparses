@@ -1206,6 +1206,49 @@ test('Zod 3 to 4: what the upgrade does to the same source', async () => {
   await expect(...both((z) => z.object({ a: z.string().optional() })));
 });
 
+test('a record gets or loses a key of its list', async () => {
+  const missing = /^Invalid input: expected \w+, received undefined$/;
+  const texts = (keys: any, value: any) => z.record(keys, value);
+  // The change of the values is a finding of its own, and not lost behind the new key.
+  for (const list of [(...keys: string[]) => z.enum(keys), (...keys: string[]) => z.literal(keys), (...keys: string[]) => z.union(keys.map((key) => z.literal(key)))]) {
+    await expect(texts(list('en', 'ja'), z.string().nullable()), texts(list('en', 'ja', 'de'), z.string()),
+      ['rejected', 'de', '{"en":"a","ja":"a"}', missing],
+      ['rejected', '*', '{"en":null,"ja":"a"}', /^Invalid input: expected string, received null$/],
+      ['accepted', 'de', '{"en":"a","ja":"a","de":"a"}', /^Unrecognized key$/]);
+  }
+  await expect(texts(z.enum(['en', 'ja']), z.union([z.string(), z.number()])), texts(z.enum(['en', 'ja', 'de']), z.string()),
+    ['rejected', 'de', '{"en":1,"ja":"a"}', missing],
+    ['rejected', '*', '{"en":1,"ja":"a"}', /^Invalid input: expected string, received number$/],
+    ['accepted', 'de', '{"en":"a","ja":"a","de":"a"}']);
+
+  const prices = (...keys: (string | number)[]) => z.object({ prices: z.record(z.literal(keys), z.number()) });
+  await expect(prices('usd'), prices('usd', 'jpy', 'gbp'),
+    ['rejected', 'prices.jpy', '{"prices":{"usd":1}}', missing],
+    ['rejected', 'prices.gbp', '{"prices":{"usd":1}}', missing],
+    ['accepted', 'prices.jpy', '{"prices":{"usd":1,"jpy":1,"gbp":1}}'],
+    ['accepted', 'prices.gbp', '{"prices":{"usd":1,"jpy":1,"gbp":1}}']);
+  await expect(prices('usd', 'jpy'), prices('usd'),
+    ['rejected', 'prices.jpy', '{"prices":{"usd":1,"jpy":1}}', /^Unrecognized key$/],
+    ['accepted', 'prices.jpy', '{"prices":{"usd":1}}', missing]);
+  // A number in the list is a text in the payload.
+  await expect(prices(1, 2), prices(1, 2, 3), ['rejected', 'prices["3"]', '{"prices":{"1":1,"2":1}}', missing], ['accepted', 'prices["3"]', '{"prices":{"1":1,"2":1,"3":1}}']);
+  // The list still has this one, but a rule is against it.
+  await expect(texts(z.enum(['a', 'b']), z.number()), texts(z.enum(['a', 'b']).refine((key) => key !== 'b'), z.number()), ['rejected', 'b', '{"a":1,"b":1}']);
+  await expect(z3.record(z3.enum(['a', 'b', 'c']), z3.number()), z3.record(z3.enum(['a']), z3.number()), ['rejected', 'b', '{"b":1}'], ['rejected', 'c', '{"c":1}']);
+  // Only the last of these keys is new.
+  await expect(texts(z.enum(['a']), texts(z.enum(['x']), z.number())), texts(z.enum(['a']), texts(z.enum(['x', 'y']), z.number())), ['rejected', '*.y', '{"a":{"x":1}}'], ['accepted', '*.y', '{"a":{"x":1,"y":1}}']);
+});
+
+test('a key of a record that both versions have, or that was made up, has no name', async () => {
+  const list = z.enum(['a', 'b']);
+  await expect(z.record(list, z.number()), z.record(list, z.number().max(5)), ['rejected', '*', '{"a":6,"b":1}']);
+  await expect(z.record(z.literal([1, 2]), z.number()), z.record(z.literal([1, 2]), z.number().max(5)), ['rejected', '*', '{"1":6,"2":1}']);
+  await expect(z.partialRecord(list, z.number()), z.record(list, z.number()), ['rejected', '*', '{}']);
+  // One of them takes any key, so each of the others would be a finding.
+  const { findings } = await run(z.record(z.string(), z.number()), z.record(list, z.number()), { recorded: [{ a: 1, b: 1, x: 1 }, { a: 1, b: 1, y: 1 }] });
+  assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['rejected', '*'], ['rejected', '*']]);
+});
+
 test('a record that needs more than 50 keys', async () => {
   const names = (length: number, start = 'c') => Array.from({ length }, (_, index) => start + index);
   const written = (keys: string[], first: number) => JSON.stringify(Object.fromEntries(keys.map((key, index) => [key, index ? 1 : first])));
