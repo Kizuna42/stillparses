@@ -479,11 +479,6 @@ test('what an old build is not used for, and what it still is', () => {
   const extended = repository({ '.gitignore': 'node_modules\nsrc/*.js\n', 'src/base.ts': base(9), 'src/more.ts': more }, { 'src/base.ts': base(5), 'src/base.js': base(9) });
   assert.deepEqual(brief(json(extended, '--base', 'main')).map((line) => line.split(' ')[1]), ['Base', 'More']);
 
-  // The decorators are still those that the tsconfig.json asks for.
-  const decorated = (most: number) => 'const limits = new Map<unknown, number>();\nconst Max = (most: number) => (target: object, _: string) => void limits.set(target.constructor, most);\nclass Name { @Max(' + most + ") text = ''; }\nexport const most = limits.get(Name)!;\n";
-  const older = repository({ '.gitignore': 'node_modules\nmost.js\n', 'tsconfig.json': '{"compilerOptions":{"experimentalDecorators":true}}', 'most.ts': decorated(9), 'a.ts': text('./most.js') }, { 'most.ts': decorated(5), 'most.js': limit(9) });
-  assert.deepEqual(brief(json(older, '--base', 'main')), ['rejected text a.ts:3  "aaaaaa"']);
-
   // The aliases are only in the working tree, so both versions look there.
   const aliases = '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}';
   const generated = repository({ '.gitignore': 'node_modules\ntsconfig.json\nsrc/*.js\n', 'src/most.ts': limit(9), 'src/a.ts': text('@/most.js') }, { 'tsconfig.json': aliases, 'src/most.ts': limit(5), 'src/most.js': limit(5) });
@@ -497,6 +492,26 @@ test('what an old build is not used for, and what it still is', () => {
   const alone = repository({ '.gitignore': 'node_modules\nmost.js\n', 'most/index.ts': limit(9), 'a.ts': text('./most.js') }, { 'most.js': limit(5), 'a.ts': text('./most.js') + '// Changed\n' });
   const { findings, notChecked } = json(alone, '--base', 'main');
   assert.deepEqual([findings, notChecked], [[], []]);
+});
+
+test('a source that is used in place of its old build is compiled as its tsconfig.json says', () => {
+  const text = "import { z } from 'zod';\nimport { most } from './most.js';\nexport const text = z.string().max(most);\n";
+  const found = (options: string, before: string, after: string, others: Files = {}) => {
+    const root = repository({ '.gitignore': 'node_modules\nmost.js\n', 'tsconfig.json': '{"compilerOptions":' + options + '}', 'most.ts': before, 'a.ts': text, ...others }, { 'most.ts': after, 'most.js': 'export const most = 9;\n', 'a.ts': text + '// Changed\n' });
+    const { findings, notChecked } = json(root, '--base', 'main');
+    return [findings.map(({ code }) => code), notChecked];
+  };
+  // Each of these gives another limit, or none, if the setting is not known.
+  const decorated = (name: string, most: number) => 'const limits = new Map<unknown, number>();\nconst ' + name + ' = (most: number) => (target: object, _: string) => void limits.set(target.constructor, most);\nclass Name { @' + name + '(' + most + ") text = ''; }\nexport const most = limits.get(Name)!;\n";
+  for (const name of ['Max', '$Max', 'Größe']) assert.deepEqual(found('{"experimentalDecorators":true}', decorated(name, 9), decorated(name, 5)), [['"aaaaaa"'], []], name);
+  const assigned = 'class A { most = 5; set limit(most: number) { this.most = most; } }\nclass B extends A { limit = 9; }\nexport const most = new B().most;\n';
+  for (const options of ['{"useDefineForClassFields":false}', '{"target":"es2020"}', '{"target":"es2020","experimentalDecorators":true}']) assert.deepEqual(found(options, assigned, assigned), [[], []], options);
+  assert.deepEqual(found('{"target":"es2022"}', assigned.replace('5', '9').replace('9; }\nexport', '5; }\nexport'), assigned), [['"aaaaaa"'], []]);
+  const effect = "import { unused } from './effect';\nimport { state } from './state';\nexport const most = state.most;\n";
+  assert.deepEqual(found('{"verbatimModuleSyntax":true}', effect, effect, { 'state.ts': 'export const state = { most: 5 };\n', 'effect.ts': "import { state } from './state';\nstate.most = 9;\nexport const unused = 1;\n" }), [[], []]);
+  // A type that is passed on is no missing value.
+  const types = (most: number) => "import { Kind } from './kind';\nexport { Kind };\nexport const most = " + most + ';\n';
+  for (const more of ['', 'class A { a = 1; }\n']) assert.deepEqual(found('{"target":"es2020"}', types(9) + more, types(5) + more, { 'kind.ts': 'export type Kind = 1;\n' }), [['"aaaaaa"'], []]);
 });
 
 test('a workspace that has been installed and built', () => {

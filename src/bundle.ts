@@ -1,4 +1,4 @@
-import { build, transform, type BuildOptions, type Message, type OnResolveArgs, type OnResolveResult, type Plugin, type PluginBuild, type ResolveOptions, type ResolveResult } from 'esbuild';
+import { build, transform, type BuildOptions, type Message, type OnResolveArgs, type OnResolveResult, type Plugin, type PluginBuild, type ResolveOptions, type ResolveResult, type TsconfigRaw } from 'esbuild';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
@@ -189,13 +189,17 @@ async function attempt(tree: Tree, outdir: string, real: ReadonlySet<string>, ev
   }
 }
 
-/** Whether the tsconfig.json of a file asks for the older kind of decorators. esbuild knows, but not for a path that a plugin has found. */
-async function hasOlderDecorators(path: string): Promise<boolean> {
-  if (!/@\w/.test(await readFile(path, 'utf8').catch(() => ''))) return false;
-  const example: Plugin = { name: 'example', setup: (esbuild) => esbuild.onLoad({ filter: /.*/ }, () => ({ contents: '@a class B {}', loader: 'ts' })) };
+/** What the tsconfig.json of a file says about how its code runs, if that is not the usual. esbuild knows, but not for a path that a plugin has found. */
+async function settingsOf(path: string): Promise<CompilerOptions | undefined> {
+  const contents = "import d from 'd';\n@a class B { c = 1 }";
+  const example: Plugin = { name: 'example', setup: (esbuild) => esbuild.onLoad({ filter: /.*/ }, () => ({ contents, loader: 'ts' })) };
   // This fails if the tsconfig.json is not JSON.
   const result = await build({ entryPoints: [path], write: false, logLevel: 'silent', target: 'esnext', plugins: [example] }).catch(() => undefined);
-  return result !== undefined && !result.outputFiles[0]!.text.includes('@a');
+  if (!result) return undefined;
+  const { text } = result.outputFiles[0]!;
+  const hasClass = /\bclass\b/.test(await readFile(path, 'utf8').catch(() => ''));
+  const [isOlder, isAssigned, isVerbatim] = [hasClass && !text.includes('@a'), hasClass && text.includes('this.c'), /\bimport\b/.test(text)];
+  return isOlder || isAssigned || isVerbatim ? { experimentalDecorators: isOlder, useDefineForClassFields: !isAssigned, verbatimModuleSyntax: isVerbatim } : undefined;
 }
 
 /** Makes both versions of Zod prepare the messages that they are given. See messages() in stand-in.ts. */
@@ -220,6 +224,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
   const files = new Set(tree.files);
   const damaged = new Set([...result.unfit.keys()].map(packageAt));
   const known = new Map<string, Promise<OnResolveResult | undefined>>();
+  const settings = new Map<string, CompilerOptions | undefined>();
 
   return {
     name: 'stillparses',
@@ -242,14 +247,15 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
         const file = own(tree, path);
         if (file === undefined) return undefined;
         const [isEntry, isDecorated, isVague] = [everywhere || result.entries.has(file), result.decorated.has(file), result.vague.has(file)];
-        if ((isEntry || isDecorated || isVague) && !result.broken.has(file)) {
+        const options = isDecorated ? { ...settings.get(file), experimentalDecorators: true } : settings.get(file);
+        if ((isEntry || options || isVague) && !result.broken.has(file)) {
           try {
             const text = await readFile(path, 'utf8');
             const source = isVague ? text.replace(VAGUE, 'globalThis.__standIn(') : text;
             const contents = isEntry ? await instrument(source, path, file) : source;
             // What a file imports is next to the file itself, and not next to a link that leads to it.
             const resolveDir = dirname(realpathSync(path));
-            if (isDecorated) return { contents: (await transform(contents, { loader: loaderFor(path), jsx: 'automatic', logLevel: 'silent', tsconfigRaw: { compilerOptions: { experimentalDecorators: true } } })).code, loader: 'js', resolveDir };
+            if (options) return { contents: (await transform(contents, { loader: loaderFor(path), jsx: 'automatic', logLevel: 'silent', tsconfigRaw: { compilerOptions: options } })).code, loader: 'js', resolveDir };
             return { contents, loader: /\.[cm]?js$/.test(path) ? 'jsx' : 'default', resolveDir };
           } catch (error) {
             result.broken.set(file, problemOf(error as Error & { errors?: Message[] }));
@@ -324,7 +330,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     const written = file && !inside ? writtenAs(files, file) : undefined;
     if (written) {
       const path = join(tree.root, written);
-      if (await hasOlderDecorators(path)) result.decorated.add(written);
+      settings.set(written, await settingsOf(path));
       return special(importer, written) ?? { path };
     }
     if (file && !ignored && !((inside || other) && (OUTPUT.test(file) || !files.has(file)))) return special(importer, file) ?? (!source(file) ? standIn(path) : found.errors.length ? { path: found.path } : undefined);
@@ -421,6 +427,8 @@ const VAGUE = /\b(?:import|require)\s*\((?=\s*(?:`|(['"])[^'"\n]*\1\s*\+))/g;
 
 /** Where a build puts its output. Below src, folders can have any name. */
 const OUTPUT = /^(?:(?!src\/)[^/]+\/)*(?:dist|build|lib|out)\//;
+
+type CompilerOptions = NonNullable<TsconfigRaw['compilerOptions']>;
 
 const PASS = Symbol('Leave this one to esbuild');
 
