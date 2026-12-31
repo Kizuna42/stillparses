@@ -276,6 +276,35 @@ test('whatever Zod is called', async () => {
   assert.deepEqual(await names("import { z } from '@/lib/zod'; function f() { z.string(); }"), ['f']);
   assert.deepEqual(await names("import { zod } from '@/lib/zod'; function f() { zod.string(); }"), ['f']);
   assert.deepEqual(await names("import { z } from './zoo'; function f(z: any) { z.string(); }"), []);
+  for (const head of [
+    "const z = require('zod').z;", "const z = require('zod').default;", "const { z } = require('./zod.cjs');", "const z = require('./z.cjs');", "const z = require('./lib.cjs').z;", "const lib = require('./lib.cjs'); const { z } = lib;",
+    "import z from './z';", "import * as z from './z';", "export const { z } = await import('./z');", "const { default: z } = await import('./z');", "const z = (await import('./lib')).z;",
+    "import * as zod from 'zod'; const { z } = zod;", "import * as zod from 'zod'; export const z = zod.z;", "const zod = require('zod'); const { z } = zod;", "const zod = require('zod'); const z = zod.z;", "import * as zod from './zod'; const { z } = zod;",
+    "const { z } = await import('zod');", "const z = await import('zod');", "const { default: { z } } = await import('zod');", "const { ZodError, ...z } = require('zod');",
+    "const z = __importStar(require('zod'));", "const z = __importDefault(require('zod')).default;", "const z = __toESM(require('zod'));", "const z = __toESM(require('zod'), 1);", "const z = tslib_1.__importStar(require('zod'));", "const z = (0, tslib_1.__importStar)(require('zod'));",
+    "const z = _interopRequireWildcard(require('zod'));", "const z = _interop_require_wildcard._(require('zod'));",
+    "import { object, string } from 'zod'; const z = { object, string };", "import * as zod from 'zod'; const z = { string: zod.string };",
+  ]) assert.deepEqual(await names(head + ' function f() { z.string(); }'), ['f'], head);
+  assert.deepEqual(await names("const zod_1 = __importDefault(require('zod')); function f() { zod_1.default.string(); }"), ['f']);
+  assert.deepEqual(await names("const z_1 = __importDefault(require('./z')); function f() { z_1.default.string(); }"), ['f']);
+  assert.deepEqual(await names("const lib_1 = require('./lib'); function f() { lib_1.z.coerce.number(); }"), ['f']);
+  assert.deepEqual(await names("import * as zod from 'zod'; const text = zod.string; const { object: shape } = zod; function f() { shape({ a: text() }); }"), ['f']);
+});
+
+test('what has the name of Zod, or comes from the same module, and is something else', async () => {
+  // A copy of these would run a second time.
+  for (const source of [
+    "import * as zod from './zod'; app.post('/', zod.validateBody(1));", "import zod from './zod'; zod.connect().string();", "const zod = require('./zod'); zod.open();", "import * as lib from './lib'; lib.string(); lib.queue.z.push(1); lib.z.push(1);",
+    "const { zoo } = require('./zod'); zoo.string();", "const zoo = wrap(require('zod')); zoo.string();", "import * as zod from 'zod'; const z = { zod, zoo }; z.string();", "const { z: zoo } = zebra; zoo.string();", "const zoo = { ...zebra }; zoo.string();",
+  ]) assert.deepEqual((await read(source)).entries.filter(([, , text]) => text.includes('(')), [], source);
+  // The module can also hold the schemas themselves.
+  assert.deepEqual(await names("import * as zod from './zod'; export const User = zod.User; export const { Post } = zod; app.post('/', zod.User.optional());"), ['User', 'Post', 'post("/")']);
+});
+
+test('a function that gets Zod on its own', async () => {
+  for (const line of ["const { z } = await import('zod');", "const z = require('zod').z;", "const { z } = require('./zod.cjs');", "const zod = await import('zod'), { z } = zod;"]) {
+    assert.deepEqual(await read(`export async function f() {\n  ${line}\n  return z.object({ a: z.string() });\n}\nfunction g(z: any) {\n  z.string();\n}\n`), { entries: [], local: [3] }, line);
+  }
 });
 
 test('schemas made from other schemas', async () => {

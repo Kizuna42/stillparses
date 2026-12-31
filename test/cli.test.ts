@@ -1048,6 +1048,34 @@ test('the result for other programs', () => {
   assert.deepEqual([b!.payload, b!.code], [{ n: 6 }, '{"n":6}']);
 });
 
+test('a file that gets Zod in another way than with an import', () => {
+  const heads: Files = {
+    'a.cjs': "const z = require('zod').z;",
+    'b.cjs': "const { z } = require('./zod.cjs');",
+    'c.cjs': "const __importStar = (one) => ({ ...one, default: one });\nconst z = __importStar(require('zod'));",
+    'd.js': "import * as zod from 'zod';\nconst { z } = zod;",
+    'e.js': "import z from './z.js';",
+    'f.js': "import * as z from './z.js';",
+    'g.js': "const { z } = await import('zod');",
+    'h.js': "import { object, string } from 'zod';\nconst z = { object, string };",
+  };
+  const files = (most: number): Files => Object.fromEntries(Object.entries(heads).map(([file, head]) => [file, head + '\n' + (file.endsWith('.cjs') ? 'exports.User = ' : 'export const users = { check: (input) => ') + `z.object({ name: z.string().max(${most}) })` + (file.endsWith('.cjs') ? ';' : '.parse(input) };') + '\n']));
+  const helpers = { 'zod.cjs': "exports.z = require('zod').z;\n", 'z.js': "import { z } from 'zod';\nexport * from 'zod';\nexport default z;\n" };
+  for (const zod3 of [false, true]) {
+    const root = repository({ ...helpers, ...files(50) }, files(20));
+    if (zod3) {
+      rmSync(join(root, 'node_modules/zod'));
+      installZod3(root);
+    }
+    const report = json(root, '--base', 'main');
+    assert.deepEqual(brief(report), Object.entries(heads).map(([file, head]) => `rejected ${file.endsWith('.cjs') ? 'User' : 'users.check'} ${file}:${head.split('\n').length + 1} name {"name":"a".repeat(21)}`));
+    assert.deepEqual(report.notChecked, []);
+    assert.equal(run(root, '--base', 'main').code, 1);
+  }
+  const root = repository({ 'a.js': "export async function read(input) {\n  const { z } = await import('zod');\n  return z.string().max(50).parse(input);\n}\n" }, { 'a.js': "export async function read(input) {\n  const { z } = await import('zod');\n  return z.string().max(20).parse(input);\n}\n" });
+  assert.deepEqual(json(root, '--base', 'main').notChecked, ['Schemas inside functions that depend on their local values: a.js:3']);
+});
+
 test('schemas that are made from another one, also from one of a package', () => {
   const kit: Files = {
     'node_modules/shop-kit/package.json': '{"name":"shop-kit","type":"module","main":"index.js"}',
