@@ -1338,6 +1338,60 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     assert.equal((await run(endless(50), endless(20), { time: 1_000 })).hollow, true);
   });
 
+  test(version + ': limits on text that also has to pass a rule that has to be waited for', async () => {
+    const isStrong = async (text: string) => /[A-Z]/.test(text) && /[0-9]/.test(text);
+    const isLink = async (text: string) => text.startsWith('https://');
+    const text = z.string();
+    const long = '"https://example.co" + "m".repeat(183)';
+    await expect(text.max(500).refine(isLink), text.max(200).refine(isLink), ['rejected', '', long, /200 character/]);
+    await expect(text.max(200).refine(isLink), text.max(500).refine(isLink), ['accepted', '', long]);
+    await expect(text.refine(isLink), text.max(200).refine(isLink), ['rejected', '', long, /200 character/]);
+    await expect(text.max(500).refine(isLink), text.max(500).refine(async (text: string) => text.startsWith('https://')));
+    const { findings } = await run(text.min(8).refine(isStrong), text.min(12).refine(isStrong));
+    assert.deepEqual(findings.map(({ kind, reason }) => [kind, reason.replace(/\D+/, '')]), [['rejected', '12' + (version === 'Zod 3' ? ' character(s)' : ' characters')]]);
+    const link = (most: number) => z.object({ link: text.max(most).refine(isLink).optional(), n: z.number() });
+    await expect(link(500), link(200), ['rejected', 'link', '{"link":' + long + ',"n":1}']);
+    await expect(z.array(text.max(500).refine(isLink)), z.array(text.max(200).refine(isLink)), ['rejected', '[]', '[' + long + ']']);
+    const read = (most: number) => text.max(most).transform(async (value: unknown) => String(value).trim()).refine((text: string) => text.startsWith('https://'));
+    await expect(read(500), read(200), ['rejected', '', long]);
+    // This one can only grow in the middle.
+    const isSite = async (text: string) => text.startsWith('https://') && text.endsWith('.com');
+    await expect(text.max(50).refine(isSite), text.max(30).refine(isSite), ['rejected', '', '"https://exxxxxxxxxxxxxample.com"']);
+    // Only one version has to be waited for.
+    await expect(text.max(500).refine((text: string) => text.startsWith('https://')), text.max(200).refine(isLink), ['rejected', '', long]);
+    // Nothing is found that such a rule lets through.
+    const isOdd = async (text: string) => text === [...'yxw'].reverse().join('');
+    assert.equal((await run(text.max(500).refine(isOdd), text.max(200).refine(isOdd))).hollow, true);
+  });
+
+  test(version + ': a change next to a rule that has to be waited for', async () => {
+    const isLink = async (text: string) => text.startsWith('https://');
+    const page = (most: number) => z.object({ link: z.string().refine(isLink), n: z.number().max(most) });
+    await expect(page(9), page(5), ['rejected', 'n', '{"link":"https://example.com","n":6}']);
+    const event = (most: number) => z.union([z.object({ type: z.literal('a') }), z.object({ type: z.literal('b'), page: page(most) })]);
+    await expect(event(9), event(5), ['rejected', 'page.n', '{"type":"b","page":{"link":"https://example.com","n":6}}']);
+    // The rule is on the object, and is about two of its fields.
+    const twice = (most: number) => z.object({ one: z.string(), two: z.string(), n: z.number().max(most) }).refine(async ({ one, two }: any) => one === two && one.startsWith('https://'));
+    await expect(twice(9), twice(5), ['rejected', 'n', '{"one":"https://example.com","two":"https://example.com","n":6}']);
+    const later = (most: number) => z.object({ link: z.string().refine((text: string) => new Promise((resolve) => setTimeout(() => resolve(text.startsWith('https://')), 5))), n: z.number().max(most) });
+    await expect(later(9), later(5), ['rejected', 'n', '{"link":"https://example.com","n":6}']);
+    // What the rule needs that was not loaded is still listed.
+    const known = standIn('waited-for') as any;
+    const checked = (rule: (text: string) => Promise<boolean>) => z.object({ link: z.string().refine(rule) });
+    const { missing } = await run(checked(isLink), checked(async (text) => text.startsWith('https://') && (await known.ok(text)) === 1));
+    assert.deepEqual(missing, ['waited-for']);
+  });
+
+  test(version + ': a change next to a rule that has to be waited for, after a schema with the same part that never answered', async () => {
+    const isLink = async (text: string) => text.startsWith('https://');
+    const never = () => new Promise(() => {});
+    const page = (most: number) => z.object({ link: z.string().refine(isLink), n: z.number().max(most) });
+    const all = (most: number) => z.object({ pages: z.array(page(most)) });
+    const slow = (most: number) => z.object({ never: z.string().refine(never).optional(), all: all(most), n: z.number().max(most) });
+    assert.equal((await run(slow(9), slow(5), { time: 3_000 })).stopped, true);
+    await expect(all(9), all(5), ['rejected', 'pages[].n', '{"pages":[{"link":"https://example.com","n":6}]}']);
+  });
+
   test(version + ': a slow rule in code that rejects a text of any other length', async () => {
     const isSlow = (text: string) => {
       if (text.length > 100 && text.startsWith('http')) for (const began = performance.now(); performance.now() - began < 20;);
