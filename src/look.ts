@@ -1,11 +1,11 @@
 import { ask, askLater, clock, TooSlow } from './ask.ts';
-import { begin, isMatched, isRaised, isStandIn, type Doubt } from './doubt.ts';
+import { begin, isCopy, isMatched, isRaised, isStandIn, strictly, watchPardons, type Doubt, type Leave } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
 import { blame, explained, standInLabel, standInLabels, touch } from './stand-in.ts';
 import { isByChance, restart } from './steady.ts';
-import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, labelsWithin, own, prune, ranked, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, labelsWithin, own, placeOf, prune, ranked, set, STRANGER, unwrap } from './walk.ts';
 
 /**
  * rejected: the old version accepts a payload that the new one rejects. Data written before the change is at risk.
@@ -51,7 +51,16 @@ export interface Look {
   late?: true;
 }
 
-type Outcome = { ok: true; value: unknown; chance: boolean } | { ok: false; issues: Issue[]; late?: true };
+/**
+ * "unsure" says that a schema only accepts the payload because it left out what it has to say against a stand-in. If that
+ * was only about defaults, "guessed" has the places that they fill, and the rest counts.
+ */
+interface Hedge {
+  unsure?: true;
+  guessed?: PropertyKey[][];
+}
+
+type Outcome = ({ ok: true; value: unknown; chance: boolean } & Hedge) | { ok: false; issues: Issue[]; late?: true };
 
 export interface Conditions {
   /** Shows what depends on random numbers. */
@@ -84,8 +93,8 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
   if ([before, after].some((one) => !one.ok && one.late)) return { accepted: false, notes, late: true };
   if (!before.ok && !after.ok) return { accepted: false, notes, rejected: true };
   if (before.ok && after.ok) {
-    const found = [...differences(before.value, after.value)].flatMap((one) => apart(one, older, payload)).filter((one) => isChange(one, older, payload));
-    if (!found.length || !(recorded || declares(older, payload))) return { accepted: true, both: true, notes };
+    const found = [...differences(before.value, after.value)].flatMap((one) => apart(one, older, payload)).filter((one) => isChange(one, older, payload) && !isGuessed(before, one.path) && !isGuessed(after, one.path));
+    if (!found.length || before.unsure || after.unsure || !(recorded || declares(older, payload))) return { accepted: !before.unsure, both: true, notes };
     for (const difference of found) {
       const steps = along(older, difference.path, payload);
       const path = general(difference.path, steps);
@@ -112,12 +121,17 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       });
     }
   } else if (before.ok !== after.ok) {
+    // The value of the package may break the same rule.
+    if ((before.ok && before.unsure) || (after.ok && after.unsure)) return { accepted: false, notes, rejected: true };
     const kind = before.ok ? 'rejected' : 'accepted';
     const [writer, reader] = before.ok ? [older, newer] : [newer, older];
     if (!recorded && !declares(writer, payload)) return { accepted: before.ok, notes };
+    const writing: Hedge = before.ok ? before : (after as Hedge);
     const { issues } = (before.ok ? after : before) as { issues: Issue[] };
-    for (const issue of issues.flatMap((one) => explain({ ...one, message: String(one.message) }, reader, payload))) {
-      const place = follow(payload, issue.path);
+    const known = issues.filter(({ path }) => !isGuessed(writing, placeOf(payload, path ?? [])));
+    if (!known.length) return { accepted: false, notes, rejected: true };
+    for (const issue of known.flatMap((one) => explain({ ...one, message: String(one.message) }, reader, payload))) {
+      const place = placeOf(payload, issue.path);
       const [written, steps] = [along(writer, place, payload), along(reader, place, payload)];
       // The writer only accepted this if a guess was right, or the reader rejects what may have been a wrong one.
       if (isDoubtful([writer, written], [reader, steps], issue.rule) || isAlong(writer, written, isJudged) || isAlong(reader, steps, isGuess)) continue;
@@ -152,7 +166,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       });
     }
   }
-  return { accepted: before.ok, ...(before.ok && after.ok && { both: true }), notes };
+  return { accepted: before.ok && !before.unsure, ...(before.ok && after.ok && { both: true }), notes };
 }
 
 /** Whether a schema makes undefined of a value. The key is gone then because of this value, and another one may stay. */
@@ -281,13 +295,57 @@ function runNow(schema: Schema, payload: unknown, seed: number, most?: number): 
     restart(seed);
     return copy(payload);
   };
+  const pardoned = watchPardons();
   try {
-    return outcome(ask(schema, make, most));
+    const result = outcome(ask(schema, make, most));
+    if (!result.ok) return result;
+    const questions = hedge(payload, pardoned());
+    let next = questions.next();
+    while (!next.done) next = questions.next(issuesNow(next.value, () => ask(schema, make, most)));
+    return { ...result, ...next.value };
   } catch (error) {
     if (!isWaiting(error)) return threw(error);
     waits.add(schema);
     return undefined;
   }
+}
+
+/** Asks a schema that accepted a payload again, with less that it may leave out, and gets what it says then. */
+function* hedge(payload: unknown, pardoned: { values: boolean; defaults: boolean }): Generator<Leave, Hedge, Issue[] | undefined> {
+  if (pardoned.values) {
+    const issues = yield 'defaults';
+    if (!issues || issues.length) return { unsure: true };
+  }
+  const issues = pardoned.defaults ? yield 'nothing' : undefined;
+  return issues?.length ? { guessed: issues.map(({ path }) => gapOf(payload, path ?? [])) } : {};
+}
+
+/** Where a payload has nothing on the way to a place. That is what a default fills. */
+function gapOf(payload: unknown, path: PropertyKey[]): PropertyKey[] {
+  if (payload === undefined) return [];
+  const place = placeOf(payload, path);
+  const end = place.findIndex((_, index) => at(payload, place.slice(0, index + 1)) === undefined);
+  return end < 0 ? place : place.slice(0, end + 1);
+}
+
+/** Whether what a schema made of a place goes by a default that may not fit. */
+function isGuessed({ guessed = [] }: Hedge, place: PropertyKey[]): boolean {
+  return guessed.some((gap) => gap.slice(0, place.length).every((key, index) => key === place[index]));
+}
+
+/** The issues of a schema that leaves out less. None if it accepts the payload, and undefined if it fails. */
+function issuesNow(leave: Leave, again: () => ReturnType<Schema['safeParse']>): Issue[] | undefined {
+  try {
+    return issuesOf(strictly(leave, again));
+  } catch (error) {
+    // Only another option may have to be waited for.
+    if (isWaiting(error)) throw error;
+    return undefined;
+  }
+}
+
+function issuesOf(result: ReturnType<Schema['safeParse']>): Issue[] {
+  return result.success ? [] : result.error.issues;
 }
 
 /**
@@ -307,8 +365,17 @@ async function run(schema: Schema, payload: unknown, seed: number, most?: number
   const now = runNow(schema, payload, seed, most);
   if (now) return now;
   restart(seed);
+  const pardoned = watchPardons();
   try {
-    return outcome(await askLater(schema, copy(payload)));
+    const result = outcome(await askLater(schema, copy(payload)));
+    if (!result.ok) return result;
+    const questions = hedge(payload, pardoned());
+    let next = questions.next();
+    while (!next.done) {
+      restart(seed);
+      next = questions.next(await strictly(next.value, () => askLater(schema, copy(payload))).then(issuesOf, () => undefined));
+    }
+    return { ...result, ...next.value };
   } catch (error) {
     return threw(error);
   }
@@ -324,22 +391,6 @@ function threw(error: unknown): Outcome {
 
 function outcome(result: ReturnType<Schema['safeParse']>): Outcome {
   return result.success ? { ok: true, value: result.data, chance: isByChance() } : { ok: false, issues: result.error.issues };
-}
-
-/** Zod 3 writes 0.value for the first value in a Map, where Zod 4 writes its key. */
-function follow(payload: unknown, path: PropertyKey[]): PropertyKey[] {
-  const found: PropertyKey[] = [];
-  let here = payload;
-  for (let index = 0; index < path.length; index++) {
-    let key = path[index]!;
-    if (here instanceof Map && !here.has(key) && typeof key === 'number' && /^(?:key|value)$/.test(String(path[index + 1]))) {
-      key = [...here.keys()][key] as PropertyKey;
-      index++;
-    }
-    found.push(key);
-    here = at(here, [key]);
-  }
-  return found;
 }
 
 /**
@@ -745,11 +796,6 @@ export function* differences(before: unknown, after: unknown, path: PropertyKey[
     else if (typeof before === 'function' && typeof after === 'function') return;
     else if (show(before, false, false) !== show(after, false, false)) yield { path, before, after };
   }
-}
-
-/** Whether everything in a package that was not loaded has been copied into an object. Then it can have any other key as well. */
-function isCopy(value: object): boolean {
-  return Object.keys(value).some((key) => standInLabel(key) !== undefined);
 }
 
 function* whole(before: unknown, after: unknown, path: PropertyKey[], all: Part[]): Generator<Difference> {

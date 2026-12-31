@@ -3,7 +3,7 @@ import { ask, askLater, TooSlow } from './ask.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { fingerprint } from './same.ts';
 import { EACH, show } from './show.ts';
-import { standInLabels } from './stand-in.ts';
+import { standInLabel, standInLabels } from './stand-in.ts';
 
 /** A key that no schema is expected to declare. */
 export const STRANGER = 'undeclaredKey';
@@ -465,6 +465,22 @@ export function at(value: unknown, path: PropertyKey[]): unknown {
   return here;
 }
 
+/** Zod 3 writes 0.value for the first value in a Map, where Zod 4 writes its key. */
+export function placeOf(payload: unknown, path: PropertyKey[]): PropertyKey[] {
+  const found: PropertyKey[] = [];
+  let here = payload;
+  for (let index = 0; index < path.length; index++) {
+    let key = path[index]!;
+    if (here instanceof Map && !here.has(key) && typeof key === 'number' && /^(?:key|value)$/.test(String(path[index + 1]))) {
+      key = [...here.keys()][key] as PropertyKey;
+      index++;
+    }
+    found.push(key);
+    here = at(here, [key]);
+  }
+  return found;
+}
+
 /** What an object has under a key. Every one has a constructor, but not of its own. */
 export function own(value: unknown, key: PropertyKey): unknown {
   return typeof value === 'object' && value !== null && Object.hasOwn(value, key) ? (value as Record<PropertyKey, unknown>)[key] : undefined;
@@ -476,9 +492,9 @@ export function isPlain(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
-/** The package that a stand-in replaces, also if it is somewhere in a list or in a plain object. */
+/** The package that a stand-in replaces, also if it is somewhere in a list, in a plain object, in a Map or in a Set, or one of the keys there. */
 export function labelWithin(value: unknown): string | undefined {
-  return labelsWithin(value).next().value;
+  return typeof value === 'object' && value !== null ? labelsWithin(value).next().value : standInLabel(value);
 }
 
 /** The same for all that are in there. Such a value can hold itself. */
@@ -488,7 +504,10 @@ export function* labelsWithin(value: unknown): Generator<string, undefined> {
   for (const one of all) {
     const labels = standInLabels(one);
     if (labels.length) yield* labels;
-    else if (Array.isArray(one) || isPlain(one)) for (const item of Object.values(one)) all.add(item);
+    else if (one instanceof Map) for (const [key, item] of one) all.add(key).add(item);
+    else if (one instanceof Set) for (const item of one) all.add(item);
+    else if (Array.isArray(one)) for (const item of one) all.add(item);
+    else if (isPlain(one)) for (const [key, item] of Object.entries(one)) all.add(key).add(item);
   }
   return undefined;
 }

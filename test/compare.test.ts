@@ -29,6 +29,14 @@ async function expect(older: unknown, newer: unknown, ...expected: Expected[]): 
   }
 }
 
+test('a union of a version of Zod 3 that asks its options in another way', () => {
+  const option: any = { _def: { typeName: 'ZodString' }, _parse: (...input: unknown[]) => input };
+  new Reader('3.8.2').read({ _def: { typeName: 'ZodUnion', options: [option] } } as unknown as Schema);
+  // First it was the context and the value. Later it was one object, in which the issues had another place.
+  assert.deepEqual(option._parse({ path: [] }, 'a', 'string'), [{ path: [] }, 'a', 'string']);
+  assert.deepEqual(option._parse({ data: 'a', path: [], parent: { issues: [] } }), [{ data: 'a', path: [], parent: { issues: [] } }]);
+});
+
 // What Zod 3 and Zod 4 have in common.
 for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] as [string, any][]) {
   test(version + ': the same definition is not run at all', async () => {
@@ -665,6 +673,146 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     // The rest is still compared.
     const field = (value: unknown, most: number) => z.object({ currencies: list().default(value), n: z.number().max(most) });
     await expect(field(['EUR'], 9), field([yen], 5), ['rejected', 'n', '{"n":6}']);
+  });
+
+  test(version + ': a value that was not loaded inside of a list, a Map or a Set that a function makes or a default has', async () => {
+    const [{ euro }, { yen, all }]: any[] = [standIn('shop-kit'), standIn('shop-kit')];
+    const list = () => z.array(z.string());
+    // The function gives a value from elsewhere, so it does not ask for the package itself.
+    const piped = (to: () => any) => (value: unknown) => z.string().transform(() => value).pipe(to());
+    const before = (to: () => any) => (value: unknown) => z.preprocess((given: unknown) => given ?? value, to());
+    const [map, set] = [() => z.map(z.string(), z.string()), () => z.set(z.string())];
+    const price = () => z.object({ currency: z.string(), digits: z.number() });
+    const cases: [make: (value: unknown) => unknown, value: (currency: any) => unknown][] = [
+      ...[piped, before].flatMap((within): typeof cases => [
+        [within(list), (currency) => [currency]],
+        [within(() => list().max(1)), (currency) => (currency === 'EUR' ? ['EUR'] : [...all])],
+        [within(() => z.object({ all: list() })), (currency) => ({ all: [currency] })],
+        [within(() => z.object({ euro: z.string() }).strict()), (currency) => (currency === 'EUR' ? { euro: 'EUR' } : { ...all })],
+        [within(() => z.array(z.enum(['EUR', 'JPY']))), (currency) => [currency]],
+        [within(() => z.array(z.string().max(5))), (currency) => [`${currency}_1`]],
+        [within(() => list().transform((all: string[]) => all.length)), (currency) => [currency]],
+        [within(map), (currency) => new Map([['a', currency]])],
+        [within(map), (currency) => new Map([[currency, 'a']])],
+        [within(set), (currency) => new Set([currency])],
+        [within(() => z.set(price())), (currency) => new Set([{ currency, digits: 2 }])],
+        [within(() => z.set(price())), (currency) => new Set([currency === 'EUR' ? { currency, digits: 2 } : { ...all }])],
+        [within(() => z.map(price(), list())), (currency) => new Map([[{ currency: 'EUR', digits: 2 }, [currency]]])],
+        // These go on without a part that fails, and then it looks as if they had made something else of it.
+        [within(() => z.object({ currency: z.string().catch('none') })), (currency) => ({ currency })],
+        [within(() => z.union([price(), z.object({ currency: z.any() })])), (currency) => ({ currency, digits: 2 })],
+        [within(() => z.discriminatedUnion('currency', [price().extend({ currency: z.literal('EUR') }), z.object({ currency: z.literal('USD') })])), (currency) => ({ currency, digits: 2 })],
+      ]),
+      [(value) => map().default(value), (currency) => new Map([['a', currency]])],
+      [(value) => map().default(value), (currency) => new Map([[currency, 'a']])],
+      [(value) => set().default(value), (currency) => new Set([currency])],
+      [(value) => set().default(value), (currency) => new Set(currency === 'EUR' ? ['EUR', 'JPY'] : [...all])],
+      [(value) => z.object({ all: z.map(z.string(), list()).default(value) }), (currency) => new Map([['a', [currency]]])],
+      [(value) => map().catch(value), (currency) => new Map([['a', currency]])],
+      [(value) => set().catch(value), (currency) => new Set([currency])],
+    ];
+    for (const [index, [make, value]] of cases.entries()) {
+      for (const [one, two] of [['EUR', yen], [euro, 'EUR'], [euro, yen]]) {
+        const { findings, missing } = await run(make(value(one)), make(value(two)));
+        assert.deepEqual([findings, missing], [[], ['shop-kit']], index + ' ' + String(value));
+      }
+    }
+    // The key of a record can be one as well.
+    const named = piped(() => z.record(z.string().max(3), z.number()));
+    const { findings, missing } = await run(named({ EUR: 1 }), named({ [yen]: 1 }));
+    assert.deepEqual([findings, missing], [[], ['shop-kit']]);
+  });
+
+  test(version + ': another change next to a list with a value that was not loaded', async () => {
+    const [{ euro }, { yen }]: any[] = [standIn('shop-kit'), standIn('shop-kit')];
+    const more = (value: unknown, most: number, shape: object = {}) => z.preprocess((given: any) => (typeof given === 'object' && given ? { ...given, all: value } : given), z.object({ n: z.number().max(most), ...shape }));
+    const piped = (value: unknown, to: unknown) => z.string().transform(() => value).pipe(to);
+    const tooBig: Expected = ['rejected', 'n', '{"n":6}'];
+    await expect(more(['EUR'], 9, { all: z.array(z.string()) }), more([yen], 5, { all: z.array(z.string()) }), tooBig);
+    await expect(more(new Map([['a', 'EUR']]), 9, { all: z.map(z.string(), z.string()) }), more(new Map([['a', yen]]), 5, { all: z.map(z.string(), z.string()) }), tooBig);
+    await expect(more(['EUR'], 9, { all: z.array(z.string()) }).refine(async () => true), more([yen], 5, { all: z.array(z.string()) }).refine(async () => true), tooBig);
+    // Whatever it is, these take it.
+    for (const older of [['EUR'], [euro]]) {
+      await expect(more(older, 9, { all: z.any() }), more([yen], 5, { all: z.any() }), tooBig);
+      await expect(more(older, 9), more([yen], 5), tooBig);
+      await expect(more(older, 9, { all: z.array(z.string()).catch([]) }), more([yen], 5, { all: z.array(z.string()).catch([]) }), tooBig);
+      await expect(more(older, 9, { all: z.union([z.array(z.string()), z.any()]) }), more([yen], 5, { all: z.union([z.array(z.string()), z.any()]) }), tooBig);
+    }
+    // The two sides of the other field do not fit together then.
+    const sides = (value: unknown, most: number) => z.object({ n: z.number().max(most), w: piped(value, z.object({ e: z.string() }).or(z.object({ f: z.string() })).and(z.object({ m: z.number() }))) });
+    await expect(sides({ e: 'EUR', m: 1 }, 9), sides({ e: yen, m: 1 }, 5), ['rejected', 'n', '{"n":6,"w":"a"}']);
+    // One option takes it only after a while.
+    const late = (value: unknown, most: number) => z.object({ n: z.number().max(most), w: piped(value, z.union([z.object({ e: z.string() }), z.object({ e: z.any().refine(async () => true) })])) });
+    await expect(late({ e: euro }, 9), late({ e: euro }, 5), ['rejected', 'n', '{"n":6,"w":"a"}']);
+    // Here nobody knows if the old version accepts anything at all.
+    for (const wait of [false, true]) {
+      const all = { all: wait ? z.array(z.string()).refine(async () => true) : z.array(z.string()) };
+      const { findings, missing, accepted } = await run(more([euro], 9, all), more([yen], 5, all));
+      assert.deepEqual([findings, missing, accepted], [[], ['shop-kit'], 0]);
+    }
+    // A list is no text, and an object without this key is not one with it.
+    await expect(piped([euro], z.any()), piped([euro], z.string()), ['rejected', '', '"a"']);
+    await expect(piped({ all: [euro] }, z.object({})), piped({ all: [euro] }, z.object({}).strict()), ['rejected', 'all', '"a"']);
+    await expect(piped(['EUR', 'aaaa'], z.array(z.string().max(9))), piped([yen, 'aaaa'], z.array(z.string().max(3))), ['rejected', '[]', '"a"']);
+  });
+
+  test(version + ': a value that was not loaded where a part of a schema fails', async () => {
+    const [{ euro }, { yen, all }]: any[] = [standIn('shop-kit'), standIn('shop-kit')];
+    const list = () => z.array(z.string());
+    // The two sides only fit together if both are known.
+    const both = (value: unknown) => z.object({ currency: z.string() }).or(z.object({ code: z.string() })).and(z.object({ digits: z.number() })).default(value);
+    // Zod turns anything into true, but nobody knows whether the real value would be.
+    const on = (value: unknown) => z.object({ on: z.coerce.boolean() }).default(value);
+    const rest = (value: unknown) => z.object({ currency: z.string().optional(), digits: z.number() }).default(value);
+    const pairs: [older: unknown, newer: unknown][] = [
+      [both({ currency: 'EUR', digits: 2 }), both({ currency: yen, digits: 2 })],
+      [on({ on: '' }), on({ on: yen })],
+      [rest({ currency: 'EUR', digits: 2 }), rest({ ...all, digits: 2 })],
+    ];
+    // Whether the package has a value that fits is not known, even if the one of the project does not.
+    const piped = (value: unknown, to: unknown) => z.string().transform(() => value).pipe(to);
+    for (const to of [() => list().min(2), () => z.array(z.string().max(2)), () => z.array(z.enum(['USD']))]) pairs.push([piped(['EUR'], to()), piped([yen], to())]);
+    pairs.push([piped({ all: ['EUR'] }, z.object({ all: list().min(2) }).or(z.number())), piped({ all: [yen] }, z.object({ all: list().min(2) }).or(z.number()))]);
+    pairs.push([z.object({ a: piped(['EUR'], list().min(2)).optional() }), z.object({ a: piped([yen], list().min(2)).optional() })]);
+    pairs.push([piped(new Map([['a', 'EUR']]), z.map(z.string(), z.string().max(2))), piped(new Map([['a', yen]]), z.map(z.string(), z.string().max(2)))]);
+    pairs.push([piped(new Set(['EUR']), z.set(z.string().max(2))), piped(new Set([yen]), z.set(z.string().max(2)))]);
+    // The same if the rule is about something else, or in another option.
+    const beside = z.object({ all: list(), n: z.number() }).refine(({ all }: any) => all.length > 1, { path: ['n'] });
+    pairs.push([piped({ all: ['EUR'], n: 1 }, beside), piped({ all: [yen], n: 1 }, beside)]);
+    // Nor is another result one, as long as it may not be there.
+    const either = z.object({ all: z.string().max(3).or(z.boolean()), n: z.number() });
+    pairs.push([piped({ all: 'EUR', n: 1 }, either), piped({ all: yen, n: 2 }, either)]);
+    for (const to of [z.object({ all: z.string().max(2).or(z.boolean()) }), z.object({ all: z.literal('USD') }).or(z.object({ code: z.string() }))]) pairs.push([piped({ all: 'EUR' }, to), piped({ all: yen }, to)]);
+    const chosen = (value: unknown) => z.object({ k: z.string(), all: z.set(z.string().max(2)).default(value) });
+    pairs.push([chosen(new Set(['EUR'])), chosen(new Set([yen]))]);
+    if (z !== z3) {
+      // Here the function is a part of the schema, so the payload has no trace of the package.
+      const inside = (value: unknown) => (z.string() as any).transform(() => value).check((z as any).minLength(2));
+      pairs.push([z.object({ all: inside(['EUR']).catch(['a', 'b']) }), z.object({ all: inside([yen]).catch(['a', 'b']) })], [inside(['EUR']).or(z.number()), inside([yen]).or(z.number())]);
+    }
+    for (const [index, pair] of pairs.entries()) {
+      for (const [older, newer] of [pair, pair.toReversed()]) {
+        const { findings, missing } = await run(older, newer);
+        assert.deepEqual([findings, missing], [[], ['shop-kit']], String(index));
+      }
+    }
+    // A default that may not fit says nothing about the rest, even if there is no payload that can do without it.
+    class Money {}
+    const beneath = (most: number, count: number, value: unknown = { a: yen }) => {
+      const money: any = z.object({ a: z.instanceof(Money) });
+      return z.object({ n: z.number().max(most).default(count), w: z !== z3 ? money.prefault(value) : money.default(value) });
+    };
+    await expect(beneath(9, 1), beneath(5, 1), ['rejected', 'n', '{"n":6}']);
+    await expect(beneath(9, 2), beneath(9, 1), ['changed', 'n', '{}', /^2 is now 1$|^was 2, is now 1$/]);
+    await expect(beneath(9, 1, { a: euro }), beneath(5, 1), ['rejected', 'n', '{"n":6}']);
+    assert.notEqual((await run(beneath(9, 1), beneath(5, 1))).accepted, 0);
+    // The same schema in another place is still compared.
+    const twice = (most: number) => ((one) => z.preprocess((given: any) => (typeof given === 'object' && given ? { ...given, a: euro } : given), z.object({ a: one.catch('x'), b: one })))(z.string().max(most));
+    await expect(twice(9), twice(5), ['rejected', 'b', '{"b":"aaaaaa"}']);
+    // A function can say anything about the path.
+    const odd = (most: number) => z.union([z.string().superRefine((text: string, context: any) => text.length > most && context.addIssue({ code: 'custom', message: 'too long', ...(z !== z3 && { path: null }) })), list()]);
+    assert.deepEqual((await run(z.object({ a: odd(5) }), z.object({ a: odd(3) }))).findings.map(({ reason, short }) => [reason, short]), [['too long', '{"a":"aaaa"}']]);
+    assert.deepEqual((await run(z.object({ a: odd(5) }).default({ a: [euro] }), z.object({ a: odd(3) }).default({ a: [yen] }))).missing, ['shop-kit']);
   });
 
   test(version + ': a very large default, and one that holds itself', { timeout: 60_000 }, async () => {
