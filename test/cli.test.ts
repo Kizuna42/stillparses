@@ -1073,6 +1073,30 @@ test('schemas for tables, when what makes them is not installed', () => {
   assert.deepEqual(json(repository({ 'a.ts': table(120) }, { 'a.ts': table(60) }), '--base', 'main').notChecked, ['Schemas from drizzle-zod, which is not installed: insertUser, app.put("/").validator("json")']);
 });
 
+test('values of a package inside of a list or an object', () => {
+  const source = (zod: string, currency: string, code: string) => `import { z } from '${zod}';
+import { Currency } from 'shop-kit';
+const all = [Currency.${currency}];
+export const listed = z.array(z.string()).default([Currency.${currency}]);
+export const named = z.object({ currency: z.string() }).default({ currency: Currency.${currency} });
+export const inside = z.object({ currencies: z.array(z.string()).default([Currency.${currency}]) });
+export const caught = z.array(z.string()).catch([Currency.${currency}]);
+export const made = z.string().transform((text) => ({ text, all }));
+export const same = z.array(z.string()).default([${code}]);
+`;
+  const files = (currency: string, code: string) => ({ 'four.ts': source('zod', currency, code) + `export const before = z.array(z.string()).prefault([${code}]);\n`, 'three.ts': source('zod/v3', currency, code) });
+  const root = repository(files('euro', "'EUR'"), files('yen', 'Currency.euro'));
+  const missing = json(root, '--base', 'main');
+  assert.deepEqual(brief(missing), []);
+  // That is all of them.
+  assert.deepEqual([missing.notChecked, missing.compared], [['Rules that use shop-kit, which is not installed: listed, named, inside and 10 more'], 13]);
+  put({ 'node_modules/shop-kit/index.js': "exports.Currency = { euro: 'EUR', yen: 'JPY' };\n" }, root);
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual(notChecked, []);
+  const expected = ['caught [] "EUR" is now "JPY"', 'inside currencies[] "EUR" is now "JPY"', 'listed [] "EUR" is now "JPY"', 'made all[] "EUR" is now "JPY"', 'named currency "EUR" is now "JPY"'];
+  for (const file of ['four.ts', 'three.ts']) assert.deepEqual(findings.filter((one) => one.file === file).map(({ schema, path, reason }) => [schema, path, reason].join(' ')).toSorted(), expected);
+});
+
 test('recorded payloads and data for the old version', () => {
   const root = repository(
     { 'a.ts': "import { z } from 'zod';\nexport const a = z.object({ kind: z.string(), n: z.number() });\n" },
