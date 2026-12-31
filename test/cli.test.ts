@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CLI, brief, git, installZod, installZod3, json, prefixed, put, repository, run, type Files } from './project.ts';
@@ -502,6 +502,19 @@ test('an import that leads somewhere else because of a tsconfig.json or a packag
   // Both versions have the same installed packages, wherever these say that a file is.
   const installed = prefixed('node_modules/.pnpm/corp@1.0.0/node_modules/corp', { 'package.json': '{"name":"corp"}', 'limits.ts': 'export const most = 9;\n', 'base.json': config({ paths: { '#limits': ['./limits.ts'] } }) });
   unmoved({ 'app/tsconfig.json': '{"extends":"corp/base.json"}' }, { ...installed, 'app/tsconfig.json': '{"extends":"corp/base.json","compilerOptions":{"paths":{"#limits":["../node_modules/.pnpm/corp@1.0.0/node_modules/corp/limits.ts"],"@/*":["./src/*"]}}}' });
+  // It can also be linked from outside of the project, and lead back into it.
+  const outside = (older: Files, newer: Files) => {
+    const root = start(older, newer);
+    const back = (name: string) => config({ paths: { '#limits': ['../' + basename(root) + '/app/src/' + name + '.ts'], '#own': ['./own.ts'] } });
+    symlinkSync(put({ 'package.json': '{"name":"near"}', 'own.ts': 'export const most = 9;\n', 'wide.json': back('wide'), 'narrow.json': back('narrow') }), join(root, 'node_modules/near'), 'junction');
+    return root;
+  };
+  const beside = (name: string, more = {}) => JSON.stringify({ extends: 'near/' + name + '.json', ...more });
+  const own = { 'app/src/own.ts': schema('#own') };
+  assert.match(run(outside({ ...own, 'app/tsconfig.json': beside('wide') }, { 'app/tsconfig.json': beside('wide', { compilerOptions: { strict: true } }) }), '--base', 'main').out, /\nNone of the 5 modules/);
+  const referring = { 'app/tsconfig.json': '{"references":[{"path":"./tsconfig.app.json"}]}' };
+  const { findings } = json(outside({ ...referring, 'app/tsconfig.app.json': beside('wide') }, { 'app/tsconfig.app.json': beside('narrow') }), '--base', 'main');
+  assert.deepEqual(findings.map(({ file, code, through }) => [file, code, ...through].join(' ')).sort(), both('app/tsconfig.app.json'));
   // This one is generated, as SvelteKit does it, so only the working tree has it.
   unmoved({ '.gitignore': 'node_modules\n.kit\n', 'app/tsconfig.json': '{"extends":"./.kit/tsconfig.json"}', 'app/package.json': '{"version":"1.0.0"}' }, { 'app/.kit/tsconfig.json': config({ paths: { '#limits': ['../src/wide.ts'] } }), 'app/package.json': '{"version":"1.0.1"}' });
   // Nor does it matter if they make no sense.

@@ -448,6 +448,11 @@ export function isFile(path: string): boolean {
   return existsSync(path) && statSync(path).isFile();
 }
 
+/** Whether a relative path leads out of where it starts. On Windows, the way to another drive is an absolute path. */
+function isOutside(way: string): boolean {
+  return /^\.\.(?:[\\/]|$)/.test(way) || isAbsolute(way);
+}
+
 interface Manifest {
   name?: string;
   exports?: unknown;
@@ -626,7 +631,7 @@ class Workspace {
   #aliases(file: string): Route {
     const { files, baseUrl, paths } = this.#config(file);
     // What this stands for is the directory of the file that extends the others.
-    const at = (directory: string, path: string) => resolve(directory, path.replace(/^\$\{configDir\}/, () => dirname(file)));
+    const at = (directory: string, path: string) => this.#here(resolve(directory, path.replace(/^\$\{configDir\}/, () => dirname(file))));
     const base = baseUrl && at(...baseUrl);
     const all = Object.entries(paths?.[1] ?? {}).map(([pattern, targets]) => [pattern, [targets].flat().filter((one) => typeof one === 'string').map((one) => at(base ?? paths![0], one))] as const);
     const rank = (pattern: string) => (pattern.includes('*') ? pattern.indexOf('*') : Infinity);
@@ -695,9 +700,14 @@ class Workspace {
   #unlinked(path: string): string {
     const found = [path, this.#present(path)].find((one) => existsSync(one));
     if (!found) return path;
-    const real = realpathSync.native(found);
-    const ways = [this.#root, this.#tree.installed].map((root) => relative(realpathSync.native(root), real));
-    const way = ways.find((one) => !/^\.\.(?:[\\/]|$)/.test(one) && !isAbsolute(one));
+    return this.#here(realpathSync.native(found));
+  }
+
+  /** The place that something in the working tree has in this version. What is in neither of the two stays where it is. */
+  #here(path: string): string {
+    if (path.startsWith(this.#root + sep)) return path;
+    const ways = [this.#root, this.#tree.installed].map((root) => relative(realpathSync.native(root), path));
+    const way = ways.find((one) => !isOutside(one));
     return way === undefined ? path : join(this.#root, way);
   }
 
@@ -715,8 +725,10 @@ class Workspace {
     });
   }
 
+  /** The same in both versions, also for what is outside of the project. */
   #name(path: string): string {
-    return relative(this.#root, path).split(sep).join('/');
+    const way = relative(this.#root, path);
+    return (isOutside(way) ? path : way).split(sep).join('/');
   }
 
   /** Whether an installation would give the code in a directory version 3 of Zod. */
