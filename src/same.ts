@@ -96,11 +96,13 @@ export function differs(one: Model, two: Model, paths: PropertyKey[][], assumed 
   const next = inside.map((path) => path.slice(1));
   const [ones, twos] = [children(one), children(two)];
   if (one.kind !== 'object') {
-    // These pass a value on, and the others have it one step further in. In a tuple, each item has a place of its own.
-    const isPassed = ['wrap', 'pipe', 'union', 'both'].includes(one.kind);
+    if (ones.length !== twos.length) return true;
+    // These pass a value on, so a path that ends here is still about the whole. The others have it one step further in.
+    if (['wrap', 'pipe', 'union', 'both'].includes(one.kind)) return ones.some(([, child], index) => differs(child(), twos[index]![1](), paths, assumed, depth + 1));
+    // In a tuple, each item has a place of its own.
     const items = one.kind === 'tuple' ? one.items.length : 0;
-    const under = (index: number) => (isPassed ? paths : items ? next.filter((_, at) => Math.min(Number(inside[at]![0]), items) === index) : next);
-    return ones.length !== twos.length || ones.some(([, child], index) => isMore(child, twos[index]![1], under(index)));
+    const under = (index: number) => (items ? next.filter((_, at) => Math.min(Number(inside[at]![0]), items) === index) : next);
+    return ones.some(([, child], index) => isMore(child, twos[index]![1], under(index)));
   }
   const [before, after] = [new Map(ones), new Map(twos)];
   const under = Map.groupBy(inside, ([first]) => String(first));

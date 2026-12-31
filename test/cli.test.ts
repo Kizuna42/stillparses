@@ -712,6 +712,7 @@ test('other changes behind a finding that is ignored', () => {
     Typed: [job('id: z.number(), ' + three), job('id: z.string(), ' + five), 'id'],
     Limited: [job('to: z.string().max(10), ' + three), job(team + 'to: z.string().max(5), ' + five), 'team'],
     Ruled: [job('job: ' + job('to: z.string(), ' + three)), job('job: ' + job('to: z.string(), team: z.string().optional(), ' + five) + '.refine((job) => job.team)'), 'job', 'job'],
+    Sided: [job('job: z.intersection(' + job(three) + ', z.object({}))'), job('job: z.intersection(' + job(five) + ', ' + job('team: z.string().optional()') + '.refine((job) => job.team))'), 'job', 'job'],
     List: [job('jobs: z.array(' + job(three) + ')'), job('jobs: z.array(' + job(team + five) + ')'), 'jobs[].team', 'jobs[]'],
     Optional: [job('job: ' + job(three) + '.optional()'), job('job: ' + job(team + five) + '.optional()'), 'job.team', 'job'],
     Union: [event(three), event(team + five), 'team'],
@@ -746,7 +747,7 @@ test('other changes behind a finding that is ignored', () => {
   const fields = Object.entries(all).map(([name, [, , path]]) => name + ':' + path);
   const names = Object.keys(hiding);
   // A list shows five of them.
-  for (const some of [names.slice(0, 5), names.slice(5, 10), names.slice(10)]) {
+  for (const some of [names.slice(0, 5), names.slice(5, 10), names.slice(10, 15), names.slice(15)]) {
     const [entries, places] = [some.map((name) => name + ':' + all[name]![2]), some.map((name) => name + (all[name]![3] ? ':' + all[name]![3] : ''))];
     for (const file of ['four.ts', 'three.ts']) assert.deepEqual(left(...entries.map((entry) => file + '#' + entry)).notChecked, [START + places.join(', ')]);
   }
