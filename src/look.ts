@@ -1,4 +1,4 @@
-import { ask, askLater, TooSlow } from './ask.ts';
+import { ask, askLater, clock, TooSlow } from './ask.ts';
 import { begin, isMatched, isRaised, type Doubt } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
@@ -26,7 +26,7 @@ export interface Note {
   value: string | undefined;
   /** What a function says, which can quote the payload, and the signature without that. */
   said?: { message: string; by: string } | undefined;
-  /** The old version asked for a random number or the time, so another look may show something else. */
+  /** The old version asked for a random number, so another look may show something else. */
   chance?: boolean | undefined;
   /** Both versions had to leave out a rule for this very value, which may not be fine with it. */
   open?: boolean | undefined;
@@ -273,16 +273,53 @@ function choose(path: PropertyKey[], choices: unknown[]): Issue {
   return { code: 'invalid_value', path, values, message: (values.length === 1 ? 'Invalid input: expected ' : 'Invalid option: expected one of ') + values.map((value) => show(value)).join('|') };
 }
 
-/** Whether a difference comes and goes with the random numbers, in which case it says nothing about the schema. */
-export async function isRandom(version: Model, payload: unknown, note: Note): Promise<boolean> {
+/**
+ * Seeds to compare the first one with. A choice of three can come out the same for two of them, so there are more. They are
+ * far apart, as the first number after a seed is close to the one after the next seed.
+ */
+const SEEDS = [2, ...Array.from({ length: 8 }, (_, index) => Math.imul(index + 1, 2_164_173_191) >>> 0)];
+
+/**
+ * Whether a difference comes and goes with the random numbers, in which case it says nothing about the schema. If one of the
+ * versions has the same value each time, the difference is there whatever the numbers are. "budget" is the time in
+ * milliseconds for more than two of them. Several differences share it, as a function can be slow. Once the old version is
+ * known to vary, the new one is asked with all of them, since the same value twice would look like one that never changes.
+ */
+export async function isRandom(older: Model, newer: Model, payload: unknown, note: Note, budget: { left: number }): Promise<boolean> {
   if (note.kind !== 'changed') return false;
-  const [one, two] = [await run(version.schema, payload, 1), await run(version.schema, payload, 2)];
-  // Without an answer in time nobody knows. It can only be chance if there was some in the first place.
-  if ([one, two].some((each) => !each.ok && each.late)) return !!note.chance;
-  if (!one.ok || !two.ok) return one.ok !== two.ok;
-  // If the value is gone now, it makes no difference that it was another one each time.
-  const isGone = note.reason.startsWith('was ') || note.reason === 'is now dropped';
-  return [...differences(one.value, two.value)].some(({ path, ...sides }) => !(isGone && 'before' in sides && 'after' in sides) && showPath(general(path, along(version, path, payload), payload)) === showPath(note.path));
+  const before = await varies(older, older, payload, note, budget);
+  const after = before && (await varies(newer, older, payload, note));
+  return !!after && (before === 'nearby' ? after === 'always' : after !== 'nearby' || before === 'always');
+}
+
+/**
+ * How often a version has another value with other random numbers, in the place that the note is about. If the value is only
+ * there in one version, this is about whether it is there at all. Its key may be random, and then that is never there again,
+ * and the other version never has it. All that can be seen in that one is that another key next to it comes and goes. Places
+ * have their names from the old version, like the one in the note.
+ */
+async function varies(version: Model, older: Model, payload: unknown, note: Note, budget = { left: Infinity }): Promise<'always' | 'sometimes' | 'nearby' | undefined> {
+  const isOneSided = note.reason.startsWith('was ') || note.reason === 'is now dropped';
+  const [place, parent] = [showPath(note.path), showPath(note.path.slice(0, -1))];
+  let [isNearby, isOther, isAgain] = [false, false, false];
+  const one = await run(version.schema, payload, 1);
+  for (const seed of SEEDS) {
+    if (seed !== SEEDS[0] && budget.left <= 0) break;
+    const start = clock();
+    const two = await run(version.schema, payload, seed);
+    if (seed !== SEEDS[0]) budget.left -= clock() - start;
+    // Without an answer in time nobody knows. It can only be chance if there was some in the first place.
+    if ([one, two].some((each) => !each.ok && each.late)) return note.chance ? 'always' : undefined;
+    if (one.ok !== two.ok) return 'always';
+    if (!one.ok || !two.ok) return undefined;
+    const found = [...differences(one.value, two.value)].filter((each) => !(isOneSided && 'before' in each && 'after' in each)).map(({ path }) => general(path, along(older, path, payload), payload));
+    if (found.some((path) => showPath(path) === place)) isOther = true;
+    else isAgain = true;
+    if (isOneSided && found.some((path) => path.length === note.path.length && showPath(path.slice(0, -1)) === parent)) isNearby = true;
+    if (isOther && (isAgain || !isOneSided)) return 'sometimes';
+    if (!one.chance && !two.chance) break;
+  }
+  return isOther ? 'always' : isNearby ? 'nearby' : undefined;
 }
 
 /** Whether a payload could have been written with this version in mind: every key in it is one that the version knows. */
