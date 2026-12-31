@@ -247,6 +247,9 @@ export async function check(request: Request): Promise<Report> {
         const before = results.get(keyOf(result.schema));
         results.set(keyOf(result.schema), before ? joined(before, result, (from) => causes.get(from)?.filter((one) => real.has(one)) ?? [from]) : result);
       }
+      // With all of their fields known, two schemas in different files may turn out to have only the name in common.
+      const names = new Set(again.gone.map(({ name }) => name));
+      for (const one of again.added) if (names.has(one.name)) results.delete(keyOf(one));
       // What a package makes is known now, and may be no schema of Zod. Of a file that fails with it, only the first look counts.
       const broken = new Set(again.failed.map(({ file }) => file));
       const latest = <One>(before: One[], after: One[], nameOf: (one: One) => Name) =>
@@ -254,7 +257,7 @@ export async function check(request: Request): Promise<Report> {
       report.foreign = latest(report.foreign, again.foreign, ({ schema }) => schema);
       report.gone = latest(report.gone, again.gone, (one) => one);
       report.added = latest(report.added, again.added, (one) => one);
-      report.stuck.push(...again.stuck.filter(({ schema }) => !results.has(keyOf(schema))));
+      report.stuck.push(...again.stuck.filter(({ schema }) => !results.has(keyOf(schema)) && !report.stuck.some((one) => keyOf(one.schema) === keyOf(schema))));
       report.lost = again.lost;
     } catch (error) {
       // What is known without them still counts.

@@ -128,8 +128,10 @@ async function part(job: Job, { memory, readable }: Resources, outcome: Outcome,
           job.avoid[module] ??= late ? 'it did not finish loading' : 'its process ended with ' + how;
           if (++failures > ATTEMPTS) return reject(new Error('The process that loads the schemas stopped more than ' + ATTEMPTS + ' times, at ' + Object.keys(job.avoid).join(', ')));
         } else if (!job.skip.includes(keyOf(current))) {
-          outcome.stuck.push({ schema: current, reason: late ? 'it took too long' : 'its process ran out of memory or crashed' });
-          job.skip.push(keyOf(current));
+          // Before the work is divided, several processes can come across the same one.
+          const key = keyOf(current);
+          if (!outcome.stuck.some(({ schema }) => keyOf(schema) === key)) outcome.stuck.push({ schema: current, reason: late ? 'it took too long' : 'its process ran out of memory or crashed' });
+          job.skip.push(key);
         }
         resolve(false);
       });

@@ -151,7 +151,8 @@ function partsOf(model: Model): Set<string> | undefined {
     if (seen.has(inner) || seen.size > MOST_PARTS) return;
     seen.add(inner);
     if (inner.kind === 'unknown' || inner.doubts.some(({ last, rule }) => last === ALWAYS && !rule)) isKnown = false;
-    else if (inner.kind === 'object') for (const key of inner.keys.keys()) fields.add('.' + key);
+    // With { ...shape } of a shape that was not loaded, one of the keys is a stand-in.
+    else if (inner.kind === 'object') for (const key of inner.keys.keys()) standInLabel(key) === undefined ? fields.add('.' + key) : (isKnown = false);
     else if (inner.kind === 'array' || inner.kind === 'set') visit(inner.item());
     else if (inner.kind === 'record' || inner.kind === 'map') visit(inner.value());
     else if (inner.kind === 'union') inner.options.forEach((option) => visit(option()));

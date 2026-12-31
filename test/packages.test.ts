@@ -175,6 +175,23 @@ export const cart = z.object({ items: z.array(item), slug: z.string().max(${most
   assert.deepEqual(notChecked, ['Schemas with a part that accepts nothing that was tried: item, cart']);
 });
 
+test('a schema in another file, when only a package knows all of its fields', () => {
+  for (const zod of ['zod', 'zod/v3']) {
+    const source = (schema: string, more = '') => `import { z } from '${zod}';\n${more}export const bodySchema = ${schema};\n`;
+    const compared = (older: string, newer: string) => {
+      const root = repository({ 'old.ts': older }, { 'old.ts': null, 'new.ts': newer });
+      put({ 'node_modules/acme/package.json': '{"type":"module"}', 'node_modules/acme/index.js': `import { z } from '${zod}';\nexport const Meta = z.object({ source: z.string() });\nexport const shape = { a: z.string(), b: z.string(), c: z.string() };\n` }, root);
+      return json(root, '--base', 'main');
+    };
+    // One that is not the same after all, which only shows once the package is loaded.
+    const other = compared(source('z.object({ email: z.string() })'), source('z.object({ customer: z.string(), amount: z.number() }).and(Meta)', "import { Meta } from 'acme';\n"));
+    assert.deepEqual([other.findings, other.notChecked], [[], ['Schemas that were removed or renamed: bodySchema']]);
+    // And one that is.
+    const same = compared(source('z.object({ ...shape, note: z.string() })', "import { shape } from 'acme';\n"), source('z.object({ a: z.string().max(5), b: z.string(), c: z.string(), note: z.string() })'));
+    assert.deepEqual(brief(same), ['rejected bodySchema new.ts:2 a {"a":"aaaaaa","b":"a","c":"a","note":"a"}']);
+  }
+});
+
 test('constants that move to a package', () => {
   const constants = "{ ROLES: ['admin', 'user'], PREFIX: 'acme:', CONFIG: { most: 10, mode: 'narrow' }, MASK: { a: true }, isSet: (value) => value !== undefined }";
   const source = (zod: string, from: string) => `import { z } from '${zod}';
