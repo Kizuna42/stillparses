@@ -59,7 +59,7 @@ On GitHub Actions:
 
 This takes the latest version each time. To stay on one, add `#` and a commit to `github:Kizuna42/stillparses`. It also runs without `npm ci`, but then on its own copy of Zod instead of yours, and without the rules that need another package.
 
-A change that is intended fails as well. `--ignore 'upsertApiKeySchema:scopes[]'` accepts it. Once it is merged, both versions have it, and the option can go. `--ignore src/legacy.ts` leaves out a whole file, for example one that does not load.
+A change that is intended fails as well. `--ignore 'upsertApiKeySchema:scopes[]'` accepts it. Once it is merged, both versions have it, and the option can go. `--ignore src/legacy.ts` leaves out a whole file, for example one that does not load. A new required field that is accepted this way can hide other changes to the same object, such as another default, since the new version then rejects all old data for it. The report ends with a list of such objects.
 
 <details>
 <summary>The output of <code>--json</code></summary>
