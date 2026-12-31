@@ -291,6 +291,17 @@ function ownKeys(value: unknown): unknown {
 }
 
 /**
+ * Takes Object.assign(). It copies what is in a stand-in, and then nothing shows which fields the package has. So that counts
+ * as a question, unless the target is a stand-in itself, or a schema: what it accepts is not up to such a field.
+ */
+const assign = (copy: typeof Object.assign) => (target: unknown, ...sources: unknown[]): unknown => {
+  const shown = (value: unknown) => (actual(value) === value ? value : lookSpread(value));
+  const real = shown(target) as object;
+  const isSure = !sources.some((one) => labelOf(one) !== undefined) || labelOf(real) !== undefined || (!types.isProxy(real) && isSchema(real));
+  return copy(real, ...sources.map(isSure ? shown : lookSpread));
+};
+
+/**
  * Takes the names and values that Object.fromEntries() makes an object of. A stand-in among the names does not show when
  * something looks for another one, so that counts as a question. Each pair is read when its turn comes, as it may be
  * another one after that.
@@ -454,4 +465,4 @@ function later(value: unknown, ...places: number[]): unknown {
 /** And for what such a function may have changed. */
 const changedLater = (value: unknown, ...places: number[]): unknown => changed(value, later(value, ...places));
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __lookName: lookName, __lookSpread: lookSpread, __count: count, __own: own, __ownKeys: ownKeys, __lookKeys: lookKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __fields: fields, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __lookName: lookName, __lookSpread: lookSpread, __count: count, __own: own, __assign: assign, __ownKeys: ownKeys, __lookKeys: lookKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __fields: fields, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });
