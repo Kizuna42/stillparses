@@ -9,7 +9,7 @@ import { asTexts } from './numbers.ts';
 import { equal, fingerprint } from './same.ts';
 import { EACH, made, show } from './show.ts';
 import { touched } from './stand-in.ts';
-import { REALISTIC } from './strings.ts';
+import { REALISTIC, resized } from './strings.ts';
 import { accepts, along, at, complaints, facing, ignores, inside, isPlain, keeps, like, prune, set, STRANGER, unwrap } from './walk.ts';
 
 /** Tried in every position, whatever the schema asks for. In an object, undefined means that the key is left out. */
@@ -565,6 +565,24 @@ export class Payloads {
         break;
     }
     yield* WRONG;
+    // Where something around this is the same text to a rule, it has been done there.
+    const outermost = outer.around.at(-1);
+    if (isMade(model) && !(outermost && unwrap(outermost) === unwrap(model))) yield* this.#lengths(model, other, full, place);
+  }
+
+  /** A rule in code may only let a certain kind of text through. So the limits on its length are tried with texts that it lets through. */
+  *#lengths(model: Model, other: Model | undefined, full: unknown, place: Place): Generator<unknown> {
+    const inner = unwrap(model);
+    if (inner.kind !== 'leaf' || !inner.lengths) return;
+    const lengths = new Set([...inner.lengths.flatMap((limit) => [limit, limit + 1, limit - 1]), ...counts(place, LONGEST_TEXT)]);
+    const texts = this.#fitting([...new Set([full, ...REALISTIC])], model, other).filter((text) => typeof text === 'string' && text !== '').slice(0, 3) as string[];
+    const fits = (text: string) => this.#fitting([text], model, other).length > 0;
+    for (const length of [...lengths].filter((one) => one > 0 && one <= LONGEST_TEXT).sort((a, b) => a - b)) {
+      for (const text of texts) {
+        const next = resized(text, length, fits);
+        if (next !== undefined) yield next;
+      }
+    }
   }
 
   /** The same object with one key changed, or two if a refinement may compare them. */
@@ -792,8 +810,10 @@ function isPossible(length: number, item: unknown): boolean {
 }
 
 /** Whether a value is the result of a function. */
-function isMade(model: Model): boolean {
-  return model.functions.length > 0 || (model.kind === 'pipe' && [model.from(), model.to()].some(isMade)) || (model.kind === 'wrap' && isMade(model.inner()));
+function isMade(model: Model, depth = 0): boolean {
+  if (model.functions.length || depth > 20) return model.functions.length > 0;
+  const further = model.kind === 'pipe' ? [model.from, model.to] : model.kind === 'wrap' ? [model.inner] : [];
+  return further.some((inner) => isMade(inner(), depth + 1));
 }
 
 /** What a schema tries for the plain values in it. */

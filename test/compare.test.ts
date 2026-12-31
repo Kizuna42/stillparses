@@ -764,6 +764,36 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     assert.deepEqual(findings.map(({ kind, payload }) => [kind, JSON.parse(payload).length]), [['rejected', 33]]);
   });
 
+  test(version + ': limits on text that also has to pass a rule in code', async () => {
+    const isStrong = (text: string) => /[A-Z]/.test(text) && /[0-9]/.test(text);
+    const isLink = (text: string) => text.startsWith('https://');
+    const text = z.string();
+    const long = '"https://example.co" + "m".repeat(183)';
+    const { findings } = await run(text.min(8).refine(isStrong), text.min(12).refine(isStrong));
+    assert.deepEqual(findings.map(({ kind, reason }) => [kind, reason.replace(/\D+/, '')]), [['rejected', '12' + (version === 'Zod 3' ? ' character(s)' : ' characters')]]);
+    await expect(text.max(500).refine(isLink), text.max(200).refine(isLink), ['rejected', '', long, /200 character/]);
+    await expect(text.refine(isLink), text.max(200).refine(isLink), ['rejected', '', long, /200 character/]);
+    if (version === 'Zod 4') await expect(text.refine(isLink), text.refine(isLink).max(200), ['rejected', '', long, /200 character/]);
+    const link = (most: number) => z.object({ link: text.max(most).refine(isLink).optional(), n: z.number() });
+    await expect(link(500), link(200), ['rejected', 'link', '{"link":' + long + ',"n":1}']);
+    const read = (most: number) => text.max(most).transform((value: string) => value.trim()).refine(isLink);
+    await expect(read(500), read(200), ['rejected', '', long]);
+    // This one can only grow in the middle.
+    const isSite = (text: string) => isLink(text) && text.endsWith('.com');
+    await expect(text.max(50).refine(isSite), text.max(30).refine(isSite), ['rejected', '', '"https://exxxxxxxxxxxxxample.com"']);
+    // With Zod 3 the constants come from the source of the module, as its functions are wrapped.
+    const key = (most: number) => text.refine((text: string) => text.startsWith('sk_') && text.length <= most);
+    const { findings: [within] } = await run(key(100), key(50), { constants: ['sk_', 100, 101, 99, 50, 51, 49] });
+    assert.deepEqual([within?.kind, JSON.parse(within?.payload ?? '""').length], ['rejected', 51]);
+    await expect(text.max(500).refine(isLink), text.max(500).refine((text: string) => text.startsWith('https://')));
+    // Nothing is found that such a rule lets through.
+    const isOdd = (text: string) => text === [...'yxw'].reverse().join('');
+    assert.equal((await run(text.max(500).refine(isOdd), text.max(200).refine(isOdd))).hollow, true);
+    // A schema that never ends is still no reason to stop.
+    const endless = (most: number) => { const schema: any = text.max(most).pipe(z.lazy(() => schema)); return schema; };
+    assert.equal((await run(endless(50), endless(20), { time: 1_000 })).hollow, true);
+  });
+
   test(version + ': how many there are, according to a function', async () => {
     const list = (most: number) => z.array(z.string()).refine((items: string[]) => items.length <= most);
     // With Zod 3 these come from the source of the module, as its functions are wrapped.
