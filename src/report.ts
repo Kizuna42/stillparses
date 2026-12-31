@@ -240,8 +240,11 @@ export function unchecked(report: Report, recorded = 0): string[] {
 
   // A stand-in has the name of a package, or of a file in which something failed.
   const reasons = new Map(report.lost.map(({ file, reason }) => [file, reason]));
+  const unloaded = new Map(report.failed.map((one) => [one.file, one]));
   const why = (from: string) => {
     if (reasons.has(from)) return 'where something failed (' + reasons.get(from) + ')';
+    // A file in the root of the project looks like a package such as decimal.js.
+    if (unloaded.has(from)) return 'which did not load' + (unloaded.get(from)!.older ? ' in the old version' : '');
     if (isBuiltin(from) || from in globalThis) return 'which is out of reach here';
     return /^(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(from) && !report.available.has(from) ? 'which is not installed' : 'which was not loaded';
   };
