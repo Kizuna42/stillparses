@@ -393,16 +393,25 @@ export function* differences(before: unknown, after: unknown, path: PropertyKey[
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) yield* differences(own(before, key), own(after, key), [...path, key]);
   } else if (before instanceof Map && after instanceof Map && before.size === after.size) {
     const [keys, others] = [[...before.keys()], [...after.keys()]];
-    const items = [...before].flatMap(([key, item], index) => [...differences(item, after.get(others[index]), [...path, key as PropertyKey])]);
+    const items = [...members([...before.values()], [...after.values()], keys.map((key) => [...path, key as PropertyKey]))];
     // A path can only lead to a key that is a text or a number.
     if (keys.every((key, index) => key === others[index] && /^(?:string|number)$/.test(typeof key))) yield* items;
-    else yield* whole(before, after, path, [...differences(keys, others, path), ...items]);
+    else yield* whole(before, after, path, [...members(keys, others, keys.map((_, index) => [...path, index])), ...items]);
   } else if (before instanceof Set && after instanceof Set && before.size === after.size) {
-    yield* whole(before, after, path, [...differences([...before], [...after], path)]);
+    yield* whole(before, after, path, [...members([...before], [...after], [...before].map((_, index) => [...path, index]))]);
   } else if (isInstance(before) && isInstance(after) && nameOf(before) === nameOf(after)) {
     yield* whole(before, after, path, [...differences({ ...before }, { ...after }, path)]);
   } else if (typeof before === 'function' && typeof after === 'function') return;
   else if (show(before, false, false) !== show(after, false, false)) yield { path, before, after };
+}
+
+/** The same for what a Map or a Set holds, where undefined is an item like any other. */
+function* members(before: unknown[], after: unknown[], paths: PropertyKey[][]): Generator<Difference> {
+  for (const [index, path] of paths.entries()) {
+    const [one, two] = [before[index], after[index]];
+    if ((one === undefined) !== (two === undefined)) yield { path, before: one, after: two };
+    else yield* differences(one, two, path);
+  }
 }
 
 function* whole(before: unknown, after: unknown, path: PropertyKey[], within: Difference[]): Generator<Difference> {

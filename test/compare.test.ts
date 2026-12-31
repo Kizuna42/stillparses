@@ -133,6 +133,10 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await differ((text) => new Set([text]), (text) => new Set([text + '!']));
     await differ((text) => new Set([text]), (text) => new Set([text, text + '!']));
     await differ(() => new Uint8Array([1]), () => new Uint8Array([1, 2]));
+    // Here undefined is an item, and not a field that is missing.
+    await differ(() => new Set([undefined]), () => new Set(['a']));
+    await differ(() => new Map([[undefined, 1]]), () => new Map([['a', 1]]));
+    await differ(() => new Map([['a', undefined]]), () => new Map([['a', 1]]));
   });
 
   test(version + ': JSON in a text', async () => {
