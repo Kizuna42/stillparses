@@ -398,10 +398,13 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const [some, all] = [z.object({ x: number }), z.object({ x: number }).passthrough()];
     await expect(env(some), env(all), ['changed', 'undeclaredKey', payload('{"x":1,"undeclaredKey":1}'), /^undeclared keys are now kept$/]);
     await expect(env(all), env(some), ['changed', 'undeclaredKey', payload('{"x":1,"undeclaredKey":1}'), /^undeclared keys are now dropped$/]);
-    // Both versions keep the key, and only this value is gone.
+    // Both versions keep the key, but not with this value.
     const filled = text.transform((value: string) => value || undefined);
     await expect(env(text), env(filled), ['changed', 'undeclaredKey', payload('""'), /^is now dropped$/]);
     await expect(env(filled), env(text), ['changed', 'undeclaredKey', payload('""'), /^was dropped, is now ""$/]);
+    // A function can also leave out the key whatever its value is.
+    const picked = env(text).transform(({ PORT }: any) => ({ PORT }));
+    await expect(env(text), picked, ['changed', '', payload('"a"'), /^undeclared keys are now dropped$/]);
     // A new field is an addition, as in any other object.
     await expect(inner({ text }), inner({ text: text.trim(), size: number.default(1) }), ['changed', 'undeclaredKey.text', payload('{"text":" "}'), /^" " is now ""$/]);
     await expect(z.set(inner({ text })), z.set(inner({ text, size: number.default(1) })));

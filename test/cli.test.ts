@@ -318,8 +318,8 @@ export const Labels = z.object({ label: z.string() }).catchall(z.object({ text: 
   assert.deepEqual(entries, [
     ['Kept  new.ts:2', '{"a":"a","undeclaredKey":1}', 'undeclared keys are now kept'],
     ['Dropped  new.ts:3', '{"b":"a","undeclaredKey":1}', 'undeclared keys are now dropped'],
-    ['Env  new.ts:4', '{"PORT":"a","undeclaredKey":" "}', 'undeclaredKey: " " is now ""'],
     ['Flags  new.ts:5', '{"flag":"a","undeclaredKey":{}}', 'undeclaredKey.on: true is now false'],
+    ['Env  new.ts:4', '{"PORT":"a","undeclaredKey":" "}', 'undeclaredKey: " " is now ""'],
     ['Points  new.ts:6', '{"point":"a","undeclaredKey":{}}', 'undeclaredKey.x: 1 is now 2', 'the same for undeclaredKey.y'],
     ['Labels  new.ts:7', '{"label":"a","undeclaredKey":{"text":"a","color":"a"}}', 'undeclaredKey.color: is now dropped'],
   ]);
