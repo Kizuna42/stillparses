@@ -44,11 +44,21 @@ interface Lazy {
   result: () => unknown;
 }
 
+/** The statements that did not end, by module. */
+export type Endless = Map<string, Set<number>>;
+let known: Endless = new Map();
+
+/** Says which statements of the modules that are defined next did not end before. More are added to them. */
+export function without(endless: Endless): void {
+  known = endless;
+}
+
 /** Runs a module the first time that it is asked for. */
 function lazily(definition: Record<string, () => unknown>): Lazy {
   const [path, run] = Object.entries(definition)[0]!;
   const isPackaged = path.includes('node_modules/');
-  const endless = new Set<number>();
+  const endless = known.get(path) ?? new Set<number>();
+  known.set(path, endless);
   let [begun, passed, isEarly, waits] = [false, false, false, false];
   let [result, ahead]: unknown[] = [];
   let next: Lazy | undefined;

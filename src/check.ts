@@ -12,7 +12,6 @@ import { together, type Constants } from './constants.ts';
 import { DERIVE, OTHERS, VAGUE } from './instrument.ts';
 import { keyOf, namesAround, type Name } from './pair.ts';
 import { run, type Stuck } from './run.ts';
-import { remade } from './show.ts';
 import { mentioned } from './stand-in.ts';
 
 /** Files that may hold schemas. */
@@ -226,7 +225,7 @@ export async function check(request: Request): Promise<Report> {
   const resources = { ...(await room([first, second], some.length)), readable };
   const nearby = Object.fromEntries(some.map((file) => [file, together(request.constants[file], [...reach.get(file)!].flatMap((one) => (one !== file && request.constants[one]) || []))]));
   const hopeless: string[] = [];
-  const pass = (one: Bundle, two: Bundle, wanted?: Record<string, string[]>, seed?: number) =>
+  const pass = (one: Bundle, two: Bundle, wanted?: Record<string, string[]>) =>
     run(
       {
         older: { main: one.main, libraries: one.libraries, versions: one.versions, files: inOrder(counterparts, one.imports) },
@@ -236,40 +235,13 @@ export async function check(request: Request): Promise<Report> {
         renamed,
         only: request.only,
         recorded: request.recorded,
-        // With a seed there are payloads to begin with, and these say most of it.
-        most: seed === undefined ? request.most : Math.min(request.most, 500),
+        most: request.most,
         wanted,
         hopeless,
-        seed,
       },
       resources,
       (done, total) => say('Comparing schemas: ' + done + ' of ' + total),
     );
-
-  /**
-   * Leaves out the results that only changed because another module took a random number first: with numbers of its own for
-   * each module, they are the same. A choice between a few values can also come out the same by chance, but hardly each time.
-   * This is only for changed results. A rejection hides what else is different, so to leave that out would hide it for good.
-   */
-  const settled = async (one: Bundle, two: Bundle, results: Result[]): Promise<Result[]> => {
-    let doubtful = new Map(results.map(({ schema, comparison }) => [keyOf(schema), comparison.findings.filter(({ kind }) => kind === 'changed')]));
-    for (const seed of [1, 2, 3, 4]) {
-      doubtful = new Map([...doubtful].filter(([, findings]) => findings.length));
-      if (!doubtful.size) return results;
-      const wanted = Object.fromEntries([...doubtful].map(([key, findings]) => [key, findings.map(({ payload }) => payload)]));
-      // What is known without this still counts.
-      const again = await pass(one, two, wanted, seed).catch(() => undefined);
-      const comparisons = new Map(again?.results.map(({ schema, comparison }) => [keyOf(schema), comparison]));
-      for (const [key, findings] of doubtful) {
-        const comparison = comparisons.get(key);
-        doubtful.set(key, findings.filter((finding) => comparison && isGone(finding, comparison)));
-      }
-    }
-    return results.map((result) => {
-      const gone = new Set(doubtful.get(keyOf(result.schema)));
-      return gone.size ? { ...result, comparison: { ...result.comparison, findings: result.comparison.findings.filter((one) => !gone.has(one)) } } : result;
-    });
-  };
 
   /** Compiles and compares both versions, and does so again if a module of a package fails when it is loaded, but without that. */
   const compared = async (suffix: string, real: ReadonlySet<string>, wanted?: Record<string, string[]>, ready?: [Bundle, Bundle]) => {
@@ -283,8 +255,7 @@ export async function check(request: Request): Promise<Report> {
         // What is wrong with a package matters if a schema got a stand-in for it. What was found first is behind the rest.
         const wanted = new Set([...outcome.foreign.map(({ from }) => from), ...outcome.results.flatMap(({ comparison }) => comparison.missing)]);
         const troubles = new Map([...one.refused, ...two.refused, ...[...unfit].reverse().map(([path, reason]) => [packageName(path) ?? path, reason] as const)]);
-        const results = outcome.shifted ? await settled(one, two, outcome.results) : outcome.results;
-        return { ...outcome, results, lost: [...outcome.lost, ...[...troubles].filter(([name]) => wanted.has(name)).map(([file, reason]) => ({ file, reason }))] };
+        return { ...outcome, lost: [...outcome.lost, ...[...troubles].filter(([name]) => wanted.has(name)).map(([file, reason]) => ({ file, reason }))] };
       }
       for (const { file, reason, older: isOlder } of outcome.unfit) {
         unfit.set(resolve((isOlder ? older : newer).root, file), reason);
@@ -373,12 +344,6 @@ export async function check(request: Request): Promise<Report> {
     report.ranges = rest.map((file) => ({ older: then(renamed[file] ?? file), newer: now(file) })).find(({ older, newer }) => older !== newer);
   }
   return report;
-}
-
-/** Whether another comparison, which began with the payload of a finding, does not have that any more. */
-function isGone({ kind, path, payload }: Finding, { findings, rejected, stopped }: Result['comparison']): boolean {
-  if (findings.some((one) => one.kind === kind && one.path === path)) return false;
-  return !stopped || (remade(payload).length > 0 && !rejected.includes(payload));
 }
 
 /**

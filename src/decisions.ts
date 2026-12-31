@@ -45,6 +45,11 @@ export function end(): void {
   isLoading = false;
 }
 
+/** Says that more modules come after all. */
+export function resume(): void {
+  isLoading = true;
+}
+
 /** Runs what has statements of its own, such as another module, in the middle of one. */
 export function apart<T>(run: () => T): T {
   return statements.run(fresh(), run);

@@ -784,15 +784,23 @@ test('a random number that is taken once, with other modules that take one befor
   }
 });
 
-test('a choice between a few values that is made once, after another module has taken a random number', () => {
-  const names = Array.from({ length: 12 }, (_, index) => 'n' + index);
-  const source = (other: string, before = '') => `import { z } from 'zod';\n${before}import { coins } from './coins';\nexport const A = z.object({ ${names.map((name, index) => `${name}: z.string().default(coins[${index}] ? 'a' : '${other}')`).join(', ')} });\n`;
-  const coins = { 'coins.ts': `export const coins = Array.from({ length: ${names.length} }, () => Math.random() < 0.5);\n` };
-  const salted = { 'salt.ts': 'export const salt = Math.random();\n' };
-  const changes = (other: string) => json(repository({ ...coins, 'b.ts': source('b') }, { ...salted, 'b.ts': source(other, "import './salt';\n") }), '--base', 'main').findings;
-  assert.deepEqual(changes('b'), []);
-  // Some of them come out the same in both versions by chance, but not all.
-  assert.ok(changes('c').length > names.length / 2);
+test('a change that has to do with a random number is not taken for chance', () => {
+  const source = (value: string, before = '') => `import { z } from 'zod';\n${before}const id = crypto.randomUUID(), coin = Math.random() < 0.5, [text, items] = [z.string(), z.array(z.number())];\nexport const A = ${value};\n`;
+  const changes = (older: string, newer: string) => json(repository({ 'b.ts': source(older) }, { 'salt.ts': 'Math.random();\n', 'b.ts': source(newer, "import './salt';\n") }), '--base', 'main').findings.map(({ kind, reason }) => kind + ' ' + reason);
+  // The key is another one each time.
+  const keyed = (n: number) => `z.object({ m: z.record(z.string(), z.number()).default({ [id]: ${n} }) })`;
+  assert.notDeepEqual(changes(keyed(1), keyed(2)), []);
+  // The value for one of the ways did change, and it can go the other way in the one that is looked at.
+  assert.equal(changes("text.default(coin ? 'a' : 'b')", "text.default(coin ? 'a' : 'c')").length, 1);
+  // Only one of the items is random.
+  assert.deepEqual(changes('items.transform((all) => [...all, id, 1])', 'items.transform((all) => [...all, id, 2])').filter((one) => one.endsWith('1 is now 2')), ['changed 1 is now 2']);
+});
+
+test('a statement that never ends is not waited for again to find out about random numbers', () => {
+  const source = "import { z } from 'zod';\nexport const A = z.string().default(crypto.randomUUID());\n";
+  const root = repository({ 'b.ts': source }, { 'salt.ts': 'Math.random();\nlet n = 0;\nwhile (true) n++;\n', 'b.ts': "import './salt';\n" + source });
+  // To wait for it as long as the first time would take too long, and then the default would be shown.
+  assert.deepEqual(json(root, '--base', 'main').findings, []);
 });
 
 test('modules that fail in part, for want of an environment or for another reason', () => {
