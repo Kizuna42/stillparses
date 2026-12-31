@@ -399,26 +399,53 @@ function together(parts: Statement['parts']): Asked | undefined {
 /** The statements that promises come from. */
 const promises = new WeakMap<object, Statement>();
 
-/** Takes what is about to be awaited. The promise itself stays as it is, as somebody may know it, or have put something on it. */
-function wait(value: unknown): unknown {
-  const statement = types.isPromise(value) ? promises.get(value) : undefined;
-  return statement ? waited(value, statement) : value;
+const statementOf = (value: unknown): Statement | undefined => (types.isPromise(value) ? promises.get(value) : undefined);
+
+/** What is awaited next. Nothing else runs before awaited() gives it back. */
+let coming: unknown;
+
+/** Takes what is about to be awaited. The await gets the promise itself, since it would go on a turn later with another one. */
+function wait(value: unknown): Statement | undefined {
+  coming = value;
+  return statementOf(value);
 }
 
-/** Only an await treats a promise with a then() of its own like the code itself does. */
-async function waited(value: unknown, statement: Statement): Promise<unknown> {
-  const item = await value;
-  return statement.first === undefined ? item : guess(statement.first, item);
+function awaited(): unknown {
+  const value = coming;
+  coming = undefined;
+  return value;
 }
 
-/** The same for one that a method is called on, unless it has methods of its own. */
-const waitOwner = (value: unknown): unknown => (types.isPromise(value) && value.then === Promise.prototype.then ? wait(value) : value);
+/** Takes what came of a promise. By now, the statement that it is from has asked for all that it depends on. */
+const waited = (statement: Statement | undefined, item: unknown): unknown => (statement?.first === undefined ? item : guess(statement.first, item));
 
-/** The same for a list of them. It is read once, and only by Promise.all() itself, which also takes care of an error in there. */
+/** Takes the place of a promise that somebody calls then() on, and passes that on to it at once. So it takes no longer, and a then() of its own is asked as well. */
+function passing(value: object, statement: Statement, thenOf: () => unknown): unknown {
+  // For everything else, it is the same as the promise. Promise.all() also looks at the constructor.
+  return Object.defineProperty(Object.setPrototypeOf(Promise.resolve(), value), 'then', {
+    get: () => {
+      const then = thenOf();
+      if (typeof then !== 'function') return then;
+      return (use: unknown, ...others: unknown[]) => then.call(value, (item: unknown) => (typeof use === 'function' ? use(waited(statement, item)) : waited(statement, item)), ...others);
+    },
+  });
+}
+
+/** Takes a promise that a method is called on, unless it has a then() of its own. */
+function waitOwner(value: unknown): unknown {
+  const { then } = Promise.prototype;
+  const statement = statementOf(value);
+  return statement && (value as Promise<unknown>).then === then ? passing(value as object, statement, () => then) : value;
+}
+
+/** Takes a list of them. It is read once, and only by Promise.all() itself, which also takes care of an error in there. */
 const waitEach = (value: unknown): unknown => (Array.isArray(value) ? eachWaited(value) : value);
 
 function* eachWaited(list: unknown[]): Generator<unknown> {
-  for (const one of list) yield wait(one);
+  for (const one of list) {
+    const statement = statementOf(one);
+    yield statement ? passing(one as object, statement, () => (one as Promise<unknown>).then) : one;
+  }
 }
 
 /**
@@ -465,4 +492,4 @@ function later(value: unknown, ...places: number[]): unknown {
 /** And for what such a function may have changed. */
 const changedLater = (value: unknown, ...places: number[]): unknown => changed(value, later(value, ...places));
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __lookName: lookName, __lookSpread: lookSpread, __count: count, __own: own, __assign: assign, __ownKeys: ownKeys, __lookKeys: lookKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __fields: fields, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __lookName: lookName, __lookSpread: lookSpread, __count: count, __own: own, __assign: assign, __ownKeys: ownKeys, __lookKeys: lookKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __fields: fields, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __awaited: awaited, __waited: waited, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });

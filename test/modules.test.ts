@@ -220,13 +220,14 @@ test('what functions do to a variable of the module when a package has a say in 
     alias: (most) => narrow(most) + 'const other = narrow;\nother();',
     instance: (most) => `let most = 100;\nclass Limits { narrow() { if (!flags.wide) most = ${most}; } }\nconst limits = new Limits();\nlimits.narrow();`,
     awaited: (most) => `const isWide = async () => { await null; return flags.wide; }, one = isWide(), two = isWide();\nconst [isOne] = await Promise.all([one]), most = await two.then((value) => value || isOne ? 100 : ${most});`,
+    passed: (most) => `const isWide = async () => { await null; return flags.wide; }, one = isWide();\nconst most = (await one.catch(() => false).finally(() => {})) ? 100 : ${most};`,
     rejected: (most) => `let most = 100;\nconst check = async () => { await null; flags.check('wide'); };\ntry { await check(); } catch { most = ${most}; }`,
   };
   const files = (most: number) => Object.fromEntries(Object.entries(cases).map(([name, make]) => [name + '.js', `import { z } from 'zod';\nimport { flags } from 'flag-kit';\n${make(most)}\nexport const ${name} = z.string().max(most);\n`]));
   const root = repository(files(9), files(5));
   const missing = json(root, '--base', 'main');
   assert.deepEqual([missing.findings, missing.notChecked.length], [[], 1]);
-  assert.match(missing.notChecked[0]!, /^Rules that use flag-kit, which is not installed: \w+, \w+, \w+ and 9 more$/);
+  assert.match(missing.notChecked[0]!, /^Rules that use flag-kit, which is not installed: \w+, \w+, \w+ and 10 more$/);
   put({ 'node_modules/flag-kit/index.js': kit }, root);
   const { findings, notChecked } = json(root, '--base', 'main');
   assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code).sort(), notChecked], [Object.keys(cases).map((name) => name + ' "aaaaaa"').sort(), []]);
