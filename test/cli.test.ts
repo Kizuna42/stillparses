@@ -527,6 +527,34 @@ test('a file that was moved, whether git has been told or not', () => {
   assert.deepEqual(brief(json(split, '--base', 'main')), ['rejected User models.ts:2  "aaaaaa"']);
 });
 
+test('a schema that is gone, and a new one in another file with the same name', () => {
+  for (const zod of ['zod', 'zod/v3']) {
+    const route = (method: string, schema: string) => `import { z } from '${zod}';\nconst bodySchema = ${schema};\nexport const ${method} = async (request: Request) => bodySchema.parse(await request.json());\n`;
+    const status = (choices: string) => `import { z } from '${zod}';\nexport const statusSchema = z.enum([${choices}]);\nexport const same = z.string();\n`;
+    const root = repository(
+      { 'api/avatar/route.ts': route('DELETE', 'z.object({ email: z.string() })'), 'posts.ts': status("'draft', 'published'") },
+      { 'api/avatar/route.ts': null, 'api/invoices/route.ts': route('POST', 'z.object({ customer: z.string(), amount: z.number() })'), 'posts.ts': `import { z } from '${zod}';\nexport const same = z.string();\n`, 'tickets.ts': status("'open', 'closed'").replace('same', 'other') },
+    );
+    const { code, out } = run(root, '--base', 'main');
+    assert.match(out, /Schemas that were removed or renamed: (?:bodySchema, statusSchema|statusSchema, bodySchema)\n/);
+    assert.deepEqual([code, json(root, '--base', 'main').findings], [0, []]);
+    // The schema is still there, but not under this name. This method returns the same one.
+    const alias = repository({ 'base.ts': status("'a'"), 'old.ts': `import { z } from '${zod}';\nimport { same } from './base';\nexport const bodySchema = same.openapi('Body');\n` }, { 'base.ts': status("'a'") + '\n', 'old.ts': null, 'new.ts': route('POST', 'z.object({ a: z.string() })') });
+    assert.deepEqual(json(alias, '--base', 'main').notChecked, ['Schemas that were removed or renamed: bodySchema']);
+    // One that has moved and changed is still found.
+    const moved = repository({ 'user.ts': route('POST', 'z.object({ a: z.string(), b: z.string() })') }, { 'user.ts': 'export {};\n', 'body.ts': route('POST', 'z.object({ a: z.string(), b: z.string(), c: z.string() })') });
+    assert.deepEqual(brief(json(moved, '--base', 'main')), ['rejected bodySchema body.ts:2 c {"a":"a","b":"a"}']);
+  }
+});
+
+test('a schema in another file that ends the process when it is read', () => {
+  const source = (most: number) => `import { z } from 'zod';\nexport const code = z.string().max(${most}).default(() => (process as any).reallyExit(3));\n`;
+  const more = (most: number) => `import { z } from 'zod';\nexport const more = z.string().max(${most});\n`;
+  const root = repository({ 'old.ts': source(9), 'more.ts': more(9) }, { 'old.ts': null, 'new.ts': source(5), 'more.ts': more(5) });
+  const result = json(root, '--base', 'main');
+  assert.deepEqual([brief(result), result.notChecked], [['rejected more more.ts:2  "aaaaaa"'], ['Schemas that could not be compared, because its process ran out of memory or crashed: code']]);
+});
+
 test('links, submodules, and names with a space', () => {
   const files = (most: number): Files => ({ 'shared/my limits.ts': 'export const MAX = ' + most + ';\n' });
   const schema = (from: string) => "import { z } from 'zod';\nimport { MAX } from '" + from + "/my limits';\nexport const a = z.string().max(MAX);\n";
@@ -641,6 +669,54 @@ test('aliases that a tsconfig.json gets from a package or from a file that git i
   put({ 'base.json': paths(here), 'src/name.ts': schema + '// Changed\n' }, linked);
   run(linked, '--base', 'HEAD');
   assert.deepEqual(readdirSync(join(linked, 'shared')), ['a.ts']);
+});
+
+test('an alias that names a file that git ignores first', () => {
+  const schema = "import { z } from 'zod';\nimport { most } from '~/limits';\nexport const Name = z.string().max(most);\n";
+  const limit = (most: number) => 'export const most = ' + most + ';\n';
+  const paths = (...targets: string[]) => JSON.stringify({ compilerOptions: { paths: { '~/*': targets } } });
+  const [both, one] = [['${configDir}/.gen/*', '${configDir}/src/*'], ['${configDir}/src/*']];
+  /** A project for each place that can have the paths. */
+  const start = (before: string[], after: string[], newer: Files = {}) => {
+    const configs = (targets: string[]): Files => ({
+      'own/tsconfig.json': paths(...targets), 'base/tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: './src', paths: { '~/*': targets.map((target) => target.replace('${configDir}', '..')) } } }),
+      'local/base.json': paths(...targets), 'referred/tsconfig.app.json': paths(...targets), 'packages/config/base.json': paths(...targets),
+    });
+    const extending = (path: string) => JSON.stringify({ extends: path });
+    const fixed = { 'local/tsconfig.json': extending('./base.json'), 'referred/tsconfig.json': '{"references":[{"path":"./tsconfig.app.json"}]}', 'packaged/tsconfig.json': extending('@acme/config/base.json'), 'packages/config/package.json': '{"name":"@acme/config"}' };
+    const root = repository({ '.gitignore': 'node_modules\n.gen\n', ...fixed, ...configs(before), ...Object.assign({}, ...apps.map((app) => prefixed(app, { 'src/name.ts': schema, 'src/limits.ts': limit(9) }))) }, { ...configs(after), ...newer });
+    mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+    symlinkSync(join(realpathSync.native(root), 'packages/config'), join(root, 'node_modules/@acme/config'), 'junction');
+    return put(Object.fromEntries(apps.flatMap((app) => [[app + '/src/name.ts', schema + '// Changed\n'], [app + '/.gen/limits.ts', limit(5)]])), root);
+  };
+  const apps = ['own', 'base', 'local', 'referred', 'packaged'];
+  const found = (root: string, ...args: string[]) => json(root, ...args).findings.map(({ file, code }) => file + ' ' + code).sort();
+  const every = apps.map((app) => app + '/src/name.ts "aaaaaa"').sort();
+
+  // Nothing has changed, and between two commits it is the same.
+  const same = start(both, both);
+  assert.deepEqual(found(same, '--base', 'main'), []);
+  git(same, 'commit', '-qam', 'two');
+  assert.deepEqual(found(same, 'main..change'), []);
+  // Each version has its own paths.
+  const changed = start(one, both);
+  assert.deepEqual(found(changed, '--base', 'main'), every);
+  git(changed, 'commit', '-qam', 'two');
+  assert.deepEqual(found(changed, 'main..change'), every);
+
+  // These two only exist in the generated file, or in a package that was installed.
+  const outside = repository({ '.gitignore': 'node_modules\n.gen\n', 'generated/tsconfig.json': '{"extends":"./.gen/tsconfig.json"}', 'installed/tsconfig.json': '{"extends":"@corp/tsconfig/base.json"}', ...prefixed('generated', { 'src/name.ts': schema, 'src/limits.ts': limit(9) }), ...prefixed('installed', { 'src/name.ts': schema, 'src/limits.ts': limit(9) }) }, {
+    'generated/.gen/tsconfig.json': paths('./*', '../src/*'), 'node_modules/@corp/tsconfig/package.json': '{"name":"@corp/tsconfig"}', 'node_modules/@corp/tsconfig/base.json': paths(...both),
+    ...Object.fromEntries(['generated', 'installed'].flatMap((app) => [[app + '/src/name.ts', schema + '// Changed\n'], [app + '/.gen/limits.ts', limit(5)]])),
+  });
+  assert.deepEqual(found(outside, '--base', 'main'), []);
+
+  // A file that is new, and that git does not ignore, is a change.
+  const added = repository({ 'tsconfig.json': paths('./first/*', './src/*'), 'src/name.ts': schema, 'src/limits.ts': limit(9) }, { 'src/name.ts': schema + '// Changed\n', 'first/limits.ts': limit(5) });
+  assert.deepEqual(found(added, '--base', 'main'), ['src/name.ts "aaaaaa"']);
+  // For a package of the workspace, its source is used and not what was built from it.
+  const built = repository({ '.gitignore': 'node_modules\ndist\n', 'package.json': '{"workspaces":["packages/*"]}', 'packages/limits/package.json': '{"name":"@acme/limits"}', 'packages/limits/src/index.ts': limit(9), 'tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@acme/*': ['./packages/*/dist', './packages/*/src'] } } }), 'src/name.ts': schema.replace('~/', '@acme/') }, { 'src/name.ts': schema.replace('~/', '@acme/') + '// Changed\n', 'packages/limits/dist/index.js': limit(5) });
+  assert.deepEqual(found(built, '--base', 'main'), []);
 });
 
 test('a package of the workspace that only an installation leads to', () => {
