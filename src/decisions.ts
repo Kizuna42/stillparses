@@ -248,13 +248,20 @@ function ownKeys(value: unknown): unknown {
 }
 
 /**
- * The same for what an object is made of. A stand-in among its names does not show when something looks for another one, so
- * that counts as a question.
+ * Takes the names and values that Object.fromEntries() makes an object of. A stand-in among the names does not show when
+ * something looks for another one, so that counts as a question. Each pair is read when its turn comes, as it may be
+ * another one after that.
  */
 function lookKeys(value: unknown): unknown {
-  const items = all(look(value));
-  if (!Array.isArray(items) || !items.some((one) => Array.isArray(one) && labelOf(one[0]) !== undefined)) return items;
-  return items.map((one) => (Array.isArray(one) ? [look(one[0]), ...one.slice(1)] : one));
+  const pairs = look(value);
+  return typeof pairs === 'object' && pairs !== null && Symbol.iterator in pairs ? eachLooked(pairs as Iterable<unknown>) : pairs;
+}
+
+function* eachLooked(pairs: Iterable<unknown>): Generator<unknown> {
+  for (const one of pairs) {
+    const pair = look(one) as unknown[];
+    yield (typeof pair === 'object' && pair !== null) || typeof pair === 'function' ? [look(pair[0]), pair[1]] : pair;
+  }
 }
 
 /**

@@ -332,6 +332,8 @@ const PAIRS = Object.fromEntries([[Role.User, 1], [Role.Admin, ${most}]]);
 export const pairs = z.string().transform((one) => PAIRS[one] ?? 0);
 const COPY = Object.fromEntries(new Map([[Role.User, 1], [Role.Admin, ${most}]]));
 export const copy = z.string().transform((one) => COPY[one] ?? 0);
+const CHOSEN = Object.fromEntries([Role.User === 'user' ? ['admin', ${most}] : ['admin', 1]]);
+export const chosen = z.string().transform((one) => CHOSEN[one] ?? 0);
 const ALLOWED = { [Role.User]: ['read'], [Role.Admin]: ['read', 'write${most}'] };
 export const allowed = z.object({ role, action: z.enum(['read', 'write9', 'write5']) }).refine((one) => ALLOWED[one.role]?.includes(one.action));
 const map = new Map([[Role.User, 1], [Role.Admin, ${most}]]);
@@ -352,12 +354,12 @@ export const fields = z.object({ [Role.User]: z.string(), name: z.string().max($
     const root = repository(files(9), files(5));
     const missing = json(root, '--base', 'main');
     assert.deepEqual(brief(missing), ['rejected fields b.js:7 name {"name":"aaaaaa"}', 'rejected plain b.js:6  "aaaaaa"']);
-    // All ten of the first file, and two of the other one.
-    assert.deepEqual(missing.notChecked, ['Rules that use shop-kit, which is not installed: seats, named, nested and 9 more']);
+    // All eleven of the first file, and two of the other one.
+    assert.deepEqual(missing.notChecked, ['Rules that use shop-kit, which is not installed: seats, named, nested and 10 more']);
     put({ 'node_modules/shop-kit/index.js': "exports.Role = { User: 'user', Admin: 'admin' };\n" }, root);
     const { findings, notChecked } = json(root, '--base', 'main');
     assert.deepEqual([findings.map(({ kind, schema, code }) => [kind, schema, code].join(' ')).sort(), notChecked], [[
-      'changed copy "admin"', 'changed inMap "admin"', 'changed inside "admin"', 'changed level "admin"', 'changed nested "admin"', 'changed pairs "admin"', 'changed written "admin"',
+      'changed chosen "admin"', 'changed copy "admin"', 'changed inMap "admin"', 'changed inside "admin"', 'changed level "admin"', 'changed nested "admin"', 'changed pairs "admin"', 'changed written "admin"',
       'rejected allowed {"role":"admin","action":"write9"}', 'rejected fields {"user":"a","name":"aaaaaa"}', 'rejected named 6', 'rejected plain "aaaaaa"', 'rejected seats 6',
     ], []]);
   }

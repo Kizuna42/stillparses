@@ -239,6 +239,9 @@ held.n++;
 let times = 0;
 const z = { enum: (all) => all }, once = { get [Symbol.iterator]() { const at = ++times; return function* () { yield at; yield this === once; }; } };
 export const choices = z.enum(['a', ...once]);
+const read = [], entry = (name, value) => ({ get 0() { read.push(name); return name; }, get 1() { read.push(value); return value; } });
+function* pairs() { const pair = ['a', 1]; yield pair; pair[0] = 'b'; pair[1] = 2; yield pair; yield entry('c', 3); read.push('end'); }
+export const made = [Object.fromEntries(pairs()), read];
 class Money {
   #cents;
   constructor(cents) { this.#cents = cents; }
@@ -249,7 +252,7 @@ export const next = ids.next, seen = reads, none = Money.of(null), some = Money.
 export const first = undefined || null || 0 || 'first', second = undefined ?? (null ?? 'second'), both = (1 && 0) || (2 && 'both');
 ` });
   assert.deepEqual(failures, []);
-  assert.deepEqual(Object.fromEntries(Object.entries(exports).map(([name, value]) => [name, actual(value)])), { choices: ['a', 1, true], next: 2, seen: 1, none: 0, some: 5, more: 8, first: 'first', second: 'second', both: 'both' });
+  assert.deepEqual(Object.fromEntries(Object.entries(exports).map(([name, value]) => [name, actual(value)])), { choices: ['a', 1, true], made: [{ a: 1, b: 2, c: 3 }, ['c', 3, 'end']], next: 2, seen: 1, none: 0, some: 5, more: 8, first: 'first', second: 'second', both: 'both' });
 });
 
 test('a module that is asked for a value before it has run goes on first', async () => {
