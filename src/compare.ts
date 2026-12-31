@@ -24,6 +24,8 @@ export interface Finding {
   short: string;
   /** Packages that were loaded, but whose rules this one does without. See joined() in check.ts. */
   missing?: string[];
+  /** See Note in look.ts. */
+  open?: boolean | undefined;
 }
 
 export interface Comparison {
@@ -129,6 +131,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
       there: show(note.there),
       payload: visible(show(payload)),
       short: visible(showShort(payload)),
+      ...(note.open && { open: true }),
     });
   }
   const missing = [...new Set([...readers[0].standIns, ...readers[1].standIns, ...touched])];

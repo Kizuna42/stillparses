@@ -307,7 +307,8 @@ export class Reader {
       originals.set(def, { all, sizes });
       def.checks = checks;
       for (const key of unknown) def[key] = null;
-      doubts.push({ last: ALWAYS, rule: undefined });
+      const gone = [...all.filter((check) => !checks.includes(check)), ...unknown.map((key) => ({ [key]: sizes[SIZES.indexOf(key)] }))];
+      doubts.push(...gone.map((definition) => ({ last: ALWAYS, rule: undefined, definition })));
     }
     const guesses = this.#makers(def);
     const own = def.typeName === 'ZodDefault' ? { defaultValue: attempt(def.defaultValue) } : { ...def, type: 0, ...Object.fromEntries(SIZES.map((key) => [key, 0])) };
