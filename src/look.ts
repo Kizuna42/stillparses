@@ -139,18 +139,36 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
 /** What an issue has that depends on the payload, or that is given elsewhere. */
 const NOT_RULE = new Set('path message input received keys there fatal unionErrors errors issues'.split(' '));
 
+/** Issues of Zod 3 that do not have everything the rule goes by, such as the pattern or the version of an address. */
+const VAGUE = /^(?:regex|ip|cidr|datetime|time|jwt)$/;
+
 /**
  * Describes the rule behind an issue, so that two of them can be told apart even if their messages are the same. There is
- * no description if only a function knows what it wants, or for a pattern in Zod 3, which does not say which one it was.
+ * no description if the issue does not say everything about the rule, or if only a function knows what it wants.
  */
 function ruleOf(issue: Issue): string | undefined {
-  if (issue.rule !== undefined || issue.code === 'custom' || issue.code === 'threw' || issue.validation === 'regex') return undefined;
-  const own = Object.entries(issue).filter(([key, value]) => !NOT_RULE.has(key) && value !== undefined).sort(([a], [b]) => (a < b ? -1 : 1));
+  try {
+    return described(issue);
+  } catch {
+    // A transform can add an issue of any shape.
+    return undefined;
+  }
+}
+
+function described(issue: Issue): string | undefined {
+  const { code, path, rule, validation, unionErrors, errors, issues } = issue;
+  if (rule !== undefined || code === 'custom' || code === 'threw' || VAGUE.test(String(validation))) return undefined;
+  // Zod 4 says which format it is, but only a pattern, a prefix or a suffix says all about it.
+  if (code === 'invalid_format' && (issue.includes !== undefined || !(issue.pattern ?? issue.prefix ?? issue.suffix))) return undefined;
   // What the options of a union say, or the key of a record. In Zod 3, their paths begin at the payload.
-  const nested = [...((issue.unionErrors as { issues: Issue[] }[] | undefined)?.map(({ issues }) => issues.map((one) => ({ ...one, path: one.path.slice(issue.path.length) }))) ?? []), ...((issue.errors as Issue[][] | undefined) ?? []), (issue.issues as Issue[] | undefined) ?? []];
-  const inner = nested.map((issues) => issues.map((one) => [one.path.map(String), ruleOf(one)] as const));
-  if (inner.flat().some(([, rule]) => rule === undefined)) return undefined;
-  return show([Object.fromEntries(own), inner]);
+  const nested = [
+    ...((unionErrors as { issues: Issue[] }[] | undefined)?.map((one) => one.issues.map((inner) => ({ ...inner, path: inner.path.slice(path.length) }))) ?? []),
+    ...((errors as Issue[][] | undefined) ?? []),
+    ...(issues ? [issues as Issue[]] : []),
+  ].map((some) => some.map((one) => [one.path.map(String), described(one)] as const));
+  if ((code === 'invalid_union' && !nested.length) || nested.flat().some(([, one]) => one === undefined)) return undefined;
+  const own = Object.entries(issue).filter(([key, value]) => !NOT_RULE.has(key) && value !== undefined).sort(([a], [b]) => (a < b ? -1 : 1));
+  return show([Object.fromEntries(own), nested]);
 }
 
 /** Whether a schema gives all the values that it accepts. */

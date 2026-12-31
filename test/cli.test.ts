@@ -173,6 +173,32 @@ export const Names = z.object({ first: ${text('.refine((s) => s.length >= 3)')},
   }
 });
 
+test('what little is known of a rule does not get in the way', () => {
+  const entries = (root: string) => run(root, 'old.ts', 'new.ts').out.split('\n\n').slice(1, -1).map((entry) => entry.split('\n').slice(2).map((line) => line.trim()));
+  for (const zod of ['zod', 'zod/v3']) {
+    const ip = (version: number) => (zod === 'zod' ? `z.jwt({ alg: 'HS${version}56' })` : `z.string().ip({ version: 'v${version}' })`);
+    const source = (isNew: boolean) => `import { z } from '${zod}';
+const text = z.string();
+const Json = ${isNew ? 'z.number()' : 'z.any()'};
+export const One = z.object({ from: ${isNew ? ip(4) : 'text'} });
+export const Other = z.object({ from: ${isNew ? ip(6) : 'text'}, title: text });
+export const Run = z.object({ meta: Json.optional(), extra: z.record(text, Json) });
+export const Odd = z.object({ list: text${isNew ? ".transform((value, context) => { context.addIssue({ code: 'invalid_union', errors: [{ code: 'custom', path: [], message: 'a' }], message: 'Not a list' }); return z.NEVER; })" : ''} });
+`;
+    const found = entries(installZod(put({ 'old.ts': source(false), 'new.ts': source(true) })));
+    assert.deepEqual(found.filter(([reason]) => /^(?:from|list)/.test(reason!)), [[zod === 'zod' ? 'from: Invalid JWT' : 'from: Invalid ip', 'also rejected in Other'], ['list: Not a list']], zod);
+    assert.equal(found.filter(([reason]) => /^(?:meta|extra)/.test(reason!)).length, 1, zod);
+  }
+  // An error is the same for all schemas, whatever the rest of the payload is.
+  const source = (zod: string) => `import { z } from '${zod}';
+const top = (text: string, context: any) => { if (context.path.length === 0) context.addIssue({ code: 'custom', message: 'top' }); };
+export const one = z.object({ name: z.string().superRefine(top) });
+export const other = z.object({ title: z.string().superRefine(top), n: z.string() });
+`;
+  const errors = entries(installZod(put({ 'old.ts': source('zod/v3'), 'new.ts': source('zod') }))).filter(([reason]) => reason!.startsWith('threw TypeError'));
+  assert.deepEqual(errors.map(([, ...more]) => more), [['also rejected in other']]);
+});
+
 test('a payload that would fill the screen is cut in the text', () => {
   const source = (kind: string) => "import { z } from 'zod';\nconst names = [...Array(400)].map((_, index) => 'field' + index);\nexport const wide = z.object({ ...Object.fromEntries(names.map((name) => [name, z.string()])), last: z." + kind + ' });\n';
   const root = installZod(put({ 'old.ts': source('string()'), 'new.ts': source('string().max(5)') }));

@@ -22,9 +22,13 @@ export function troubles(checked: Checked[]): Trouble[] {
   const all = checked.flatMap(({ schema, through, upgraded, untouched, comparison: { findings, missing } }) => findings.map((finding): Trouble => ({ ...finding, schema, through, upgraded, untouched, missing: together(missing, finding), fields: [], also: [] })));
   // A change is easiest to understand in the file that has it, and in a short payload.
   all.sort((a, b) => +(a.through.length > 0) - +(b.through.length > 0) || a.short.length - b.short.length || (keyOf(a.schema) < keyOf(b.schema) ? -1 : 1));
-  // The message does not always say which values are gone, or which rule it comes from. If the rule is not known, then all that
-  // several places have in common is what happens to this value.
-  const causeOf = ({ values, rule, there }: Trouble) => JSON.stringify([[...values].sort(), rule === undefined ? { there } : rule]);
+  // The message does not always say which values are gone, or which rule it comes from. If the rule is not known, all that several
+  // places have in common is what happens to this value.
+  const causeOf = ({ values, rule, there, path, reason }: Trouble) => {
+    // No data has undefined in a list or a record, so it is no difference that an optional field accepts it. An error is about all of the payload.
+    const gone = values.filter((value) => value !== 'undefined' || !/(?:\[\d*\]|\*)$/.test(path)).sort();
+    return JSON.stringify([gone, rule ?? { there: reason.startsWith('threw ') ? '' : there }]);
+  };
   // The same value has the same trouble in a field of the same name, usually because schemas share a part.
   const shared = grouped(all, (one) => [one.kind, one.reason, /[^.[\]]*(?:\[\]|\.\*)*$/.exec(one.path)![0], one.there, causeOf(one)]);
   // Or it has it in several fields of a schema.

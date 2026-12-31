@@ -16,7 +16,7 @@ export interface Finding {
   reason: string;
   /** The values that are not one of the choices, or the types that are wrong. The first is the one in the payload. */
   values: string[];
-  /** Which rule rejects it. Undefined if that is not known, as for a function. Empty if the result changed. */
+  /** Which rule rejects it. Undefined if that is not known, as for a function. See ruleOf() in look.ts. Empty if the result changed. */
   rule?: string | undefined;
   /** What the payload has in that place. */
   there: string;
