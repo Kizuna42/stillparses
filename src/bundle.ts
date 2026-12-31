@@ -189,6 +189,15 @@ async function attempt(tree: Tree, outdir: string, real: ReadonlySet<string>, ev
   }
 }
 
+/** Whether the tsconfig.json of a file asks for the older kind of decorators. esbuild knows, but not for a path that a plugin has found. */
+async function hasOlderDecorators(path: string): Promise<boolean> {
+  if (!/@\w/.test(await readFile(path, 'utf8').catch(() => ''))) return false;
+  const example: Plugin = { name: 'example', setup: (esbuild) => esbuild.onLoad({ filter: /.*/ }, () => ({ contents: '@a class B {}', loader: 'ts' })) };
+  // This fails if the tsconfig.json is not JSON.
+  const result = await build({ entryPoints: [path], write: false, logLevel: 'silent', target: 'esnext', plugins: [example] }).catch(() => undefined);
+  return result !== undefined && !result.outputFiles[0]!.text.includes('@a');
+}
+
 /** Makes both versions of Zod prepare the messages that they are given. See messages() in stand-in.ts. */
 function prepared(zod: string): string {
   return zod
@@ -219,7 +228,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
         if (request.pluginData === PASS || request.namespace === 'zod') return undefined;
         // Files next to each other tend to import the same things.
         const importer = own(tree, request.importer) ?? '';
-        const key = [request.path, request.resolveDir, request.kind, result.loose.has(importer) ? importer : ''].join('\0');
+        const key = [request.path, request.resolveDir, request.kind, request.namespace, result.loose.has(importer) ? importer : ''].join('\0');
         if (!known.has(key)) known.set(key, find(esbuild, request));
         return known.get(key);
       });
@@ -272,7 +281,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     },
   };
 
-  async function find(esbuild: PluginBuild, { path, importer, resolveDir, kind }: OnResolveArgs): Promise<OnResolveResult | undefined> {
+  async function find(esbuild: PluginBuild, { path, importer, namespace, resolveDir, kind }: OnResolveArgs): Promise<OnResolveResult | undefined> {
     const packaged = packageAt(importer);
     if (packaged && path.startsWith('.') && !damaged.has(packaged)) return undefined;
     const imported = { resolveDir, kind, pluginData: PASS };
@@ -287,7 +296,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     if (/^(?:data|https?):|\?/.test(path)) return standIn(path);
     // The network is out of bounds, and so is everything else that reaches out of the process.
     if (isBuiltin(path)) return OUTSIDE.test(path) ? standIn(path) : { path, namespace: 'builtin' };
-    if (ZOD.test(path)) return zod(esbuild, path, resolveDir);
+    if (ZOD.test(path)) return (await zod(esbuild, path, resolveDir)) ?? (namespace === 'broken' ? standIn(path) : { errors: [{ text: 'Zod has no module called ' + path }] });
     if (/^(?:server-only|client-only)$/.test(path)) return standIn(path);
     if (path === '@hono/zod-openapi') return { path, namespace: 'hono' };
 
@@ -311,13 +320,21 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     // workspace that has been built it finds the output of the build, which may be old, and which only one version has.
     // There is an error but also a path if a package.json or a tsconfig.json around the file is not JSON.
     const file = !found.path || found.external ? undefined : own(tree, found.path);
+    // tsc without an outDir writes next to the source, which is what TypeScript means by the name of the output.
+    const written = file && !inside ? writtenAs(files, file) : undefined;
+    if (written) {
+      const path = join(tree.root, written);
+      if (await hasOlderDecorators(path)) result.decorated.add(written);
+      return special(importer, written) ?? { path };
+    }
     if (file && !ignored && !((inside || other) && (OUTPUT.test(file) || !files.has(file)))) return special(importer, file) ?? (!source(file) ? standIn(path) : found.errors.length ? { path: found.path } : undefined);
     if (inside) return special(importer, own(tree, inside)) ?? { path: inside };
     const installed = other ?? ignored ?? (await esbuild.resolve(path, { ...imported, resolveDir: mirrored(resolveDir, !path.startsWith('.')) }));
     if (!installed.path || installed.external) return standIn(name);
     const usable = { ...installed, errors: [] };
     // Generated code is often not under version control, and only there in the working tree. Both versions use that.
-    const generated = own({ ...tree, root: tree.installed }, installed.path);
+    const present = own({ ...tree, root: tree.installed }, installed.path);
+    const generated = present && (writtenAs(files, present) ?? present);
     // If not even the tsconfig.json is under version control, only the working tree knows the aliases. The file is still that of this version.
     if (generated && files.has(generated)) return special(importer, generated) ?? (source(generated) ? { path: join(tree.root, generated) } : standIn(path));
     if (result.unfit.has(installed.path)) result.refused.set(generated ?? name, result.unfit.get(installed.path)!);
@@ -365,7 +382,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     return [place, root];
   }
 
-  async function zod(esbuild: PluginBuild, path: string, resolveDir: string): Promise<OnResolveResult> {
+  async function zod(esbuild: PluginBuild, path: string, resolveDir: string): Promise<OnResolveResult | undefined> {
     const options = { kind: 'import-statement', pluginData: PASS } as const;
     const near = mirrored(resolveDir);
     const others = tree.lender ? lent(resolveDir, tree.lender).filter((place) => place !== near) : [];
@@ -383,7 +400,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
       if (!libraries.has(found.path)) libraries.set(found.path, 'zod' + libraries.size);
       return { path: libraries.get(found.path)!, namespace: 'zod' };
     }
-    throw new Error('Zod has no module called ' + path);
+    return undefined;
   }
 }
 
@@ -568,13 +585,19 @@ class Workspace {
       // src/types can also be folders of their own.
       const built = target.replace(/^(?:\.\/)?(?:dist|build|lib|out)\//, '');
       for (const candidate of [target, 'src/' + target, 'src/' + built, 'src/' + built.replace(/^(?:esm|cjs|types)\//, ''), built]) {
-        const file = sourceFile(join(directory, candidate));
+        const file = this.#source(join(directory, candidate));
         // One that is not under version control has been built, some time ago, from one that is.
         if (file && this.#files.has(own(this.#tree, file) ?? '')) return file;
         output ??= file;
       }
     }
     return output;
+  }
+
+  /** The file that a path stands for. One that is not under version control may be an old build of one that is. */
+  #source(path: string): string | undefined {
+    const found = sourceFiles(path);
+    return found.find((file) => this.#files.has(own(this.#tree, file) ?? '')) ?? found[0];
   }
 
   #around(directory: string): Package | undefined {
@@ -592,7 +615,7 @@ class Workspace {
       if (!config) continue;
       for (const { path: other } of config.references ?? []) {
         const { targets } = this.#aliases(join(here, other, other.endsWith('.json') ? '' : 'tsconfig.json'));
-        const file = targets(path).flat().map(sourceFile).find((one) => one);
+        const file = targets(path).flat().map((one) => this.#source(one)).find((one) => one);
         if (file) return file;
       }
       return undefined;
@@ -876,8 +899,16 @@ function* targets(value: unknown): Generator<string> {
   }
 }
 
-function sourceFile(path: string): string | undefined {
+/** The files that there are for a path, the best one first. */
+function sourceFiles(path: string): string[] {
   const bare = path.replace(/(?:\.d)?\.[cm]?[jt]sx?$/, '');
-  const candidates = [path, ...['.ts', '.tsx', '.mts', '/index.ts', '/index.tsx', '.js', '.mjs', '/index.js'].map((end) => bare + end)];
-  return candidates.find((file) => SOURCE.test(file) && !/\.d\.[cm]?ts$/.test(file) && isFile(file));
+  const candidates = [path, ...['.ts', '.tsx', '.mts', '.cts', '/index.ts', '/index.tsx', '.js', '.mjs', '/index.js'].map((end) => bare + end)];
+  return candidates.filter((file) => SOURCE.test(file) && !/\.d\.[cm]?ts$/.test(file) && isFile(file));
+}
+
+/** The file under version control that one which is not was built from. Without the built one, esbuild would find the same. */
+function writtenAs(files: ReadonlySet<string>, file: string): string | undefined {
+  const [, start, kind] = /^(.*\.)([cm]?)jsx?$/.exec(file) ?? [];
+  if (start === undefined || files.has(file)) return undefined;
+  return (kind ? [kind + 'ts'] : ['ts', 'tsx']).map((end) => start + end).find((one) => files.has(one));
 }

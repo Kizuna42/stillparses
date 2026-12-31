@@ -14,8 +14,8 @@ export interface Named extends Name {
   hash: string;
   /** Whether a variable holds it. If not, it is a copy of a schema that stands somewhere in the code. */
   own?: boolean;
-  /** The functions in it, and the values that these use. */
-  code?: () => unknown[];
+  /** The functions in it, and the values that these use. null if this is just another name, which knows nothing about them. */
+  code?: (() => unknown[]) | null;
 }
 
 export function keyOf({ file, name, line, id = '' }: Name): string {
@@ -71,11 +71,13 @@ export async function pair(
 
   // A schema that moved to another file, if there can be no doubt about it. A name such as router.route.body only says where
   // a schema stands, so that one has to be the same schema. Any other name can be one that many files use, such as bodySchema.
-  const [away, arrived] = left.map((some) => groups(some, ({ name, hash }) => (name.includes('.') ? name + ' ' + hash : name))) as [Map<string, Named[]>, Map<string, Named[]>];
+  // And "default" says nothing about a schema that has a name as well.
+  const first = new Set([older, newer].flatMap(once));
+  const [away, arrived] = left.map((some) => groups(some.filter((one) => one.name !== 'default' || first.has(one)), ({ name, hash }) => (name.includes('.') ? name + ' ' + hash : name))) as [Map<string, Named[]>, Map<string, Named[]>];
   /** Those that only have the name in common. They are listed even if the same schema has another name as well. */
   const strangers = new Set<Named>();
-  for (const [name, all] of away) {
-    const those = arrived.get(name) ?? [];
+  for (const [name, some] of away) {
+    const [all, those] = [once(some), once(arrived.get(name) ?? [])];
     // A package can hold several builds of one schema. Each belongs to the one in a file whose name only has another hash.
     const isBuilt = all.length > 1 || those.length > 1;
     const buildOf = ({ file }: Named) => (isBuilt ? HASHED.exec(file)?.slice(1).join() : '') ?? file;
@@ -83,7 +85,8 @@ export async function pair(
     for (const [build, ones] of groups(all, buildOf)) {
       const [[one, ...others], [two, ...more]] = [ones, now.get(build) ?? []];
       if (!one || !two || others.length || more.length) continue;
-      if (one.hash === two.hash || (await isAlike(one, two))) pairs.push([one, two]);
+      // The source of another name is only a name.
+      if ((one.hash === two.hash && one.code !== null) || (await isAlike(one, two))) pairs.push([one, two]);
       else strangers.add(one).add(two);
     }
   }
@@ -98,8 +101,14 @@ export async function pair(
     return true;
   });
   const taken = new Set(pairs.map(([, two]) => two.schema));
-  const [gone, added] = [[...left[0], ...alone[0]].filter((one) => strangers.has(one) || !known.has(one.schema)), [...left[1], ...alone[1]].filter((one) => strangers.has(one) || !taken.has(one.schema))].map((some) => [...new Map(some.map((one) => [one.schema, one])).values()]) as [Named[], Named[]];
+  const [gone, added] = [[...left[0], ...alone[0]].filter((one) => strangers.has(one) || !known.has(one.schema)), [...left[1], ...alone[1]].filter((one) => strangers.has(one) || !taken.has(one.schema))].map(once) as [Named[], Named[]];
   return { pairs: unique, gone, added };
+}
+
+/** Each schema by the first of its names. */
+function once(some: Named[]): Named[] {
+  const known = new Set<Schema>();
+  return some.filter(({ schema }) => !known.has(schema) && known.add(schema));
 }
 
 function groups<T>(items: T[], keyOf: (item: T) => string): Map<string, T[]> {
