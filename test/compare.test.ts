@@ -111,6 +111,104 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(z.literal(1).transform((amount: number) => new one(amount)), z.literal(1).transform((amount: number) => new two(amount + 1)), ['changed', '', '1', /^Money2 {"amount":1} is now Money3 {"amount":2}$/]);
   });
 
+  // Each of them makes a result of the same fields that is not a plain object.
+  class User { constructor(fields: object) { Object.assign(this, fields); } }
+  const holders: [string, (user: any) => unknown][] = [
+    ['a Map', (user) => z.array(user).transform((all: any[]) => new Map(all.map((one) => [one.id, one])))],
+    ['a Set', (user) => user.transform((one: object) => ({ all: new Set([one]) }))],
+    ['an instance', (user) => user.transform((one: object) => new User(one))],
+    ['instances in a Map', (user) => z.array(user).transform((all: any[]) => new Map(all.map((one) => [one.id, new User(one)])))],
+    ['z.map()', (user) => z.map(z.string(), user.refine(() => true))],
+    ['the keys of z.map()', (user) => z.map(user.refine(() => true), z.string())],
+    ['z.set()', (user) => z.set(user.refine(() => true))],
+  ];
+  for (const [name, hold] of holders) {
+    const changes = async (older: unknown, newer: unknown) => (await run(hold(older), hold(newer))).findings.filter(({ kind }) => kind === 'changed').map(({ reason }) => reason).join();
+    const reasons = (older: object, newer: object) => changes(z.object(older), z.object(newer));
+
+    test(version + ': fields in another order, or more of them, in ' + name, async () => {
+      const [id, text, role] = [z.string(), z.string(), z.string().default('user')];
+      assert.equal(await reasons({ id, text }, { text, id }), '');
+      assert.equal(await reasons({ id }, { id, role }), '');
+      const copied = z.object({ id, note: z.string().optional() }).transform(({ id, note }: any) => ({ id, note }));
+      assert.equal(await changes(z.object({ id }), copied), '');
+    });
+
+    test(version + ': a real change in ' + name, async () => {
+      const id = z.string();
+      assert.match(await reasons({ id, role: z.string().default('user') }, { id, role: z.string().default('guest') }), /"user".* is now .*"guest"/);
+      assert.match(await reasons({ id, text: z.string() }, { id }), /is now/);
+      assert.match(await reasons({ id, text: z.string() }, { id, text: z.string().trim() }), /" ".* is now .*""/);
+    });
+  }
+
+  test(version + ': the path of a change in a Map', () => {
+    const map = (to: string) => z.map(z.string(), z.object({ id: z.string(), to: z.string().default(to) }));
+    return expect(map('x'), map('y'), ['changed', '*.to', 'new Map([["a",{"id":"a"}]])', /^"x" is now "y"$/]);
+  });
+
+  test(version + ': a field that had no value and has a default now, in z.map(), z.set() and an instance', async () => {
+    const [older, newer] = [z.string().optional(), z.string().default('user')].map((role) => z.object({ id: z.string(), role }));
+    await expect(z.map(z.string(), older), z.map(z.string(), newer), ['changed', '*.role', 'new Map([["a",{"id":"a"}]])', /^was missing, is now "user"$/]);
+    await expect(z.set(older), z.set(newer), ['changed', '', 'new Set([{"id":"a"}])', /"role":"user"/]);
+    const user = (schema: any) => schema.transform((fields: object) => new User(fields));
+    await expect(user(older), user(newer), ['changed', '', '{"id":"a"}', /^User {"id":"a"} is now User {"id":"a","role":"user"}$/]);
+  });
+
+  test(version + ': undeclared keys that are kept now, in z.map(), z.set() and an instance', async () => {
+    const user = z.object({ id: z.string() });
+    for (const hold of [(one: any) => z.map(z.string(), one), (one: any) => z.set(one), (one: any) => one.transform((fields: object) => new User(fields))]) {
+      const { findings } = await run(hold(user), hold(user.passthrough()));
+      assert.deepEqual(findings.map(({ kind }) => kind), ['changed']);
+    }
+  });
+
+  test(version + ': a Map with other keys, a Set with other items, and more bytes', async () => {
+    const made = (make: (text: string) => unknown) => z.string().transform(make);
+    const differ = async (one: (text: string) => unknown, two: (text: string) => unknown) => assert.equal((await run(made(one), made(two))).findings.length, 1);
+    await differ((text) => new Map([[text, 1]]), (text) => new Map([[text + '!', 1]]));
+    await differ(() => new Map<unknown, number>([[1, 1]]), () => new Map<unknown, number>([['1', 1]]));
+    await differ(() => new Map([['a,b', 1], ['c', 1]]), () => new Map([['a', 1], ['b,c', 1]]));
+    await differ(() => new Map([['a', 1]]), () => new Map([['a', 1], ['b', 1]]));
+    await differ((text) => new Set([text]), (text) => new Set([text + '!']));
+    await differ((text) => new Set([text]), (text) => new Set([text, text + '!']));
+    await differ(() => new Uint8Array([1]), () => new Uint8Array([1, 2]));
+    // Here undefined is an item, and not a field that is missing.
+    await differ(() => new Set([undefined]), () => new Set(['a']));
+    await differ(() => new Map([[undefined, 1]]), () => new Map([['a', 1]]));
+    await differ(() => new Map([['a', undefined]]), () => new Map([['a', 1]]));
+  });
+
+  test(version + ': a new default in a key, an option of a union and a class with more than its fields', async () => {
+    const count = async (older: unknown, newer: unknown) => (await run(older, newer)).findings.length;
+    const [before, after] = [z.string().optional(), z.string().default('user')];
+    const row = (role: unknown) => z.object({ id: z.string(), role });
+    assert.equal(await count(z.map(row(before), z.number()), z.map(row(after), z.number())), 1);
+    const event = (y: unknown) => z.union([z.object({ type: z.literal('a'), data: z.object({ x: z.string() }) }), z.object({ type: z.literal('b'), data: z.object({ y }) })]);
+    assert.equal(await count(z.set(event(before)), z.set(event(after))), 1);
+    assert.equal(await count(z.map(z.date(), event(before)), z.map(z.date(), event(after))), 1);
+    class Day extends Date { zone = 'UTC'; }
+    class Names extends Map<string, number> { title = 'names'; }
+    class Tags extends Set<string> { title = 'tags'; }
+    const made = (make: () => unknown) => z.string().transform(make);
+    assert.equal(await count(made(() => new Day(0)), made(() => new Day(86_400_000))), 1);
+    assert.equal(await count(made(() => new Names([['a', 1]])), made(() => new Names([['a', 1], ['b', 2]]))), 1);
+    assert.equal(await count(made(() => new Tags(['a'])), made(() => new Tags(['a', 'b']))), 1);
+  });
+
+  test(version + ': a change in a Map that a function makes is one finding', async () => {
+    const byId = (name: any, check: (list: any) => any = (list) => list) => check(z.array(z.object({ id: z.string(), name }))).transform((all: any[]) => new Map(all.map((one) => [one.id, one])));
+    const upper = z.string().transform((text: string) => text.toUpperCase());
+    const recorded = Array.from({ length: 50 }, (_, index) => [{ id: 'id' + index, name: 'a' }]);
+    const { findings } = await run(byId(z.string()), byId(upper), { recorded });
+    assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['changed', '']]);
+    // Nothing is known about it if only the old version has a rule for the list that was left out.
+    const rule: any = standIn('rules');
+    const checked = (list: any) => list.refine((all: unknown) => rule.check(all) === true);
+    const { findings: none, missing } = await run(byId(z.string(), checked), byId(upper));
+    assert.deepEqual([none, missing], [[], ['rules']]);
+  });
+
   test(version + ': JSON in a text', async () => {
     const parsed = (value: unknown) => (typeof value === 'string' ? JSON.parse(value) : value);
     const form = (size: unknown) => z.object({ data: z.preprocess(parsed, z.object({ size })) });
