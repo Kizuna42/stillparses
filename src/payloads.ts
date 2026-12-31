@@ -10,7 +10,7 @@ import { equal, fingerprint } from './same.ts';
 import { EACH, made, show } from './show.ts';
 import { touched } from './stand-in.ts';
 import { REALISTIC } from './strings.ts';
-import { accepts, along, at, complaints, facing, ignores, inside, isPlain, like, prune, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, complaints, facing, ignores, inside, isPlain, keeps, like, prune, set, STRANGER, unwrap } from './walk.ts';
 
 /** Tried in every position, whatever the schema asks for. In an object, undefined means that the key is left out. */
 const WRONG: unknown[] = [undefined, null, true, 0, '', 'a', '1', [], {}];
@@ -31,6 +31,12 @@ const instances = once((): unknown[] => [
   made('new AbortController().signal', () => new AbortController().signal),
   new Date('2025-01-02T03:04:05Z'), new Map(), new Set(), 1n,
 ]);
+
+/** The counterpart of a field that is gone from an object that keeps the keys it does not declare: everything stays as it is. */
+const AS_IS: Model = {
+  schema: { safeParse: (data) => ({ success: true, data }), safeParseAsync: async (data) => ({ success: true, data }) },
+  functions: [], rules: 'as it is', code: false, doubts: [], guesses: [], kind: 'anything',
+};
 
 /** Pairs of fields are only tried while there are fewer than this. */
 const MOST_PAIRS = 2_000;
@@ -191,9 +197,9 @@ export class Payloads {
     let part = parts.get(key);
     if (!part) {
       // A part gets half of what is left, so that something remains for the ones after it. It gets less if only code from
-      // elsewhere can make a difference.
+      // elsewhere can make a difference, or only a conversion.
       const now = clock();
-      const until = outer ? Math.min((now + outer.until) / 2, equal(older, newer, 'same code') ? now + SAME_CODE : Infinity) : this.#until;
+      const until = outer ? Math.min((now + outer.until) / 2, newer === AS_IS || equal(older, newer, 'same code') ? now + SAME_CODE : Infinity) : this.#until;
       const most = outer ? (this.tried + outer.most) / 2 : this.#most;
       part = { telling: new Map(), accepted: 0, waits: false, stopped: false, hollow: false, touched: [], beyond: new Set(), level, leaning: [], until, most };
       parts.set(key, part);
@@ -570,7 +576,11 @@ export class Payloads {
     for (const { key } of fields) yield replace(base, key, undefined);
 
     const values = fields.map((field) => this.#field(field, base, other, place));
-    if (!place.refined) return yield* takeTurns(values);
+    if (!place.refined) {
+      yield* takeTurns(values);
+      if (other) yield* this.#gone(fields.filter((field) => !field.other && ignores(other, field.key) && keeps(other, field.key)), base, place);
+      return;
+    }
     // Pairs come after the first values of every field, but do not wait for the last ones.
     yield* takeTurns(values, 30);
     let left = MOST_PAIRS;
@@ -587,11 +597,31 @@ export class Payloads {
     yield* takeTurns(values);
   }
 
+  /**
+   * The same object with other values in fields that are gone, but that the new version keeps as they are. Whether they had a
+   * conversion comes after everything else, and in little time. A new field makes no such difference, as nobody wrote it for
+   * the old version. See declares().
+   */
+  *#gone(fields: Field[], base: Record<string, unknown>, place: Place): Generator<unknown> {
+    if (place.watched || place.flipped) return;
+    const outer = this.#busy.at(-1);
+    const now = clock();
+    const until = Math.min((now + (outer?.until ?? this.#until)) / 2, now + SAME_CODE);
+    const most = (this.tried + (outer?.most ?? this.#most)) / 2;
+    for (const { key, model } of fields) {
+      if (clock() > until || this.tried >= most) {
+        (outer ?? this).stopped = true;
+        return;
+      }
+      for (const value of this.#explore(model, AS_IS, place)) yield replace(base, key, value);
+    }
+  }
+
   *#field(field: Field, base: Record<string, unknown>, other: Model | undefined, place: Place): Generator<unknown> {
     const { key, few } = field;
     // A rule may ask for the same value twice, say for a new password.
     const twins = place.refined && typeof base[key] === 'string' ? Object.keys(base).filter((one) => one !== key && base[one] === base[key]) : [];
-    // If the other version drops or rejects the key anyway, one value is enough.
+    // If the other version drops or rejects the key anyway, one value is enough. For one that keeps it, see #gone().
     const pointless = !place.watched && !field.other && ignores(other, key);
     for (const value of pointless ? [this.ordinary(field.model, undefined, 'full', place)] : this.#explore(field.model, field.other, place)) {
       yield replace(base, key, value);
