@@ -6,8 +6,10 @@ import * as mini from 'zod/mini';
 import { z as z3 } from 'zod/v3';
 import { ask, TooSlow } from '../src/ask.ts';
 import { compare, count, type Finding, type Options } from '../src/compare.ts';
-import type { Schema } from '../src/model.ts';
+import { look } from '../src/look.ts';
+import { Reader, type Model, type Schema } from '../src/model.ts';
 import { troubles } from '../src/report.ts';
+import { ANY } from '../src/show.ts';
 import { standIn } from '../src/stand-in.ts';
 import { install, restart } from '../src/steady.ts';
 
@@ -1317,6 +1319,13 @@ test('a key of a record that both versions have, or that was made up, has no nam
   // One of them takes any key, so each of the others would be a finding.
   const { findings } = await run(z.record(z.string(), z.number()), z.record(list, z.number()), { recorded: [{ a: 1, b: 1, x: 1 }, { a: 1, b: 1, y: 1 }] });
   assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['rejected', '*'], ['rejected', '*']]);
+});
+
+test('a record whose list of keys contains itself', async () => {
+  const key: z.ZodType<string, string> = z.lazy(() => z.union([z.literal('a'), key]));
+  const [older, newer] = [z.record(key, z.number()), z.record(key, z.number().max(0))].map((schema) => new Reader('').read(schema as unknown as Schema)) as [Model, Model];
+  const { notes } = await look(older, newer, { a: 1 }, { recorded: true });
+  assert.deepEqual([...notes.values()].map(({ path }) => path), [[ANY]]);
 });
 
 test('a record that needs more than 50 keys', async () => {

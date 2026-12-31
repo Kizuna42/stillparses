@@ -187,14 +187,16 @@ function isListed(model: Model | undefined): boolean {
   return listOf(model) !== undefined;
 }
 
-/** All the values that a schema accepts, if it gives them. A rule may still be against some. */
-function listOf(model: Model | undefined): unknown[] | undefined {
+/** All the values that a schema accepts, if it gives them. A rule may still be against some. A union can be an option of itself. */
+function listOf(model: Model | undefined, seen = new Set<Model>()): unknown[] | undefined {
   const inner = model && unwrap(model);
   if (inner?.kind === 'leaf') return inner.complete ? inner.values : undefined;
   if (inner?.kind !== 'union') return undefined;
+  if (seen.has(inner)) return [];
+  seen.add(inner);
   const lists: unknown[][] = [];
   for (const option of inner.options) {
-    const list = listOf(option());
+    const list = listOf(option(), seen);
     if (!list) return undefined;
     lists.push(list);
   }
