@@ -214,7 +214,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
         if (request.pluginData === PASS || request.namespace === 'zod') return undefined;
         // Files next to each other tend to import the same things.
         const importer = own(tree, request.importer) ?? '';
-        const key = [request.path, request.resolveDir, request.kind, result.loose.has(importer) ? importer : ''].join('\0');
+        const key = [request.path, request.resolveDir, request.kind, request.namespace, result.loose.has(importer) ? importer : ''].join('\0');
         if (!known.has(key)) known.set(key, find(esbuild, request));
         return known.get(key);
       });
@@ -267,7 +267,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     },
   };
 
-  async function find(esbuild: PluginBuild, { path, importer, resolveDir, kind }: OnResolveArgs): Promise<OnResolveResult | undefined> {
+  async function find(esbuild: PluginBuild, { path, importer, namespace, resolveDir, kind }: OnResolveArgs): Promise<OnResolveResult | undefined> {
     const packaged = packageAt(importer);
     if (packaged && path.startsWith('.') && !damaged.has(packaged)) return undefined;
     const imported = { resolveDir, kind, pluginData: PASS };
@@ -282,7 +282,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     if (/^(?:data|https?):|\?/.test(path)) return standIn(path);
     // The network is out of bounds, and so is everything else that reaches out of the process.
     if (isBuiltin(path)) return OUTSIDE.test(path) ? standIn(path) : { path, namespace: 'builtin' };
-    if (ZOD.test(path)) return zod(esbuild, path, resolveDir);
+    if (ZOD.test(path)) return (await zod(esbuild, path, resolveDir)) ?? (namespace === 'broken' ? standIn(path) : { errors: [{ text: 'Zod has no module called ' + path }] });
     if (/^(?:server-only|client-only)$/.test(path)) return standIn(path);
     if (path === '@hono/zod-openapi') return { path, namespace: 'hono' };
 
@@ -336,7 +336,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     return place;
   }
 
-  async function zod(esbuild: PluginBuild, path: string, resolveDir: string): Promise<OnResolveResult> {
+  async function zod(esbuild: PluginBuild, path: string, resolveDir: string): Promise<OnResolveResult | undefined> {
     const options = { kind: 'import-statement', pluginData: PASS } as const;
     const places = tree.zod ? [tree.zod] : [mirrored(resolveDir), HERE];
     for (const place of places) {
@@ -349,7 +349,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
       if (!libraries.has(found.path)) libraries.set(found.path, 'zod' + libraries.size);
       return { path: libraries.get(found.path)!, namespace: 'zod' };
     }
-    throw new Error('Zod has no module called ' + path);
+    return undefined;
   }
 }
 
