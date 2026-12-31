@@ -43,6 +43,9 @@ const AS_IS: Model = {
 /** Pairs of fields are only tried while there are fewer than this. */
 const MOST_PAIRS = 2_000;
 
+/** How many values from the code of a rule each field gets in these pairs. */
+const MOST_CONSTANTS = 12;
+
 /** How many keys of a list a record gets, and how many if it is not accepted without the others. */
 const [FEW_KEYS, ALL_KEYS] = [50, 1_000];
 
@@ -517,11 +520,15 @@ export class Payloads {
             for (const value of this.#explore(model.others(), inside(other, EACH, like(model)), place)) yield { ...small, [STRANGER]: value };
           }
         }
-        if (isPlain(full)) yield* this.#objects(model, other, full, place);
+        const last: Generator<unknown>[] = [];
+        if (isPlain(full)) last.push(this.#telling(yield* this.#objects(model, other, full, place), full, place));
         // Only the outermost object is worth trying both ways: deeper down the number of payloads would double each time.
         // It can have a rule, a transform, another option or the like around it.
         const isOutermost = !place.searching && outer.around.every(({ kind }) => ['wrap', 'pipe', 'both', 'union'].includes(kind));
-        if (isOutermost && isPlain(small)) place.later.push(this.#objects(model, other, small, place));
+        if (isOutermost && isPlain(small)) last.unshift(this.#objects(model, other, small, place));
+        // These are many, so they are not to take the time from what is next to this object.
+        if (isOutermost) place.later.push(chained(last));
+        else if (!place.searching) yield* chained(last);
         break;
       }
       case 'array':
@@ -675,8 +682,8 @@ export class Payloads {
     place.later.push(...later.map(each));
   }
 
-  /** The same object with one key changed, or two if a refinement may compare them. */
-  *#objects(model: Model & { kind: 'object' }, other: Model | undefined, base: Record<string, unknown>, place: Place): Generator<unknown> {
+  /** The same object with one key changed, or two if a refinement may compare them. Returns the fields. */
+  *#objects(model: Model & { kind: 'object' }, other: Model | undefined, base: Record<string, unknown>, place: Place): Generator<unknown, Field[]> {
     const all: Field[] = [...model.keys].map(([key, inner]) => ({ key, model: inner(), other: inside(other, key, like(model)), few: [undefined] }));
     const same = (field: Field) => field.other !== undefined && equal(field.model, field.other, 'same code');
     // Fields that changed come first, in case the time runs out.
@@ -687,22 +694,63 @@ export class Payloads {
     if (!place.refined) {
       yield* takeTurns(values);
       if (other) yield* this.#gone(fields.filter((field) => !field.other && ignores(other, field.key) && keeps(other, field.key)), base, place);
-      return;
+      return fields;
     }
     // Pairs come after the first values of every field, but do not wait for the last ones.
     yield* takeTurns(values, 30);
+    yield* this.#pairs(fields, base);
+    yield* takeTurns(values);
+    return fields;
+  }
+
+  /** The same object with two fields changed, each to one of the first values that it accepts. */
+  *#pairs(fields: Field[], base: Record<string, unknown>): Generator<unknown> {
     let left = MOST_PAIRS;
     for (const [index, one] of fields.entries()) {
       for (const two of fields.slice(index + 1)) {
         for (const first of one.few) {
           for (const second of two.few) {
-            if (left-- <= 0) return yield* takeTurns(values);
+            if (left-- <= 0) return;
             yield replace(replace(base, one.key, first), two.key, second);
           }
         }
       }
     }
-    yield* takeTurns(values);
+  }
+
+  /**
+   * The same with at least one value from the code of a rule, such as 101 for "at most 100 if it is a percentage". All pairs
+   * of fields take turns, and begin with what the rule mentions first, so that the last fields of a large object get theirs.
+   */
+  *#telling(fields: Field[], base: Record<string, unknown>, place: Place): Generator<unknown> {
+    if (!place.refined) return;
+    // The rule may be hidden in a function of Zod, and then only the definition says what it mentions.
+    const mentioned = [...new Set(takeTurns([place.constants.values(), place.mentioned.values()]))];
+    const its = { ...place, constants: mentioned };
+    const lengths = counts(its, LONG).map((length) => 'a'.repeat(length));
+    const constants = [...new Set(takeTurns<unknown>([mentioned.values(), lengths.values(), written(its).values()]))].filter((value) => !isLong(value));
+    const each = fields.map(({ key, model, few }) => {
+      const own: unknown[] = [];
+      for (const value of constants) {
+        if (own.length === MOST_CONSTANTS) break;
+        if (accepts(model, value)) own.push(value);
+      }
+      const texts = new Set(own.map((value) => show(value)));
+      return { key, own: own.length, values: [...own, ...few.filter((value) => !texts.has(show(value)))] };
+    });
+    const both = function* (one: (typeof each)[number], two: (typeof each)[number]): Generator<unknown> {
+      for (let sum = 0; sum < one.values.length + two.values.length - 1; sum++) {
+        for (let first = Math.max(0, sum - two.values.length + 1); first <= sum && first < one.values.length; first++) {
+          const second = sum - first;
+          if (first < one.own || second < two.own) yield replace(replace(base, one.key, one.values[first]), two.key, two.values[second]);
+        }
+      }
+    };
+    let left = MOST_PAIRS;
+    for (const value of takeTurns(each.flatMap((one, index) => each.slice(index + 1).map((two) => both(one, two))))) {
+      if (left-- <= 0) return;
+      yield value;
+    }
   }
 
   /**
@@ -825,6 +873,10 @@ export class Payloads {
 
 function pairOf(older: Model, newer: Model): string {
   return fingerprint(older) + ' ' + fingerprint(newer);
+}
+
+function* chained<T>(generators: Generator<T>[]): Generator<T> {
+  for (const generator of generators) yield* generator;
 }
 
 function start(flipped: boolean, mentioned: unknown[] = []): Place {

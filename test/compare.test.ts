@@ -1353,6 +1353,44 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     }
   });
 
+  test(version + ': a rule for one field that depends on another one', async () => {
+    const percent = (most: number) => (d: any) => d.type !== 'percent' || d.value <= most;
+    const [fixed, first, any] = [z.enum(['fixed', 'percent']), z.enum(['percent', 'fixed']), z.string()];
+    const others = Object.fromEntries(Array.from({ length: 8 }, (_, index) => ['f' + index, index % 2 ? z.string() : z.number()]));
+    const discount = (type: unknown, value: unknown, more: object = {}) => z.object({ ...more, type, value });
+    // The function of a refine is hidden in one of Zod 3, so the command takes the numbers from the code around it.
+    const reported = async (older: any, newer: any, ...numbers: number[]) => {
+      const constants = ['percent', 'free', ...numbers.flatMap((number) => [number, number + 1, number - 1])];
+      return (await run(older, newer, { constants })).findings.map(({ kind, payload }) => kind + ' ' + payload);
+    };
+
+    const values = [z.number(), z.number().min(0), z.number().positive(), z.number().int(), z.number().int().min(1), z.coerce.number(), z.number().default(1)];
+    for (const type of [fixed, first, any]) {
+      for (const [index, value] of values.entries()) {
+        assert.deepEqual(await reported(discount(type, value), discount(type, value).refine(percent(100)), 100), ['rejected {"type":"percent","value":101}'], String(index));
+      }
+      const large = await reported(discount(type, z.number(), others), discount(type, z.number(), others).refine(percent(5_000)), 5_000);
+      assert.deepEqual(large, ['rejected {"f0":1,"f1":"a","f2":1,"f3":"a","f4":1,"f5":"a","f6":1,"f7":"a","type":"percent","value":5001}']);
+    }
+    const optional = discount(fixed, z.number().optional());
+    assert.deepEqual(await reported(optional, optional.refine((d: any) => d.value === undefined || percent(100)(d)), 100), ['rejected {"type":"percent","value":101}']);
+
+    // The rule was there before, and only its limit is another one.
+    const limits = (schema: any, rule: (most: number) => (value: any) => boolean) => reported(schema.refine(rule(90)), schema.refine(rule(50)), 90, 50);
+    assert.deepEqual(await limits(discount(fixed, z.number()), percent), ['rejected {"type":"percent","value":51}']);
+    const paid = (most: number) => (t: any) => t.paid || t.days <= most;
+    assert.deepEqual(await limits(z.object({ paid: z.boolean(), days: z.number().int().positive() }), paid), ['rejected {"paid":false,"days":51}']);
+    const free = (most: number) => (n: any) => n.plan !== 'free' || n.text.length <= most;
+    assert.deepEqual(await limits(z.object({ plan: z.enum(['pro', 'free']), text: z.string() }), free), ['rejected {"plan":"free","text":"' + 'a'.repeat(51) + '"}']);
+    const more = (most: number) => discount(fixed, z.number()).superRefine((d: any, context: any) => {
+      if (!percent(most)(d)) context.addIssue({ code: 'custom', message: 'too much' });
+    });
+    assert.deepEqual(await reported(more(90), more(50), 90, 50), ['rejected {"type":"percent","value":51}']);
+
+    const same = (d: any) => (d.type === 'percent' ? d.value <= 100 : true);
+    assert.deepEqual(await reported(discount(fixed, z.number()).refine(percent(100)), discount(fixed, z.number()).refine(same), 100), []);
+  });
+
   test(version + ': options without a tag', async () => {
     const [name, id] = [(most: number) => z.object({ name: z.string().max(most), b: z.string() }), (rule: any) => z.object({ id: rule, b: z.string() })];
     const first = z.object({ name: z.string().max(10), a: z.string() });
