@@ -654,8 +654,11 @@ test('other changes behind a finding that is ignored', () => {
     List: [job('jobs: z.array(' + job(three) + ')'), job('jobs: z.array(' + job(team + five) + ')'), 'jobs[].team', 'jobs[]'],
     Optional: [job('job: ' + job(three) + '.optional()'), job('job: ' + job(team + five) + '.optional()'), 'job.team', 'job'],
     Union: [event(three), event(team + five), 'team'],
+    // Base has the same object without the rule, and is compared before this one.
+    Guarded: [job(three), job('team: z.string().optional(), ' + five) + ".refine((job) => job.team, { path: ['team'] })", 'team'],
   };
   const open: typeof hiding = {
+    Base: [job(three), job('team: z.string().optional(), ' + five), 'retries'],
     Alone: [job('to: z.string().trim(), ' + three), job('to: z.string().trim(), ' + team + three), 'team'],
     Inside: [job('job: ' + job('to: z.string()')), job('job: ' + job('to: z.string(), ' + team)), 'job.team'],
     Nested: ["z.object({ to: z.string(), get jobs() { return z.array(Nested).optional(); } })", 'z.object({ to: z.string(), ' + team + "get jobs() { return z.array(Nested).optional(); } })", 'team'],
@@ -665,7 +668,7 @@ test('other changes behind a finding that is ignored', () => {
     Beside: [job('job: ' + job('to: z.string()') + '.optional(), ' + three), job('job: ' + job('to: z.string(), ' + team) + '.optional(), ' + five), 'job.team'],
     Both: [job(three), job(team + 'owner: z.string(), ' + five), 'team'],
   };
-  const all = { ...hiding, ...open };
+  const all = { ...open, ...hiding };
   const schemas = (version: string, side: 0 | 1) => 'import { z } from ' + JSON.stringify(version) + ';\n' + Object.entries(all).map(([name, one]) => 'export const ' + name + ' = ' + one[side] + ';\n').join('');
   const files = (side: 0 | 1): Files => ({ 'four.ts': schemas('zod', side), 'three.ts': schemas('zod/v3', side) });
   const root = repository(files(0), files(1));

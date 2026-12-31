@@ -82,7 +82,7 @@ interface Part {
 /** Schemas have many parts in common, such as an address, and each one has to be tried only once. */
 const parts = new Map<string, Part>();
 
-/** Objects for which there is old data that both versions accept, as the prints of the two. */
+/** Schemas for which there is an object in old data that both versions accept, as the prints of the two, with every rule around it. */
 const met = new Set<string>();
 
 /** An ordinary value for each part. */
@@ -207,7 +207,8 @@ export class Payloads {
    * place, such as a union, and "one" and "two" are the objects in there.
    */
   meet(older: Model, newer: Model, one: Model, two: Model): boolean {
-    if (met.has(pairOf(one, newer))) return true;
+    // What a union accepts may have been for another option.
+    if (unwrap(older) === one && met.has(pairOf(older, newer))) return true;
     const ordinary = (['full', 'small'] as const).flatMap((size) => [this.ordinary(one, two, size, start(false)), this.ordinary(two, one, size, start(true))]);
     return ordinary.flatMap((value) => [value, prune(one, value)]).some((value) => isPlain(value) && declares(one, value) && accepts(older, value) && accepts(newer, value));
   }
@@ -766,7 +767,7 @@ export class Payloads {
 }
 
 function pairOf(older: Model, newer: Model): string {
-  return fingerprint(unwrap(older)) + ' ' + fingerprint(unwrap(newer));
+  return fingerprint(older) + ' ' + fingerprint(newer);
 }
 
 function start(flipped: boolean, mentioned: unknown[] = []): Place {
