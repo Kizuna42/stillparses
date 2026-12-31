@@ -365,6 +365,31 @@ export const fields = z.object({ [Role.User]: z.string(), name: z.string().max($
   }
 });
 
+test('an object with a constant of a package as a key, for .extend()', () => {
+  const source = (zod: string, most: number) => `import { z } from '${zod}';
+import { Role, flags } from 'shop-kit';
+const shape = { [Role.User]: z.string() };
+export const Order = z.object({ note: z.string().max(${most}) }).extend(shape);
+const more = { [Role.User]: z.string(), size: z.number(), get inner() { return Tree.optional(); } };
+export const Tree = z.object({ note: z.string().max(${most}) }).extend(more);
+export const Safe = z.object({ note: z.string().max(${most}) })${zod === 'zod' ? '.refine((one) => one.note).safeExtend' : '.extend'}(shape);
+const other = flags.on ? { note: z.string(), [Role.User]: z.string() } : { note: z.string().max(100), [Role.User]: z.string() };
+${zod === 'zod' ? '' : '// '}export const Replaced = z.object({ note: z.string().max(${most}) }).extend(other);
+`;
+  // Zod 3 has a finding for the last one, see #170.
+  for (const zod of ['zod', 'zod/v3']) {
+    const root = repository({ 'a.js': source(zod, 9) }, { 'a.js': source(zod, 5) });
+    const found = () => {
+      const { findings, notChecked } = json(root, '--base', 'main', '--only', 'Order', '--only', 'Tree', '--only', 'Safe', '--only', 'Replaced');
+      return [findings.map(({ schema, code, missing }) => [schema, code, ...missing].join(' ')).sort(), notChecked];
+    };
+    const names = ['Order', 'Safe', 'Tree'];
+    assert.deepEqual(found(), [names.map((name) => name + ' {"note":"aaaaaa"} shop-kit'), ['Rules that use shop-kit, which is not installed: Order, Tree, Safe' + (zod === 'zod' ? ' and 1 more' : '')]]);
+    put({ 'node_modules/shop-kit/index.js': "exports.Role = { User: 'user' };\nexports.flags = { on: true };\n" }, root);
+    assert.deepEqual(found(), [names.map((name) => name + ' {"note":"aaaaaa","user":"a"' + (name === 'Tree' ? ',"size":1}' : '}')), []]);
+  }
+});
+
 test('packages that are not installed, and code that has yet to be generated', () => {
   const schemas = (most: number) => `import { z } from 'zod';
 import { base, Color, shape } from '@acme/schemas';

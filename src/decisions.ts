@@ -370,6 +370,19 @@ function* eachWaited(list: unknown[]): Generator<unknown> {
   for (const one of list) yield wait(one);
 }
 
+/**
+ * Takes the object that Zod 4 is given for .extend(), which has to be a plain one. If a stand-in has taken its place, but a
+ * field with the name of a stand-in shows that, then the object will do. What is in each field may be up to the package.
+ */
+function fields(shape: unknown): unknown {
+  const before = actual(shape);
+  if (before === shape || typeof before !== 'object' || before === null) return shape;
+  const [label, names] = [labelOf(shape)!, Object.keys(before)];
+  if (!names.some((name) => labelIn(name) !== undefined)) return shape;
+  // A field can be a getter that needs the schema itself, so Zod reads it later.
+  return Object.defineProperties({}, Object.fromEntries(names.map((name) => [name, { get: () => guess(label, (before as Record<string, unknown>)[name]), enumerable: true, configurable: true }])));
+}
+
 /** Runs what is in a getter. */
 function got(run: () => unknown): unknown {
   const at = open();
@@ -402,4 +415,4 @@ function later(value: unknown, ...places: number[]): unknown {
 /** And for what such a function may have changed. */
 const changedLater = (value: unknown, ...places: number[]): unknown => changed(value, later(value, ...places));
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __lookKeys: lookKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __lookKeys: lookKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __fields: fields, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });
