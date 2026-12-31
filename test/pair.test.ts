@@ -123,6 +123,22 @@ test('one schema under two names is one pair, and not gone if one name goes away
   await check([named('a.ts', 'A', '', one), named('a.ts', 'all.A', '', one)], [named('a.ts', 'all.A', '', two)], [[1, 0]]);
 });
 
+test('moved, and the new file or another one has a second name for it', async () => {
+  const two = {} as Schema;
+  await check([named('a.ts', 'A')], [named('b.ts', 'A', '', two), named('c.ts', 'A', '', two)], [[0, 0]]);
+  // Only one of the names may be left.
+  await check([named('a.ts', 'A', '', two), named('a.ts', 'B', '', two)], [named('b.ts', 'B')], [[1, 0]]);
+  // Every module can have a default export. That does not make this one the same schema.
+  const one = {} as Schema;
+  await check([named('a.ts', 'A', '', one), named('a.ts', 'default', '', one)], [named('b.ts', 'B', '', two), named('b.ts', 'default', '', two)], [], [0], [0]);
+  await check([named('a.ts', 'default')], [named('b.ts', 'default')], [[0, 0]]);
+  // The first name is the one to report.
+  await check([], [named('b.ts', 'A', '', two), named('b.ts', 'default', '', two)], [], [], [0]);
+  // Another name for something called V1, in both. That is not the same source.
+  const alias = (file: string) => ({ ...named(file, 'A', 'V1'), code: null });
+  await check([alias('a.ts')], [alias('b.ts')], [], [0], [0], {}, [], () => false);
+});
+
 test('removed or renamed, which only a reader can tell', () => check([named('a.ts', 'A')], [named('a.ts', 'B')], [], [0], [0]));
 
 test('variables that only one of the versions had to do without', () => {
