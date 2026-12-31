@@ -52,6 +52,8 @@ export interface Bundle {
   zod: Map<string, Zod>;
   /** Packages that were replaced by a stand-in although they are installed. */
   available: Set<string>;
+  /** What leads to a file of the project of a kind that is not read, such as query.graphql, the way it is imported. */
+  present: Set<string>;
 }
 
 export interface Zod {
@@ -107,7 +109,7 @@ const OPTIONS = {
  * The entries hand over their schemas when they are loaded, or all files do if "everywhere" is set.
  */
 export async function bundle(tree: Tree, entries: string[], outdir: string, real: ReadonlySet<string>, unfit: Map<string, string>, everywhere = false): Promise<Bundle> {
-  const result: Bundle = { entries: new Set(entries), main: join(outdir, 'main.mjs'), libraries: {}, versions: {}, links: new Map(), imports: new Map(), names: new Map(), broken: new Map(), loose: new Map(), unfit, refused: new Map(), decorated: new Set(), vague: new Set(), zod: new Map(), available: new Set() };
+  const result: Bundle = { entries: new Set(entries), main: join(outdir, 'main.mjs'), libraries: {}, versions: {}, links: new Map(), imports: new Map(), names: new Map(), broken: new Map(), loose: new Map(), unfit, refused: new Map(), decorated: new Set(), vague: new Set(), zod: new Map(), available: new Set(), present: new Set() };
   // One mistake would fail the whole build, so the build is repeated without the file or the import that has it.
   for (;;) {
     const before = { ...result, broken: new Map(result.broken), loose: new Map(result.loose), decorated: new Set(result.decorated), vague: new Set(result.vague) };
@@ -326,6 +328,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
       return own(tree, importer) === undefined ? { path: name + HIDDEN, namespace: 'absent' } : standIn(name);
     }
     const source = (file: string) => SOURCE.test(file) || file.endsWith('.json');
+    const unread = () => (result.present.add(path), standIn(path));
     const isNear = /^\.\.?(?:\/|$)/.test(path);
     // Only the working tree has what git ignores. An alias of this version can lead there first.
     const [ignored, other] = isNear || !tree.isIgnored ? [] : await Promise.all(workspace.aliased(path, resolveDir).map((places) => firstIgnored(esbuild, places, imported)));
@@ -341,7 +344,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
       settings.set(written, await settingsOf(path));
       return special(importer, written) ?? { path };
     }
-    if (file && !ignored && !((inside || other) && (OUTPUT.test(file) || !files.has(file)))) return special(importer, file) ?? (!source(file) ? standIn(path) : found.errors.length ? { path: found.path } : undefined);
+    if (file && !ignored && !((inside || other) && (OUTPUT.test(file) || !files.has(file)))) return special(importer, file) ?? (!source(file) ? unread() : found.errors.length ? { path: found.path } : undefined);
     if (inside) return special(importer, own(tree, inside)) ?? { path: inside };
     const installed = other ?? ignored ?? (await esbuild.resolve(path, { ...imported, resolveDir: mirrored(resolveDir, !path.startsWith('.')) }));
     if (!installed.path || installed.external) return standIn(name);
@@ -350,9 +353,9 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     const present = own({ ...tree, root: tree.installed }, installed.path);
     const generated = present && (writtenAs(files, present) ?? present);
     // If not even the tsconfig.json is under version control, only the working tree knows the aliases. The file is still that of this version.
-    if (generated && files.has(generated)) return special(importer, generated) ?? (source(generated) ? { path: join(tree.root, generated) } : standIn(path));
+    if (generated && files.has(generated)) return special(importer, generated) ?? (source(generated) ? { path: join(tree.root, generated) } : unread());
     if (result.unfit.has(installed.path)) result.refused.set(generated ?? name, result.unfit.get(installed.path)!);
-    if (generated) return !source(installed.path) ? standIn(path) : isUsable(installed.path) ? usable : standIn(generated);
+    if (generated) return !source(installed.path) ? unread() : isUsable(installed.path) ? usable : standIn(generated);
     return isUsable(installed.path) && (real.has(name) || BUILDERS.test(path)) ? usable : unused();
   }
 

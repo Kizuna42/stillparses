@@ -754,7 +754,7 @@ test('a project that moves to another version of Zod', () => {
 test('the version that is proposed for an upgrade of Zod fits the new range', () => {
   const proposed = (range: string, ...versions: string[]) => {
     const report: Report = {
-      only: [], modules: 1, affected: 1, checked: [], failed: [], lost: [], gone: [], added: [], foreign: [], stuck: [], local: [], tests: [], unread: [], absent: [], submodules: [], available: new Set(),
+      only: [], modules: 1, affected: 1, checked: [], failed: [], lost: [], gone: [], added: [], foreign: [], stuck: [], local: [], tests: [], unread: [], absent: [], submodules: [], available: new Set(), present: new Set(),
       zod: { older: [], newer: versions.map((version) => ({ version, installed: true })) }, ranges: { older: '^3.22.4', newer: range },
     };
     return /--zod 3\.22\.4\.\.(\S+)$/.exec(unchecked(report)[0]!)?.[1];

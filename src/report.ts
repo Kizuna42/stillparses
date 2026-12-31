@@ -252,7 +252,7 @@ export function unchecked(report: Report, recorded = 0): string[] {
     // A file in the root of the project looks like a package such as decimal.js.
     if (unloaded.has(from)) return 'which did not load' + (unloaded.get(from)!.older ? ' in the old version' : '');
     if (isBuiltin(from) || from in globalThis) return 'which is out of reach here';
-    return /^(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(from) && !report.available.has(from) ? 'which is not installed' : 'which was not loaded';
+    return /^(?:@[\w.-]+\/)?[\w-][\w.-]*$/.test(from) && !report.available.has(from) && !report.present.has(from) ? 'which is not installed' : 'which was not loaded';
   };
   const rules = checked.flatMap(({ schema, comparison }) => comparison.missing.map((from) => ({ schema, from })));
   for (const [what, all] of [['Schemas from ', report.foreign], ['Rules that use ', rules]] as const) {
