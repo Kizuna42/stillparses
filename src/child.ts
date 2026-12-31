@@ -114,8 +114,10 @@ export interface Foreign {
   schema: Name;
   /** The name of the package, or the path of the file. */
   from: string;
-  /** For an object that a package has decided about, the schemas that are in it now. */
+  /** For an object that a package has decided about, the schemas that are in it now, or that the other version has in it. */
   parts?: string[];
+  /** Nothing about it looks like a schema, so it only counts if the other version has one there. */
+  doubtful?: boolean;
   /** Only one version of it does, so the change itself is what cannot be checked. */
   onesided?: boolean;
 }
@@ -156,6 +158,9 @@ async function work(job: Job): Promise<void> {
   endLoading();
   const unfit = [...[...older.unfit].map(([file, reason]) => ({ file, reason, older: true })), ...[...newer.unfit].map(([file, reason]) => ({ file, reason }))].filter(({ file }) => !job.hopeless.includes(file));
   const before = (file: string) => job.renamed[file] ?? file;
+  const [ones, twos] = [byName(older.schemas), byName(newer.schemas, before)];
+  older.foreign = confirmed(older.foreign, ones, twos);
+  newer.foreign = confirmed(newer.foreign, twos, ones, before);
   const unknown = new Map(older.foreign.map(({ schema: { file, name }, from }) => [file + '#' + name, from]));
   const found = new Set(newer.foreign.map(({ schema: { file, name } }) => before(file) + '#' + name));
   const files = job.files && new Set(job.files);
@@ -244,6 +249,28 @@ async function work(job: Job): Promise<void> {
     const schema = nameOf(newer);
     if (uncounted.has(keyOf(schema))) await tell({ type: 'counted', schema, ...(await count(older.schema, recorded, until, versions[0])) });
   }
+}
+
+/** The schemas of one version by their names, as in old.ts#name, and by those of the objects that they are in. */
+function byName(schemas: Named[], before = (file: string) => file): Map<string, Named[]> {
+  const found = new Map<string, Named[]>();
+  for (const one of schemas) for (const name of namesAround(before(one.file), one.name)) (found.get(name) ?? found.set(name, []).get(name)!).push(one);
+  return found;
+}
+
+/**
+ * Leaves out what is no schema in the other version either, as far as anybody can tell. A schema that stands in the code of
+ * only this version, as in z.object({ … }).parse(input), is what the one of the other version is compared with.
+ */
+function confirmed(foreign: Foreign[], here: Map<string, Named[]>, there: Map<string, Named[]>, before = (file: string) => file): Foreign[] {
+  return foreign.flatMap((one) => {
+    if (!one.doubtful) return [one];
+    const { file, name } = one.schema;
+    const [some, others] = [here, there].map((all) => all.get(before(file) + '#' + name) ?? []) as [Named[], Named[]];
+    const held = others.filter(({ own }) => own);
+    const copies = (all: Named[]) => all.filter((one) => !one.own && one.name === name).length;
+    return held.length && copies(some) <= copies(others) ? [{ ...one, parts: held.map(({ name }) => name) }] : [];
+  });
 }
 
 /** Keeps what the modules do to themselves. The permissions of this process cover files and other programs, but not everything else. */
@@ -428,7 +455,7 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
       const [known, unknown] = collect({ file, name, line, hash, own, code }, likely, () => get() ?? (unfinished.has(file) ? standIn(file) : undefined));
       schemas.push(...known);
       foreign.push(...unknown);
-      for (const one of [...known, ...unknown.map(({ schema }) => schema)]) if (one.name !== name) parts.set(one.name, one);
+      for (const one of [...known, ...unknown.filter(({ doubtful }) => !doubtful).map(({ schema }) => schema)]) if (one.name !== name) parts.set(one.name, one);
     }
     local.set(file, lines);
   }
@@ -439,7 +466,7 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
   return { schemas, foreign, local, unfit, versionOf, losses: [...losses.values()], declared };
 }
 
-/** Takes a schema, or those in an object of schemas. What a package has decided about, or something that failed, counts as foreign. */
+/** Takes a schema, or those in an object of schemas. What a package has decided about, or something that failed, counts as foreign, also if it may be no schema. */
 function collect(entry: Omit<Named, 'schema'>, isLikely: boolean, get: () => unknown): [known: Named[], foreign: Foreign[]] {
   const [known, foreign]: [Named[], Foreign[]] = [[], []];
   const { file, line, hash: id } = entry;
@@ -448,7 +475,7 @@ function collect(entry: Omit<Named, 'schema'>, isLikely: boolean, get: () => unk
     if (label === undefined) return isSchema(value) ? !known.push({ ...entry, name, schema: value }) : true;
     const parts: string[] = [];
     explore(actual(value), name, (one, name) => (isSchema(actual(one)) ? !parts.push(name) : true));
-    if (parts.length || (!depth && isLikely)) foreign.push({ schema: { file, name, line, id }, from: nameIn(label), parts });
+    foreign.push({ schema: { file, name, line, id }, from: nameIn(label), parts, doubtful: !parts.length && (depth > 0 || !isLikely) });
     return false;
   };
   // What stands in the middle of something is only worked out now.
