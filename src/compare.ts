@@ -55,8 +55,8 @@ export interface Options extends Hints, Limits {
   recorded?: unknown[];
   /** Payloads to begin with, as they made a difference before. */
   first?: unknown[];
-  /** The version of Zod that each side uses. Zod 3 does not know its own. */
-  zod?: [older: string, newer: string];
+  /** Tells for each side which version of Zod a schema is from. Zod 3 does not know its own. */
+  zod?: [older: (schema: Schema) => string, newer: (schema: Schema) => string];
 }
 
 /** A payload, and what both versions have said about it. */
@@ -71,7 +71,7 @@ interface Found extends Confirmed {
   recorded: boolean;
 }
 
-export async function compare(older: Schema, newer: Schema, { recorded = [], first = [], zod = ['', ''], time = 8_000, ...options }: Options = {}): Promise<Comparison> {
+export async function compare(older: Schema, newer: Schema, { recorded = [], first = [], zod = [() => '', () => ''], time = 8_000, ...options }: Options = {}): Promise<Comparison> {
   forget();
   const readers = zod.map((version) => new Reader(version)) as [Reader, Reader];
   const versions = [readers[0].read(older), readers[1].read(newer)] as const;

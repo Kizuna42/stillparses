@@ -489,6 +489,12 @@ test('an upgrade of Zod that only some files were compared on, as nothing is ins
   const all = json(root, '--base', 'main');
   assert.deepEqual([all.compared, brief(all)], [2, ['changed Update packages/web/update.ts:2 archived {}']]);
   assert.deepEqual(upgrades(all), []);
+
+  // The same schemas in files with other names, too different for git to see that they are the same.
+  put({ 'packages/web/update.ts': null, 'packages/web/user.ts': null, 'packages/web/all.ts': update + user.split('\n')[1] + '\n' }, root);
+  const moved = json(root, '--base', 'main');
+  assert.deepEqual([moved.compared, brief(moved)], [2, ['changed Update packages/web/all.ts:2 archived {}']]);
+  assert.deepEqual(upgrades(moved), []);
 });
 
 test('a change in a package on Zod 3 while another one is on Zod 4', () => {

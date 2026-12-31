@@ -24,6 +24,10 @@ export interface Bundle {
   entries: Set<string>;
   /** Compiled copies of Zod, by the name under which the project looks for them. */
   libraries: Record<string, string>;
+  /** The version of the package that each of these is from. */
+  versions: Record<string, string>;
+  /** What each file imports, with those of packages, and with Zod as in zod:zod0@4.6.0. */
+  links: Map<string, Set<string>>;
   /** Own files that each own file imports. */
   imports: Map<string, Set<string>>;
   /** By which names it asks for what it imports, whatever that is. */
@@ -99,7 +103,7 @@ const OPTIONS = {
  * The entries hand over their schemas when they are loaded, or all files do if "everywhere" is set.
  */
 export async function bundle(tree: Tree, entries: string[], outdir: string, real: ReadonlySet<string>, unfit: Map<string, string>, everywhere = false): Promise<Bundle> {
-  const result: Bundle = { entries: new Set(entries), main: join(outdir, 'main.mjs'), libraries: {}, imports: new Map(), names: new Map(), broken: new Map(), loose: new Map(), unfit, refused: new Map(), decorated: new Set(), vague: new Set(), zod: new Map(), available: new Set() };
+  const result: Bundle = { entries: new Set(entries), main: join(outdir, 'main.mjs'), libraries: {}, versions: {}, links: new Map(), imports: new Map(), names: new Map(), broken: new Map(), loose: new Map(), unfit, refused: new Map(), decorated: new Set(), vague: new Set(), zod: new Map(), available: new Set() };
   // One mistake would fail the whole build, so the build is repeated without the file or the import that has it.
   for (;;) {
     const before = { ...result, broken: new Map(result.broken), loose: new Map(result.loose), decorated: new Set(result.decorated), vague: new Set(result.vague) };
@@ -171,6 +175,9 @@ async function attempt(tree: Tree, outdir: string, real: ReadonlySet<string>, ev
     const nameOf = (path: string) => own(tree, resolve(tree.root, path.replace(/^(?:broken|loose):(.*)\?$/, '$1')));
     for (const [path, input] of Object.entries(metafile.inputs)) {
       const file = nameOf(path);
+      const links = result.links.get(file ?? path) ?? new Set();
+      for (const { path } of input.imports) links.add(nameOf(path) ?? path);
+      result.links.set(file ?? path, links);
       if (file === undefined) continue;
       const known = result.imports.get(file) ?? new Set();
       for (const one of input.imports.map(({ path }) => nameOf(path))) if (one !== undefined && one !== file) known.add(one);
@@ -251,7 +258,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
       lookup('stand-in', (path) => 'globalThis.__standIn(' + path + ')');
       lookup('absent', (path) => 'globalThis.__absent(' + path + ')');
       lookup('loose', (path) => 'require(' + JSON.stringify(join(tree.root, JSON.parse(path) as string)) + ')');
-      lookup('zod', (path) => 'globalThis.__zod[' + path + ']');
+      lookup('zod', (path) => 'globalThis.__zod[' + path.replace(/@.*(?="$)/, '') + ']');
       lookup('builtin', (path) => 'process.getBuiltinModule(' + path + ')');
 
       // Of a broken file it still matters what it imports, because that tells whether a change concerns it.
@@ -347,7 +354,9 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
       if (!name) continue;
       if (place !== HERE || !result.zod.has(name)) result.zod.set(name, { version: name, installed: place !== HERE });
       if (!libraries.has(found.path)) libraries.set(found.path, 'zod' + libraries.size);
-      return { path: libraries.get(found.path)!, namespace: 'zod' };
+      const library = libraries.get(found.path)!;
+      result.versions[library] = version(found.path, false)!;
+      return { path: library + '@' + name, namespace: 'zod' };
     }
     throw new Error('Zod has no module called ' + path);
   }
@@ -623,7 +632,12 @@ class Workspace {
 
   /** Whether an installation would give the code in a directory version 3 of Zod. */
   wantsZod3(directory: string): boolean {
-    return isZod3(this.#zodRange(directory) || (this.#usual ??= this.#usualRange()));
+    return isZod3(this.wanted(directory));
+  }
+
+  /** The range of versions that an installation would choose from for the code in a directory. */
+  wanted(directory: string): string {
+    return this.#zodRange(directory) || (this.#usual ??= this.#usualRange());
   }
 
   /** A package that uses Zod without asking for it gets what others have asked for. This is what most of them want. */
@@ -710,6 +724,22 @@ export function parse(json: string): unknown {
 /** The versions of Zod that each package of a project asks for, or an empty string. */
 export function zodRanges(tree: Tree): Map<string, string> {
   return new Workspace(tree).zodRanges();
+}
+
+/** Tells which versions of Zod the package around a file asks for. */
+export function zodRangeFor(tree: Tree): (file: string) => string {
+  const workspace = new Workspace(tree);
+  return (file) => workspace.wanted(dirname(join(tree.root, file)));
+}
+
+/** The versions of Zod that a file runs on: those that it imports itself, or else, or with "all", also those of what it imports. */
+export function zodFor({ links }: Bundle, file: string, all = false): string[] {
+  const versions = (some: Iterable<string>) => [...new Set([...some].flatMap((one) => /^zod:zod\d+@(.*)$/.exec(one)?.[1] ?? []))].sort();
+  const own = versions(links.get(file) ?? []);
+  if (own.length && !all) return own;
+  const found = new Set([file]);
+  for (const one of found) for (const next of links.get(one) ?? []) found.add(next);
+  return versions(found);
 }
 
 /**
