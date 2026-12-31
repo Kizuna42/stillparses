@@ -20,12 +20,18 @@ export const nameIn = (label: string): string => label.replace(MARKED, '');
 /** Stands between the labels in one that is for several of them, as a value can be up to more than one package or variable. */
 const AND = '\n';
 
-export const labelsIn = (label: string): string[] => (label.includes(AND) ? label.split(AND) : [label]);
+/** The parts of a label. A loop can ask for the same ones a million times, and then a part of the work is done already. */
+export function labelsIn(label: string): readonly string[] {
+  let all = split.get(label);
+  if (!all) split.set(label, (all = label.split(AND)));
+  return all;
+}
+
+const split = new Map<string, readonly string[]>();
 
 /** One label for both. If the first one has the other in it, that is the first one itself. */
 export function both(one: string | undefined, other: string): string {
   if (one === undefined || one === other) return other;
-  // A loop can ask for the same ones a million times.
   if ((AND + one + AND).includes(AND + other + AND)) return one;
   const all = labelsIn(one);
   const more = labelsIn(other).filter((label) => !all.includes(label));
@@ -256,7 +262,7 @@ export function labelIn(text: string): string | undefined {
 }
 
 /** The labels of all that a value stands for, one by one. */
-export function standInLabels(value: unknown): string[] {
+export function standInLabels(value: unknown): readonly string[] {
   const label = standInLabel(value);
   return label === undefined ? [] : labelsIn(label);
 }
