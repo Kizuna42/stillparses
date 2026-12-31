@@ -6,7 +6,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { CLI, brief, git, installZod, json, prefixed, put, repository, run, type Files } from './project.ts';
+import { CLI, brief, git, installZod, installZod3, json, prefixed, put, repository, run, type Files } from './project.ts';
 
 test('the working tree against the branch it came from', () => {
   const root = repository(
@@ -74,6 +74,53 @@ test('two files, two directories, and two versions of a package', () => {
   const built = (source: string) => ({ 'package.json': '{"name":"x","type":"module","exports":{".":{"types":"./dist/index.d.ts","import":"./dist/index.js"}}}', 'dist/index.js': "export { parse } from './chunk.js';\n", 'dist/chunk.js': source.replace('export const User', 'const User') + 'export const parse = (value) => User.parse(value);\n' });
   const packages = installZod(put({ ...prefixed('one', built(older)), ...prefixed('two', built(newer)) }));
   assert.deepEqual(brief(json(packages, 'one', 'two')), ['rejected User dist/chunk.js:2 name {"name":"a"}']);
+});
+
+test('a copy outside of the project runs on the Zod of the project', () => {
+  // Not the version that comes with stillparses, which reads this default in another way.
+  const project = (files: Files, place = '.') => {
+    const root = put(files);
+    installZod3(join(root, place));
+    return root;
+  };
+  const schema = (most: number) => "import { z } from 'zod';\nexport const Settings = z.object({ theme: z.string().max(" + most + ").default('light').optional() });\n";
+  const root = project({ 'package.json': '{}', 'src/user.ts': schema(9) });
+  const copy = put({ 'user.ts': schema(9), 'old/src/user.ts': schema(9), 'changed/user.ts': schema(20) });
+  const same = [['src/user.ts', join(copy, 'user.ts')], ['src', join(copy, 'old/src')]] as const;
+  for (const [here, there] of same) {
+    for (const args of [[there, here], [here, there]]) {
+      const { code, out } = run(root, ...args);
+      assert.equal(code, 0, out);
+      assert.match(out, /Zod 3\.25\.76\./);
+      assert.doesNotMatch(out, /not installed/);
+    }
+  }
+  assert.deepEqual(brief(json(root, join(copy, 'changed/user.ts'), 'src/user.ts')), ['rejected Settings src/user.ts:2 theme {"theme":"aaaaaaaaaa"}']);
+
+  // Only Zod is shared. The file of the project with this name may have changed as well.
+  const limited = "import { z } from 'zod';\nimport { MAX } from './limits';\nexport const Name = z.string().max(MAX);\n";
+  const flat = project({ 'package.json': '{}', 'name.ts': limited, 'limits.ts': 'export const MAX = 5;\n' });
+  assert.match(json(flat, join(put({ 'name.ts': limited }), 'name.ts'), 'name.ts').notChecked.join('\n'), /Rules that use \.\/limits, which was not loaded/);
+
+  // In a monorepo, Zod may only be installed further down.
+  const nested = project({ 'packages/api/user.ts': schema(9) }, 'packages/api');
+  assert.deepEqual(brief(json(nested, put({ 'packages/api/user.ts': schema(9) }), '.')), []);
+  // What this version does not have still comes from the other one, in the copy as in the project.
+  const four = "import { z } from 'zod/v4';\nexport const Name = z.string();\n";
+  const later = project({ 'package.json': '{}', 'name.ts': four });
+  assert.equal(json(later, join(put({ 'name.ts': four }), 'name.ts'), 'name.ts').compared, 1);
+
+  // A file outside of the two directories needs the same Zod as those inside.
+  const split = (most: number): Files => ({ 'src/user.ts': "import { z } from 'zod';\nimport { Theme } from '../lib/theme';\nexport const Settings = z.object({ theme: Theme });\n", 'lib/theme.ts': "import { z } from 'zod';\nexport const Theme = z.string().max(" + most + ');\n' });
+  const shared = project({ 'package.json': '{}', ...split(5) });
+  assert.deepEqual(brief(json(shared, join(put(split(9)), 'src'), 'src')), ['rejected Settings user.ts:3 theme {"theme":"aaaaaa"}']);
+  assert.deepEqual(brief(json(shared, 'src', join(put(split(5)), 'src'))), []);
+
+  // A copy that asks for another version than the project is not the same project any more.
+  const asking = (range: string): Files => ({ 'package.json': JSON.stringify({ dependencies: { zod: range } }), 'user.ts': schema(9) });
+  const upgraded = (from: string, to: string) => brief(json(project(asking(from)), '.', put(asking(to))));
+  assert.deepEqual(upgraded('^3.25.0', '^4.0.0'), ['changed Settings user.ts:2 theme {}']);
+  assert.deepEqual(upgraded('^3.25.0', '^3.20.0 || ^4.0.0'), []);
 });
 
 test('several schemas in one place', () => {
@@ -170,6 +217,78 @@ test('a payload is given once for everything that is wrong with it', () => {
   assert.deepEqual(entries, [
     ['user  new.ts:2', '{"id":"a"}', 'name: Invalid input: expected string, received undefined', 'the same in team', 'age: Invalid input: expected number, received undefined', 'the same in team'],
   ]);
+});
+
+test('the text only calls two things the same if they are', () => {
+  const source = (zod: string, isNew: boolean) => {
+    const [state, on, text] = [isNew ? '' : ", 'late'", isNew ? '' : ", 'daily'", (rule: string) => 'z.string()' + (isNew ? rule : '')];
+    const [stuck, weekly] = isNew ? ['', ''] : [", 'stuck'", ", 'weekly'"];
+    return `import { z } from '${zod}';
+const State = z.enum(['new', 'done'${state}]);
+export const Task = z.object({ state: State });
+export const Ticket = z.object({ state: z.enum(['new', 'done'${state}${stuck}]), title: z.string() });
+export const Todo = z.object({ state: State.optional(), title: z.string(), text: z.string() });
+export const Prefs = z.object({ mail: z.enum(['on', 'off'${on}]), post: z.enum(['on', 'off'${on}]), push: z.enum(['on', 'off'${on}${weekly}]) });
+export const Post = z.object({ slug: ${text('.refine((s) => s.length >= 3)')} });
+export const Page = z.object({ slug: ${text(".refine((s) => s.startsWith('/'))")}, title: z.string() });
+export const Link = z.object({ url: ${text(".regex(/^\\/\\w/, 'Invalid link')")} });
+export const Anchor = z.object({ url: ${text(".regex(/^#\\w/, 'Invalid link')")}, title: z.string() });
+export const Tag = z.object({ tag: ${text('.regex(/^[a-z]{3}$/)')} });
+export const Label = z.object({ tag: ${text('.regex(/^[A-Z]{3}$/)')}, title: z.string() });
+export const Short = z.object({ code: ${text(".min(3, 'Invalid code')")} });
+export const Long = z.object({ code: ${text(".min(9, 'Invalid code')")}, title: z.string() });
+export const Names = z.object({ first: ${text('.refine((s) => s.length >= 3)')}, last: ${text('.refine((s) => s.length >= 3)')} });
+`;
+  };
+  for (const zod of ['zod', 'zod/v3']) {
+    const root = installZod(put({ 'old.ts': source(zod, false), 'new.ts': source(zod, true) }));
+    const { out } = run(root, 'old.ts', 'new.ts');
+    const entries = out.split('\n\n').slice(1, -1).map((entry) => entry.split('\n').map((line) => line.trim())).map(([name, , , ...more]) => [name!.split(' ')[0]!, ...more]);
+    // Two patterns are different rules. Zod 3 does not say which one it was, and nobody knows what a function does.
+    const patterns = zod === 'zod' ? [['Link'], ['Anchor'], ['Tag'], ['Label']] : [['Link', 'also rejected in Anchor'], ['Tag', 'also rejected in Label']];
+    assert.deepEqual(entries.sort(), [
+      ['State'],
+      ['Task', 'the same in Todo'],
+      ['Ticket', 'also "stuck"'],
+      ['Prefs', 'the same for post'],
+      ['Prefs', 'also "weekly"'],
+      ['Post', 'also rejected in Page'],
+      ['Names', 'also rejected for last'],
+      ['Short'],
+      ['Long'],
+      ...patterns,
+    ].sort(), zod);
+    // With --json, there is one for each place anyway.
+    const found = json(root, 'old.ts', 'new.ts').findings;
+    assert.equal(found.length, 17, zod);
+    assert.deepEqual(Object.keys(found[0]!), ['kind', 'schema', 'file', 'line', 'path', 'reason', 'values', 'payload', 'code', 'through', 'missing']);
+  }
+});
+
+test('what little is known of a rule does not get in the way', () => {
+  const entries = (root: string) => run(root, 'old.ts', 'new.ts').out.split('\n\n').slice(1, -1).map((entry) => entry.split('\n').slice(2).map((line) => line.trim()));
+  for (const zod of ['zod', 'zod/v3']) {
+    const ip = (version: number) => (zod === 'zod' ? `z.jwt({ alg: 'HS${version}56' })` : `z.string().ip({ version: 'v${version}' })`);
+    const source = (isNew: boolean) => `import { z } from '${zod}';
+const text = z.string();
+const Json = ${isNew ? 'z.number()' : 'z.any()'};
+export const One = z.object({ from: ${isNew ? ip(4) : 'text'} });
+export const Other = z.object({ from: ${isNew ? ip(6) : 'text'}, title: text });
+export const Run = z.object({ meta: Json.optional(), extra: z.record(text, Json) });
+export const Odd = z.object({ list: text${isNew ? ".transform((value, context) => { context.addIssue({ code: 'invalid_union', errors: [{ code: 'custom', path: [], message: 'a' }], message: 'Not a list' }); return z.NEVER; })" : ''} });
+`;
+    const found = entries(installZod(put({ 'old.ts': source(false), 'new.ts': source(true) })));
+    assert.deepEqual(found.filter(([reason]) => /^(?:from|list)/.test(reason!)), [[zod === 'zod' ? 'from: Invalid JWT' : 'from: Invalid ip', 'also rejected in Other'], ['list: Not a list']], zod);
+    assert.equal(found.filter(([reason]) => /^(?:meta|extra)/.test(reason!)).length, 1, zod);
+  }
+  // An error is the same for all schemas, whatever the rest of the payload is.
+  const source = (zod: string) => `import { z } from '${zod}';
+const top = (text: string, context: any) => { if (context.path.length === 0) context.addIssue({ code: 'custom', message: 'top' }); };
+export const one = z.object({ name: z.string().superRefine(top) });
+export const other = z.object({ title: z.string().superRefine(top), n: z.string() });
+`;
+  const errors = entries(installZod(put({ 'old.ts': source('zod/v3'), 'new.ts': source('zod') }))).filter(([reason]) => reason!.startsWith('threw TypeError'));
+  assert.deepEqual(errors.map(([, ...more]) => more), [['also rejected in other']]);
 });
 
 test('a payload that would fill the screen is cut in the text', () => {
