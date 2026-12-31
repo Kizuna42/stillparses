@@ -257,11 +257,24 @@ function lookKeys(value: unknown): unknown {
   return typeof pairs === 'object' && pairs !== null && Symbol.iterator in pairs ? eachLooked(pairs as Iterable<unknown>) : pairs;
 }
 
-function* eachLooked(pairs: Iterable<unknown>): Generator<unknown> {
-  for (const one of pairs) {
-    const pair = look(one) as unknown[];
-    yield (typeof pair === 'object' && pair !== null) || typeof pair === 'function' ? [look(pair[0]), pair[1]] : pair;
-  }
+/** A generator would not do. Node.js closes what it goes through after any error in there, and it would not pass that on. */
+const eachLooked = (pairs: Iterable<unknown>): Iterable<unknown> => ({
+  [Symbol.iterator]() {
+    const from = pairs[Symbol.iterator]();
+    const { next } = from;
+    return {
+      next() {
+        const step = next.call(from);
+        return step.done ? step : { done: false, value: lookPair(step.value) };
+      },
+      return: () => from.return?.() ?? { done: true, value: undefined },
+    };
+  },
+});
+
+function lookPair(value: unknown): unknown {
+  const pair = look(value) as unknown[];
+  return (typeof pair === 'object' && pair !== null) || typeof pair === 'function' ? [look(pair[0]), pair[1]] : pair;
 }
 
 /**
