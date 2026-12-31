@@ -232,6 +232,19 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     // A tag that both versions know leads to its own option.
     const next = (most: number) => z.discriminatedUnion('type', [z.object({ type: z.literal(Kind.Cash) }), bank.extend({ iban: z.string().max(most) })]);
     await expect(next(100), next(9), ['rejected', 'iban', '{"type":"bank","iban":"aaaaaaaaaa"}']);
+    const kinds = (tag: unknown, most: number) => z.discriminatedUnion('type', [z.object({ type: tag, note: z.string().max(most) }), bank]);
+    const late = ['rejected', 'note', '{"type":"card","note":"aaaaaaaaaa"}'] as Expected;
+    await expect(kinds(z.enum(['card', Kind.Cash]), 100), kinds(z.enum(['card', 'cash']), 9), late);
+    await expect(kinds(z.literal('card').refine((type: string) => Kind.isCard(type)), 100), kinds(z.literal('card'), 9), late);
+    // Two that were not loaded are not the same one, whatever their order.
+    const [some, others] = [z.object({ type: z.literal(Kind.Cash), a: z.string().optional() }), z.object({ type: z.literal(Other.Bank), b: z.string().optional() })];
+    assert.deepEqual((await run(z.discriminatedUnion('type', [some, others]), z.discriminatedUnion('type', [others, some]))).findings, []);
+  });
+
+  if (z !== z3) test(version + ': a discriminated union that fails once it is used', async () => {
+    // Zod looks at a z.lazy() no sooner than that, and several schemas can share one.
+    const bad = z.discriminatedUnion('type', [z.object({ type: z.literal('card') }), z.lazy(() => z.discriminatedUnion('type', [z.lazy(() => z.string()) as any, z.object({ type: z.literal('cash') })]))]).optional();
+    for (const key of ['a', 'b']) await expect(z.object({ [key]: z.string().max(100), bad }), z.object({ [key]: z.string().max(9), bad }), ['rejected', key, `{"${key}":"aaaaaaaaaa"}`]);
   });
 
   test(version + ': nor what a function made with the help of something that was not loaded', async () => {

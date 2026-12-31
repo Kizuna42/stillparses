@@ -1,11 +1,11 @@
 import { ask, askLater, TooSlow } from './ask.ts';
-import { begin, isRaised } from './doubt.ts';
+import { begin, isRaised, isStandIn } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
 import { blame, explained, standInLabel } from './stand-in.ts';
 import { isByChance, restart } from './steady.ts';
-import { accepts, along, at, CHOICE, choicesOf, isPlain, isWaiting, own, ranked, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, own, ranked, set, STRANGER, unwrap } from './walk.ts';
 
 /**
  * rejected: the old version accepts a payload that the new one rejects. Data written before the change is at risk.
@@ -305,33 +305,38 @@ type Side = [model: Model, steps: Steps];
 
 /**
  * Whether one side may have taken the wrong option of a discriminated union. That is so if it only has this tag where one was
- * not loaded, and the other side knows it. Then another option may be meant, and what else is in this one says nothing.
+ * not loaded, and the other side knows it, or takes it for another one that was not loaded. What else is in this option then
+ * says nothing about the one that is meant.
  */
 function isMistaken([model, steps]: Side, [other, others]: Side, path: PropertyKey[], payload: unknown): boolean {
   return [model, ...steps.map(({ inner }) => inner)].some((one, index) => {
     const here = at(payload, path.slice(0, index));
-    return tagsOf(one).some((tag) => {
-      const [ours, theirs] = [one, index ? others[index - 1]!.inner : other].map((side) => inOptions(side, tag));
-      const isOpen = (choice: Model) => isAny(choice, ({ doubts }) => doubts.some(isRaised));
-      const isKnown = (choices: Model[]) => choices.some((choice) => !isOpen(choice) && accepts(choice, own(here, tag)));
-      return ours!.some(isOpen) && !isKnown(ours!) && isKnown(theirs!);
-    });
+    if (!isPlain(here)) return false;
+    const guessed = tagsFor(one, here).filter(({ open }) => open.length);
+    if (!guessed.length) return false;
+    const theirs = tagsFor(index ? others[index - 1]!.inner : other, here);
+    return guessed.some(({ key, open }) => theirs.some((tag) => tag.key === key && !tag.open.some((name) => open.includes(name))));
   });
 }
 
-/** The models that decide about the same value: the options of a union, also if one of them is another union. */
-function* optionsOf(model: Model | undefined, depth = 0): Generator<Model> {
+/**
+ * The tags by which a value gets to an option, or that an object asks for. If one is not known, "open" has the names of
+ * those that were not loaded in the option that was taken.
+ */
+function tagsFor(model: Model | undefined, here: Record<string, unknown>, depth = 0): { key: string; open: string[] }[] {
   const inner = model && unwrap(model);
-  if (!inner || depth > 20) return;
-  yield inner;
-  for (const next of inner.kind === 'union' ? inner.options : inner.kind === 'both' ? inner.sides : []) yield* optionsOf(next(), depth + 1);
+  if (!inner || depth > 20) return [];
+  const further = (next: Model | undefined) => tagsFor(next, here, depth + 1);
+  if (inner.kind === 'both') return inner.sides.flatMap((side) => further(side()));
+  if (inner.kind === 'object') return [...inner.keys].filter(([key, choice]) => isListed(choice()) && accepts(choice(), own(here, key))).map(([key]) => ({ key, open: [] }));
+  if (inner.kind !== 'union') return [];
+  const options = inner.options.map((option) => option());
+  const tags = inner.tag?.of() ?? [];
+  const known = tags.findIndex((some) => some.includes(own(here, inner.tag!.key)));
+  const taken = options[known] ?? options.find((option) => accepts(option, here)) ?? fit(here)(options)[0];
+  const open = known < 0 ? (tags[options.indexOf(taken!)] ?? []).filter(isStandIn).map((tag) => (typeof tag === 'string' ? tag : standInLabel(tag)!)) : [];
+  return [...(known >= 0 || open.length ? [{ key: inner.tag!.key, open }] : []), ...further(taken)];
 }
-
-/** The keys that tell which option is meant. */
-const tagsOf = (model: Model | undefined) => [...optionsOf(model)].flatMap((one) => (one.kind === 'union' && one.tag !== undefined ? [one.tag] : []));
-
-/** What each option has for a key. */
-const inOptions = (model: Model | undefined, key: string) => [...optionsOf(model)].flatMap((one) => (one.kind === 'object' && one.keys.has(key) ? [one.keys.get(key)!()] : []));
 
 /**
  * The same for a key of a record or of a map, and the value that it has there. An issue does not say which of the two it is
