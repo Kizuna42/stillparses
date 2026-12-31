@@ -419,6 +419,44 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
       ['accepted', 'n', '{}'],
     ));
 
+  test(version + ': a default that asks for the time, and that has changed', async () => {
+    const HOUR = 3_600_000;
+    const session = (time: number) => z.object({ expiresAt: z.number().default(() => Date.now() + time) });
+    await expect(session(HOUR), session(24 * HOUR), ['changed', 'expiresAt', '{}']);
+    await expect(session(HOUR), session(HOUR));
+    await expect(z.number().transform((s: number) => Date.now() + s * 1000), z.number().transform((s: number) => Date.now() + s), ['changed', '', '1']);
+    const trial = (days: number) => z.date().default(() => new Date(Date.now() + days * 24 * HOUR));
+    await expect(trial(7), trial(14), ['changed', '', 'undefined']);
+    await expect(z.object({ until: trial(7) }), z.object({ until: trial(14) }), ['changed', 'until', '{}']);
+    const at = (make: () => string) => z.object({ at: z.string().default(make) });
+    await expect(at(() => new Date().toISOString()), at(() => new Date().toISOString().slice(0, 10)), ['changed', 'at', '{}']);
+    await expect(at(() => new Date().toISOString()), at(() => 'never'), ['changed', 'at', '{}', /is now "never"$/]);
+    const { findings } = await run(z.object({ at: z.coerce.date().catch(() => new Date()) }), z.object({ at: z.coerce.date().catch(() => new Date(0)) }));
+    assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['changed', 'at']]);
+  });
+
+  test(version + ': a random default that is always the same now, and the other way round', async () => {
+    const job = (id: unknown) => z.object({ id: z.string().default(id) });
+    await expect(job(() => crypto.randomUUID()), job('none'), ['changed', 'id', '{}', /^".{36}" is now "none"$/]);
+    await expect(job('none'), job(() => crypto.randomUUID()), ['changed', 'id', '{}', /^"none" is now ".{36}"$/]);
+  });
+
+  test(version + ': the same random default after another one that is new', async () => {
+    const more = { token: z.string().default(() => crypto.randomUUID()).transform(() => 't').optional() };
+    const makes: (() => unknown)[] = [
+      () => crypto.randomUUID(),
+      () => Date.now() + '-' + Math.random(),
+      // These only have a few values, so the same one can come twice in a row.
+      () => 'abc'[Math.floor(Math.random() * 3)],
+      () => String(Math.floor(Math.random() * 10)),
+    ];
+    for (const make of makes) {
+      const post = (more: object) => z.object({ ...more, id: z.string().default(make) });
+      const { findings } = await run(post({}), post(more));
+      assert.deepEqual(findings.filter(({ path }) => path === 'id'), [], String(make));
+    }
+  });
+
   test(version + ': a function that sees the whole object', async () => {
     const whole = (change: (value: any) => unknown) => z.object({ name: z.string(), role: z.enum(['user', 'admin']), n: z.number() }).transform(change);
     const same = whole((value) => value);

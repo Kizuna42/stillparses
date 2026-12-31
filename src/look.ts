@@ -26,7 +26,7 @@ export interface Note {
   value: string | undefined;
   /** What a function says, which can quote the payload, and the signature without that. */
   said?: { message: string; by: string } | undefined;
-  /** The old version asked for a random number or the time, so another look may show something else. */
+  /** The old version asked for a random number, so another look may show something else. */
   chance?: boolean | undefined;
 }
 
@@ -252,16 +252,35 @@ function choose(path: PropertyKey[], choices: unknown[]): Issue {
   return { code: 'invalid_value', path, values, message: (values.length === 1 ? 'Invalid input: expected ' : 'Invalid option: expected one of ') + values.map((value) => show(value)).join('|') };
 }
 
-/** Whether a difference comes and goes with the random numbers, in which case it says nothing about the schema. */
-export async function isRandom(version: Model, payload: unknown, note: Note): Promise<boolean> {
-  if (note.kind !== 'changed') return false;
-  const [one, two] = [await run(version.schema, payload, 1), await run(version.schema, payload, 2)];
-  // Without an answer in time nobody knows. It can only be chance if there was some in the first place.
-  if ([one, two].some((each) => !each.ok && each.late)) return !!note.chance;
-  if (!one.ok || !two.ok) return one.ok !== two.ok;
+/**
+ * Seeds to compare the first one with. A choice of three can come out the same for two of them, so there are more. They are
+ * far apart, as the first number after a seed is close to the one after the next seed.
+ */
+const SEEDS = [2, ...Array.from({ length: 8 }, (_, index) => Math.imul(index + 1, 2_164_173_191) >>> 0)];
+
+/**
+ * Whether a difference comes and goes with the random numbers, in which case it says nothing about the schema. If one of the
+ * versions has the same value each time, the difference is there whatever the numbers are.
+ */
+export async function isRandom(older: Model, newer: Model, payload: unknown, note: Note): Promise<boolean> {
+  return note.kind === 'changed' && (await varies(older, older, payload, note)) && (await varies(newer, older, payload, note));
+}
+
+/** Whether a version has another value with other random numbers, in the place that the note is about. That has its name from the old version. */
+async function varies(version: Model, older: Model, payload: unknown, note: Note): Promise<boolean> {
   // If the value is gone now, it makes no difference that it was another one each time.
   const isGone = note.reason.startsWith('was ') || note.reason === 'is now dropped';
-  return [...differences(one.value, two.value)].some(({ path, ...sides }) => !(isGone && 'before' in sides && 'after' in sides) && showPath(general(path, along(version, path, payload), payload)) === showPath(note.path));
+  const one = await run(version.schema, payload, 1);
+  for (const seed of SEEDS) {
+    const two = await run(version.schema, payload, seed);
+    // Without an answer in time nobody knows. It can only be chance if there was some in the first place.
+    if ([one, two].some((each) => !each.ok && each.late)) return !!note.chance;
+    if (one.ok !== two.ok) return true;
+    if (!one.ok || !two.ok) return false;
+    if ([...differences(one.value, two.value)].some(({ path, ...sides }) => !(isGone && 'before' in sides && 'after' in sides) && showPath(general(path, along(older, path, payload), payload)) === showPath(note.path))) return true;
+    if (!one.chance && !two.chance) return false;
+  }
+  return false;
 }
 
 /** Whether a payload could have been written with this version in mind: every key in it is one that the version knows. */

@@ -120,7 +120,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
       const { late, notes } = await look(...versions, payload, { seed, recorded });
       return !late && !notes.has(signature);
     };
-    if ((await isGone(1)) || (await isGone(2)) || (await isRandom(versions[0], payload, note))) continue;
+    if ((await isGone(1)) || (await isGone(2)) || (await isRandom(...versions, payload, note))) continue;
     findings.push({
       kind: note.kind,
       path: visible(showPath(note.path)),
