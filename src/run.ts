@@ -137,8 +137,8 @@ async function part(job: Job, { memory, readable }: Resources, outcome: Outcome,
           const { findings } = job.doubtful!.pairs.find((one) => keyOf(one.schema) === keyOf(message.schema))!;
           const gone = new Set(message.gone.map((index) => findings[index]));
           const kept = comparison.findings.filter((one) => !gone.has(one));
-          // More than one finding can be about the same place, and one of these may have stayed.
-          const isKnown = ({ path, reason }: Finding) => kept.some((one) => one.kind === 'changed' && one.path === path && one.reason === reason);
+          // Those that have stayed are among the others as well, but the random numbers in them are not the same.
+          const isKnown = ({ path, payload }: Finding) => kept.some((one) => one.kind === 'changed' && one.path === path && one.payload === payload);
           comparison.findings = [...kept, ...message.findings.filter((one) => !isKnown(one))];
           comparison.stopped ||= message.stopped;
         } else if (message.type === 'stuck') {

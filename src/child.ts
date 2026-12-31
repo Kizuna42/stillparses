@@ -88,7 +88,7 @@ export type Message =
   | { type: 'stuck'; schema: Name; reason: string }
   | { type: 'counting' }
   | ({ type: 'counted'; schema: Name } & Pick<Comparison, 'recorded' | 'stopped'>)
-  /** Which of the doubtful results are none, and what else there is in the same places. */
+  /** Which of the doubtful results are none, and what the schema has with other random numbers. */
   | ({ type: 'settled'; schema: Name; gone: number[] } & Pick<Comparison, 'findings' | 'stopped'>)
   | { type: 'done' };
 
@@ -308,13 +308,12 @@ function optionsFor(job: Job, recorded: unknown[] | undefined, older: Loaded, ne
  * This takes a process of its own. In the one before, the old version would find what the new one has left behind.
  */
 async function settle(job: Job, { pairs, slow }: NonNullable<Job['doubtful']>): Promise<void> {
-  const only = (compiled: Compiled, some: string[]) => (some.every((file) => compiled.files.includes(file)) ? { ...compiled, files: compiled.files.filter((file) => some.includes(file)) } : compiled);
   const start = performance.now();
   const versions: [Loaded[], Loaded[]] = [[], []];
   for (const [index, all] of versions.entries()) {
-    const compiled = index ? only(job.newer, pairs.map(({ schema }) => schema.file)) : only(job.older, pairs.map(({ before }) => before.file));
     for (const seed of SEEDS) {
-      all.push(await load(compiled, job.avoid, new Map(), new Map(), { renamed: index ? job.renamed : {}, seed, slow: slow[index] }));
+      // This takes all of the files. One that is not imported by the others may still have prepared something for them.
+      all.push(await load(index ? job.newer : job.older, job.avoid, new Map(), new Map(), { renamed: index ? job.renamed : {}, seed, slow: slow[index] }));
       // Without all of them, what is known already counts. The first one tells whether there is time for that.
       const done = versions[0].length + versions[1].length;
       if (((performance.now() - start) / done) * 2 * SEEDS.length > SETTLING.loading) return;
@@ -330,7 +329,7 @@ async function settle(job: Job, { pairs, slow }: NonNullable<Job['doubtful']>): 
   const end = performance.now() + SETTLING.comparing;
   for (const { before: was, schema, findings } of pairs) {
     const left = end - performance.now();
-    if (left <= 0) return;
+    if (left < 1_000) return;
     const gone: number[] = [];
     const [older, newer] = [before!.map((all) => all.get(keyOf(was))), after!.map((all) => all.get(keyOf(schema)))];
     if ([...older, ...newer].includes(undefined)) continue;
@@ -346,10 +345,10 @@ async function settle(job: Job, { pairs, slow }: NonNullable<Job['doubtful']>): 
         if (values.size === SEEDS.length) gone.push(index);
       }
       if (!gone.length) continue;
-      // Each place has only one finding, with the smallest payload. Another payload may show that something did change there.
+      // There is only one finding for each place, or for all of a Map, and it has the smallest payload. Another payload may show
+      // that something else did change there, and call the place something else.
       const again = await compare(older[0]!, newer[0]!, { ...rest, zod, time: Math.min(8_000, left) });
-      const places = new Set(gone.map((index) => findings[index]!.path));
-      await tell({ type: 'settled', schema, gone, findings: again.findings.filter(({ kind, path }) => kind === 'changed' && places.has(path)), stopped: again.stopped && !again.same });
+      await tell({ type: 'settled', schema, gone, findings: again.findings.filter(({ kind }) => kind === 'changed'), stopped: again.stopped && !again.same });
     } catch {
       // It stays as it was.
     }

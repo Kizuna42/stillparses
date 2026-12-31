@@ -801,6 +801,20 @@ test('a change that has to do with a random number is not taken for chance', () 
     // The smallest payload shows the default, but it is another one that shows what did change in the same place.
     assert.deepEqual(changes('z.object({ id: text.default(id) })', 'z.object({ id: text.trim().default(id) })'), ['changed id " " is now "" {"id":" "}']);
   }
+  const [older, newer] = ['z.string()', 'z.string().trim()'];
+  const trimmed = (value: (text: string) => string) => found({ 'b.ts': source('zod', value(older), start) }, { ...salt, 'b.ts': source('zod', value(newer), "import './salt';\n" + start) });
+  // The same in a record and in a Map, where the place has another name then.
+  assert.deepEqual(trimmed((text) => `z.object({ r: z.record(z.string(), ${text}).default({ main: id }) })`), ['changed r.* " " is now "" {"r":{"a":" "}}']);
+  assert.match(trimmed((text) => `z.object({ m: z.map(z.string().max(3), ${text}).transform((m) => new Map([...m, ['generated', id]])) })`).join(), /^changed m\S* " " is now ""/);
+  // Only one of two options is random, and the other one is still shown once.
+  const options = (prefix: string) => `z.discriminatedUnion('k', [z.object({ k: z.literal('a'), id: text.default(id) }), z.object({ k: z.literal('b'), id: text.default('${prefix}' + id) })])`;
+  const both = found({ 'b.ts': source('zod', options('p-'), start) }, { ...salt, 'b.ts': source('zod', options('q-'), "import './salt';\n" + start) });
+  assert.match(both.join(), /^changed id "p-[^,]* is now "q-[^,]* {"k":"b"}$/);
+  // A file that is not imported can matter for another one.
+  const [reg, use] = ["import { reg } from './reg';\n", (prefix: string) => source('zod', 'z.string()', `import { reg } from './reg';\nreg.set('prefix', '${prefix}');\n`)];
+  const fromReg = "z.object({ id: text.default((reg.get('prefix') ?? '') + id) })";
+  const registered = found({ 'reg.ts': 'export const reg = new Map<string, string>();\n', 'a.ts': use('usr_'), 'b.ts': source('zod', fromReg, reg + start) }, { ...salt, 'a.ts': use('acct_'), 'b.ts': source('zod', fromReg, "import './salt';\n" + reg + start) });
+  assert.match(registered.join(), /^changed id "usr_.* is now "acct_/);
   // With recorded payloads, a schema that turns out to be the same still counts as checked.
   const own = `z.object({ id: z.string().default(id) })`;
   const recorded = repository({ 'b.ts': source('zod', own, start) }, { ...salt, 'b.ts': source('zod', own, "import './salt';\n" + start), 'node_modules/data.jsonl': '{"id":"x"}\n' });
