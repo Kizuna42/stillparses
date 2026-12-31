@@ -15,14 +15,14 @@ import { pathToFileURL } from 'node:url';
 import type { Comparison } from './compare.ts';
 import { compare, count } from './compare.ts';
 import { constants, toTry, type Constants } from './constants.ts';
-import { actual, apart, decider, end as endLoading, made } from './decisions.ts';
+import { actual, apart, decider, end as endLoading, made, undecided } from './decisions.ts';
 import type { Entry, Line } from './instrument.ts';
 import { isSchema, Reader, zodOf, type Issue, type Schema } from './model.ts';
 import { start } from './modules.ts';
 import { isAsked, keyOf, namesAround, onesided, pair, type Loss, type Losses, type Name, type Named } from './pair.ts';
 import { isAlike } from './same.ts';
 import { remade, show, showPath } from './show.ts';
-import { aside, blame, deny, explained, labelFor, messages, nameIn, origins, standIn, standInLabel } from './stand-in.ts';
+import { aside, blame, both, deny, explained, labelFor, labelsIn, messages, nameIn, origins, standIn, standInLabel } from './stand-in.ts';
 import { isPlain } from './walk.ts';
 
 export interface Compiled {
@@ -375,13 +375,14 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
   // See forgiving.ts.
   globalThis.__lost = (file, error, name, code = '') => {
     const [origin, first, reason] = [origins.get(error as object), decider(), reasonOf(error)];
-    const by = first === undefined ? undefined : nameIn(first);
+    const by = first === undefined ? undefined : nameIn(labelsIn(first)[0]!);
     if (origin) unfit.set(origin, reason);
     lose({ file, reason, by });
     if (name === undefined) return standIn(first ?? file);
     const label = labelFor(by ?? file, file + '#' + name);
     losses.set(file + '#' + name, { file, name, code, label });
-    return standIn(label);
+    // With another answer it may not have failed, so it is up to those as well.
+    return standIn(both(label, undecided() ?? label));
   };
   // Files that esbuild could not compile.
   globalThis.__broken = (file, reason) => {
@@ -489,7 +490,7 @@ function collect(entry: Omit<Named, 'schema'>, isLikely: boolean, get: () => unk
     if (label === undefined) return isSchema(value) ? !known.push({ ...entry, name, schema: value }) : true;
     const parts: string[] = [];
     explore(actual(value), name, (one, name) => (isSchema(actual(one)) ? !parts.push(name) : true));
-    if (parts.length || (!depth && isLikely)) foreign.push({ schema: { file, name, line, id }, from: nameIn(label), parts });
+    if (parts.length || (!depth && isLikely)) foreign.push({ schema: { file, name, line, id }, from: nameIn(labelsIn(label)[0]!), parts });
     return false;
   };
   // What stands in the middle of something is only worked out now.
