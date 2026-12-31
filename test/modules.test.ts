@@ -768,9 +768,9 @@ test('a random number that is taken once, with other modules that take one befor
     const moved = { 'salt.ts': once('salt'), 'b.ts': source(zod, `id: ${own}`, salt + id.replace('ids', 'names') + more) };
     assert.deepEqual(changes(older, { ...moved, 'names.ts': once('id'), 'ids.ts': null }), []);
     assert.deepEqual(changes({ ...moved, 'names.ts': once('id') }, { ...older, 'names.ts': null }), []);
-    // The number is taken in the file of the schema, or by the way it is asked for in another one.
+    // The number is taken in the file of the schema, and in another way.
     const local = `const id = Math.random().toString(36).slice(2);\n`;
-    assert.deepEqual(changes({ 'b.ts': source(zod, `id: ${own}`, local) }, { 'salt.ts': once('salt'), 'b.ts': source(zod, `id: ${own}`, salt + local) }), []);
+    assert.deepEqual(changes({ 'b.ts': source(zod, `id: ${own}`, local) }, { 'salt.ts': once('salt'), 'b.ts': source(zod, `id: ${own}`, "import './salt';\n" + local) }), []);
     // It moves to a file that is new, or to one that was there before and takes one already.
     const here = { 'b.ts': source(zod, `id: ${own}`, once('id')), 'salt.ts': once('salt') };
     assert.deepEqual(changes(here, { 'ids.ts': once('id'), 'b.ts': source(zod, `id: ${own}`, id) }), []);
@@ -789,7 +789,7 @@ test('a choice between a few values that is made once, after another module has 
   const source = (other: string, before = '') => `import { z } from 'zod';\n${before}import { coins } from './coins';\nexport const A = z.object({ ${names.map((name, index) => `${name}: z.string().default(coins[${index}] ? 'a' : '${other}')`).join(', ')} });\n`;
   const coins = { 'coins.ts': `export const coins = Array.from({ length: ${names.length} }, () => Math.random() < 0.5);\n` };
   const salted = { 'salt.ts': 'export const salt = Math.random();\n' };
-  const changes = (other: string) => json(repository({ ...coins, 'b.ts': source('b') }, { ...salted, 'b.ts': source(other, "import { salt } from './salt';\n") }), '--base', 'main').findings;
+  const changes = (other: string) => json(repository({ ...coins, 'b.ts': source('b') }, { ...salted, 'b.ts': source(other, "import './salt';\n") }), '--base', 'main').findings;
   assert.deepEqual(changes('b'), []);
   // Some of them come out the same in both versions by chance, but not all.
   assert.ok(changes('c').length > names.length / 2);

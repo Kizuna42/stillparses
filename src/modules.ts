@@ -1,6 +1,7 @@
 import { runInThisContext } from 'node:vm';
 import { apart, begin } from './decisions.ts';
 import { breathe, origins } from './stand-in.ts';
+import { within } from './steady.ts';
 
 /**
  * Runs the modules of a program that forgiving.ts has been through, and gets out of those that never end, for example
@@ -65,7 +66,7 @@ function lazily(definition: Record<string, () => unknown>): Lazy {
       ahead = next = undefined;
     }, ...(isPackaged && { end: (error) => (failure = [error]) }) });
     try {
-      const result = apart(run);
+      const result = within(path, () => apart(run));
       if (result instanceof Promise) {
         waits = true;
         const done = () => void (waits &&= !passed);

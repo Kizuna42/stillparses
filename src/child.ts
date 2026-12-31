@@ -2,7 +2,7 @@
  * Runs in a process of its own, without the environment of the parent: it loads the modules of both versions and compares
  * their schemas. See run.ts for the other side.
  */
-import { install, whileLoading } from './steady.ts';
+import { beginVersion, install, whileLoading } from './steady.ts';
 
 install();
 
@@ -59,11 +59,13 @@ export interface Job {
   share: [index: number, count: number];
   recorded?: string[];
   most: number;
+  /** Gives each module random numbers of its own while it loads. See beginVersion() in steady.ts. */
+  seed?: number;
 }
 
 export type Message =
   | { type: 'loading'; file: string }
-  | { type: 'loaded'; schemas: Name[]; failed: Failure[]; lost: Failure[]; gone: Name[]; added: Name[]; foreign: Foreign[]; local: string[]; covered: Name[]; unfit: Failure[] }
+  | { type: 'loaded'; schemas: Name[]; failed: Failure[]; lost: Failure[]; gone: Name[]; added: Name[]; foreign: Foreign[]; local: string[]; covered: Name[]; unfit: Failure[]; shifted: boolean }
   | { type: 'start'; schema: Name }
   | ({ type: 'result' } & Result)
   | { type: 'stuck'; schema: Name; reason: string }
@@ -150,8 +152,8 @@ let loaded = false;
 async function work(job: Job): Promise<void> {
   isolate();
   const [failedBefore, failed, lost] = [new Map<string, string>(), new Map<string, string>(), new Map<string, Failure>()];
-  const older = await load(job.older, job.avoid, failedBefore, lost);
-  const newer = await load(job.newer, job.avoid, failed, lost);
+  const older = await load(job.older, job.avoid, failedBefore, lost, {}, job.seed);
+  const newer = await load(job.newer, job.avoid, failed, lost, job.renamed, job.seed);
   const losses = onesided(older, newer, job.renamed);
   globalThis.__absent = standIn;
   loaded = true;
@@ -218,6 +220,7 @@ async function work(job: Job): Promise<void> {
     local: [...newer.local].flatMap(([file, lines]) => (asked(file) ? lines.map((line) => file + ':' + line) : [])),
     covered: newer.covered,
     unfit,
+    shifted: [...newer.taken].some(([module, sum]) => (older.taken.get(module) ?? sum) !== sum),
   });
   // All of this is done again without them.
   if (unfit.length) return;
@@ -358,7 +361,8 @@ function isolate(): void {
   }
 }
 
-async function load({ main, libraries, versions, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; covered: Name[]; unfit: Map<string, string>; versionOf: (schema: Schema) => string } & Losses> {
+async function load({ main, libraries, versions, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>, renamed: Job['renamed'], seed: number | undefined): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; covered: Name[]; unfit: Map<string, string>; versionOf: (schema: Schema) => string; taken: ReadonlyMap<string, number> } & Losses> {
+  const taken = beginVersion(renamed, seed);
   // A module gets here before it has given a value to anything, so its schemas have to wait.
   const found = new Map<string, { place: number; entries: Entry[]; lines: Line[] }>();
   const places = new Map(files.map((file, index) => [file, index]));
@@ -463,7 +467,7 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
   for (const some of Map.groupBy(schemas, (one) => keyOf({ ...one, id: one.hash })).values()) some.forEach((one, index) => (one.id = one.hash + (index ? '-' + index : '')));
   // A package can have a copy of Zod in its own code, and nobody knows the version of that.
   const versionOf = (schema: Schema) => classes.find(([{ prototype }]) => Object.prototype.isPrototypeOf.call(prototype, schema))?.[1] ?? '';
-  return { schemas, foreign, local, covered, unfit, versionOf, losses: [...losses.values()], declared };
+  return { schemas, foreign, local, covered, unfit, versionOf, taken: new Map(taken), losses: [...losses.values()], declared };
 }
 
 /** Whether a copied chain begins with a schema. Undefined if a package has decided about that, or if it is out of reach. */

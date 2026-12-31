@@ -23,6 +23,8 @@ export interface Outcome {
   stuck: Stuck[];
   /** Modules of packages that failed. If there are any, nothing has been compared yet. */
   unfit: Failure[];
+  /** A module took other random numbers while it loaded than in the old version. */
+  shifted: boolean;
 }
 
 /** A schema that could not be compared. */
@@ -47,7 +49,7 @@ export interface Resources {
 
 /** Compares the schemas of two compiled versions in some child processes. */
 export async function run(job: Omit<Job, 'share' | 'avoid' | 'skip' | 'uncounted'>, resources: Resources, report: (done: number, total: number) => void = () => {}): Promise<Outcome> {
-  const outcome: Outcome = { failed: [], lost: [], gone: [], added: [], foreign: [], local: [], covered: [], results: [], stuck: [], unfit: [] };
+  const outcome: Outcome = { failed: [], lost: [], gone: [], added: [], foreign: [], local: [], covered: [], results: [], stuck: [], unfit: [], shifted: false };
   const seen = new Map<string, Name>();
   const left = () => {
     const done = new Set([...outcome.results, ...outcome.stuck].map(({ schema }) => keyOf(schema)));
@@ -100,8 +102,9 @@ async function part(job: Job, { memory, readable }: Resources, outcome: Outcome,
           module = message.file;
           watch(PATIENCE.module);
         } else if (message.type === 'loaded') {
-          const { type: _, schemas, unfit, ...rest } = message;
+          const { type: _, schemas, unfit, shifted, ...rest } = message;
           outcome.unfit.push(...unfit);
+          outcome.shifted ||= shifted;
           // The one that got furthest knows best.
           if (schemas.length >= seen.size) Object.assign(outcome, rest);
           for (const schema of schemas) seen.set(keyOf(schema), schema);
