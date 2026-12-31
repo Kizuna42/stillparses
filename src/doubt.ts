@@ -1,6 +1,6 @@
 import { describe } from './same.ts';
 import { blame, caller, standIn, standInLabel, touch, within, type Call } from './stand-in.ts';
-import { labelWithin } from './walk.ts';
+import { at, labelsWithin, labelWithin, placeOf } from './walk.ts';
 
 /**
  * A rule that needs something that was not loaded can only guess. So its verdict does not count, and the rest of the
@@ -251,11 +251,157 @@ function unread(value: unknown): unknown {
   return label === undefined ? value : standIn(label);
 }
 
+/** Schemas that leave out what they have to say against a stand-in. */
+const lenient = new WeakSet<object>();
+
+/** How often something was let through although a schema would have had something to say against it, and how often a default was. */
+const pardons = { values: 0, defaults: 0 };
+
+/** What schemas may leave out for now. A default can be left out on its own, as most of them fit their schema. */
+export type Leave = 'all' | 'defaults' | 'nothing';
+
+let leave: Leave = 'all';
+
+/** What a schema let through while it was asked. The next question tells whether it would accept the value without that. */
+export function watchPardons(): () => { values: boolean; defaults: boolean } {
+  const { values, defaults } = pardons;
+  return () => ({ values: pardons.values > values, defaults: pardons.defaults > defaults });
+}
+
+/** Asks a schema for what it has to say, also against a stand-in. */
+export function strictly<T>(most: Leave, ask: () => T): T {
+  leave = most;
+  let result: T | undefined;
+  try {
+    result = ask();
+  } finally {
+    if (!(result instanceof Promise)) leave = 'all';
+  }
+  return result instanceof Promise ? (result.finally(() => (leave = 'all')) as T) : result;
+}
+
+interface Issue {
+  code?: string;
+  path?: PropertyKey[] | null;
+  keys?: string[];
+  /** What it is about. Only Zod 4 says that, and its path does not lead to an item of a Set. */
+  input?: unknown;
+}
+
+/** Makes a schema accept a stand-in without a look at it, and what has one in it unless there is something wrong with the rest. */
+export function acceptWithin(schema: Definition): void {
+  accept(schema, isStandIn);
+  forgive(schema);
+}
+
+/**
+ * Makes a schema leave out what it has to say against a stand-in somewhere in a value. One that goes on without a part that
+ * fails, such as a union, needs this for each of these parts.
+ */
+export function forgive(schema: Definition): void {
+  if (!schema || isStandIn(schema) || lenient.has(schema)) return;
+  lenient.add(schema);
+  // Most values have none in them, and a union asks many options, so only an issue is a reason to look for one.
+  if (schema._zod) {
+    const { run } = schema._zod;
+    schema._zod.run = (payload: Payload, context: unknown) => {
+      const { value, issues } = payload;
+      const before = issues.length;
+      const settle = (result: Payload) => {
+        // The first ones are from what came before this schema. One that gives another payload does not have them.
+        const label = pardon(result.issues, value, result.issues === issues ? before : 0);
+        if (label !== undefined) Object.assign(result, { value: standIn(label), aborted: false });
+        return result;
+      };
+      // An intersection throws if its two results do not fit together, and that of a side that left something out never does.
+      const recover = (error: unknown) => {
+        if (!/^Unmergable intersection/.test((error as Error)?.message) || !hasStandIn(value)) throw error;
+        return settle({ value, issues: [{ code: 'invalid_intersection_types' }] });
+      };
+      try {
+        const result = run(payload, context);
+        return result instanceof Promise ? result.then(settle, recover) : settle(result);
+      } catch (error) {
+        return recover(error);
+      }
+    };
+  } else {
+    const parse = schema._parse;
+    schema._parse = (input: { data: unknown; path: PropertyKey[]; parent?: { common?: { issues: Issue[] } } }, ...more: unknown[]) => {
+      const common = input.parent?.common;
+      // Versions before 3.14.1 keep their issues elsewhere, and the first ones are given the value on its own.
+      if (!common?.issues) return parse.call(schema, input, ...more);
+      // The path is a getter of a class, so a copy of the input would not have it.
+      const { data, path, parent } = input;
+      // Others may add theirs to the same list while this one waits.
+      const issues: Issue[] = [];
+      const settle = (result: unknown) => {
+        const label = pardon(issues, data, 0, path.length);
+        common.issues.push(...issues);
+        return label === undefined ? result : { status: 'valid', value: standIn(label) };
+      };
+      const result = parse.call(schema, { data, path, parent: { ...parent, common: { ...common, issues } } });
+      return result instanceof Promise ? result.then(settle) : settle(result);
+    };
+  }
+}
+
+interface Payload {
+  value: unknown;
+  issues: Issue[];
+}
+
+/** Takes the issues out that may only be there because of a stand-in, from a position on. If there was nothing else against the value, it gives the label of one. */
+function pardon(issues: Issue[], value: unknown, from: number, depth = 0): string | undefined {
+  if (leave !== 'all' || issues.length === from) return undefined;
+  const [rest, open]: [Issue[], Issue[]] = [issues.slice(0, from), []];
+  for (const issue of issues.slice(from)) (isUnsure(issue, value, depth) ? open : rest).push(issue);
+  if (!open.length) return undefined;
+  pardons.values++;
+  // A function in the schema may have made what the issue is about, and then it is not in the value.
+  const labels = [...labelsWithin([value, open.map(({ path, keys, input }) => [path, keys, input])])];
+  for (const label of labels) touch(label, true);
+  issues.splice(0, issues.length, ...rest);
+  return rest.length === from ? labels[0] : undefined;
+}
+
+/** Whether an issue may only be there because a value has a stand-in in it. "depth" is how much of its path leads to the value. */
+function isUnsure({ code, path, keys = [], input }: Issue, value: unknown, depth: number): boolean {
+  let here = value;
+  for (const key of path && path.length > depth ? placeOf(value, path.slice(depth)) : []) {
+    // It may have this key as well, or the key may be another one.
+    if (isStandIn(here) || hasStandIn(key) || (at(here, [key]) === undefined && isCopy(here))) return true;
+    if (here instanceof Set) {
+      const items = [...here];
+      // In Zod 4, the path begins at the item, and nobody knows which one that is.
+      if (!Object.hasOwn(items, key)) return hasStandIn(input ?? here);
+      here = items[key as number];
+    } else here = at(here, [key]);
+  }
+  if (isStandIn(here) || isStandIn(input)) return true;
+  if (code === 'unrecognized_keys') return keys.some(isStandIn);
+  // Nobody knows how many items there are if some of them come from a package. An issue about a key of a Map does not say which, and two results only fit together if both are known.
+  return /^(?:too_small|too_big|invalid_key|invalid_element|invalid_intersection_types)$/.test(code ?? '') && hasStandIn(input ?? here);
+}
+
+/** Whether everything in a package that was not loaded has been copied into an object. Then it can have any other key as well. */
+export function isCopy(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && Object.keys(value).some(isStandIn);
+}
+
 /** A stand-in is the result of a function that was not loaded, so nobody knows whether the real one would fit. */
 export const isStandIn: Condition = (value) => standInLabel(value) !== undefined;
 
-/** The same for a list or an object with one in it. */
-export const hasStandIn: Condition = (value) => labelWithin(value) !== undefined;
+/** The same for a list, an object, a Map or a Set with one in it. */
+const hasStandIn: Condition = (value) => labelWithin(value) !== undefined;
+
+/** The same for the schema of a default, which may not even look at it. */
+export const isDefault: Condition = (value) => {
+  if (isStandIn(value)) return true;
+  if (leave === 'nothing' || !hasStandIn(value)) return false;
+  pardons.defaults++;
+  return true;
+};
 
 /** For a schema that has parts of which nobody knows what they are. */
 export const isAnything: Condition = () => true;

@@ -1358,6 +1358,32 @@ export const same = z.array(z.string()).default([${code}]);
   for (const file of ['four.ts', 'three.ts']) assert.deepEqual(findings.filter((one) => one.file === file).map(({ schema, path, reason }) => [schema, path, reason].join(' ')).toSorted(), expected);
 });
 
+test('values of a package inside of a list, a Map or a Set that a function makes or a default has', () => {
+  const source = (zod: string, currency: string, code: string) => `import { z } from '${zod}';
+import { Currency } from 'shop-kit';
+const [one, same] = [[Currency.${currency}], [${code}]];
+export const piped = z.string().transform(() => one).pipe(z.array(z.string()));
+export const pre = z.preprocess((value) => value ?? one, z.array(z.string()));
+export const map = z.map(z.string(), z.string()).default(new Map([['a', Currency.${currency}]]));
+export const set = z.set(z.string()).default(new Set([Currency.${currency}]));
+export const samePiped = z.string().transform(() => same).pipe(z.array(z.string()));
+export const samePre = z.preprocess((value) => value ?? same, z.array(z.string()));
+export const sameMap = z.map(z.string(), z.string()).default(new Map([['a', ${code}]]));
+export const sameSet = z.set(z.string()).default(new Set([${code}]));
+`;
+  const files = (currency: string, code: string) => ({ 'four.ts': source('zod', currency, code), 'three.ts': source('zod/v3', currency, code) });
+  const root = repository(files('euro', "'EUR'"), files('yen', 'Currency.euro'));
+  const missing = json(root, '--base', 'main');
+  assert.deepEqual(brief(missing), []);
+  // All that piped gives is what comes from the package, so nobody knows whether the old version accepts anything.
+  assert.deepEqual([missing.notChecked, missing.compared], [['Rules that use shop-kit, which is not installed: piped, pre, map and 13 more', 'Schemas for which no payload was found that the old version accepts: piped, piped'], 14]);
+  put({ 'node_modules/shop-kit/index.js': "exports.Currency = { euro: 'EUR', yen: 'JPY' };\n" }, root);
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual(notChecked, []);
+  const expected = ['map  new Map([["a","EUR"]]) is now new Map([["a","JPY"]])', 'piped [] "EUR" is now "JPY"', 'pre [] "EUR" is now "JPY"', 'set  new Set(["EUR"]) is now new Set(["JPY"])'];
+  for (const file of ['four.ts', 'three.ts']) assert.deepEqual(findings.filter((one) => one.file === file).map(({ schema, path, reason }) => [schema, path, reason].join(' ')).toSorted(), expected);
+});
+
 test('recorded payloads and data for the old version', () => {
   const root = repository(
     { 'a.ts': "import { z } from 'zod';\nexport const a = z.object({ kind: z.string(), n: z.number() });\n" },
