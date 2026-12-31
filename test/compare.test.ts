@@ -254,7 +254,7 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(nested({}), nested(cc));
 
     // Everything else is still found, and so is a key that the function makes or reads.
-    await expect(text(row()), text(row(cc, z.string().max(5))), ['rejected', 'to', '"{\\"to\\":\\"2024-01-02\\"}"']);
+    await expect(text(row()), text(row(cc, z.string().max(5))), ['rejected', 'to', '"{\\"to\\":\\"aaaaaa\\"}"']);
     await expect(text(row({}, z.enum(['a', 'b']))), text(row(cc, z.enum(['a']))), ['rejected', 'to', '"{\\"to\\":\\"b\\"}"']);
     await expect(text(row()), text(row(cc, z.number())), ['rejected', 'to', '"{\\"to\\":\\"\\"}"'], ['accepted', 'to', '"{\\"to\\":0}"']);
     await expect(text(row()), text(row({ ...cc, id: z.string() })), ['rejected', 'id', '"{\\"to\\":\\"\\"}"']);
@@ -476,6 +476,32 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
         assert.deepEqual([findings, missing], [[], ['a-package']]);
       }
     }
+  });
+
+  test(version + ': a value that was not loaded inside of a longer text', async () => {
+    const forms: ((value: any) => unknown)[] = [
+      (value) => z.string().startsWith(`${value}_`),
+      (value) => z.string().endsWith('_' + value),
+      (value) => z.string().includes(`_${value}_`),
+      (value) => z.string().regex(new RegExp(`^${value}_`)),
+      (value) => z.string().default(`${value}_1`),
+      (value) => z.literal(`${value}_1`),
+      (value) => z.enum([`${value}_1`, 'x']),
+      (value) => z.object({ id: z.string().startsWith(`${value}_`) }),
+    ];
+    for (const name of ['a-package', '@shop/contracts']) {
+      const { prefix }: any = standIn(name);
+      for (const form of forms) {
+        // In both versions it is the same text, whichever value was asked for.
+        for (const [one, two] of [[prefix.user, prefix.team], [prefix.user, 'usr'], ['usr', prefix.user]]) {
+          const { same, findings, missing } = await run(form(one), form(two));
+          assert.deepEqual([same, findings, missing], [false, [], [name]], String(form));
+        }
+      }
+    }
+    // A message decides nothing.
+    const { prefix }: any = standIn('a-package');
+    assert.equal((await run(z.string().min(2, `${prefix.user} is short`), z.string().min(2, `${prefix.team} is short`))).same, true);
   });
 
   test(version + ': a value that was not loaded inside of a list or an object', async () => {
@@ -1117,6 +1143,49 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(z.preprocess((value: unknown) => value, z.object({ name: z.string() })), z.preprocess(trimmed, z.object({ name: z.string() })), ['changed', 'name', '{"name":" "}']);
   });
 
+  test(version + ': a new rule that only fails without the optional fields', async () => {
+    const text = () => z.string().optional();
+    const customer = () => z.object({ type: z.enum(['person', 'company']), vat: text(), taxId: text() });
+    const rule = (c: any) => c.type !== 'company' || c.vat || c.taxId;
+    const lost = async (older: any, newer: any, payload: string) => {
+      const { findings } = await run(older, newer, { constants: ['webhook'] });
+      assert.deepEqual(findings.map(({ kind, path, short }) => [kind, path, short]), [['rejected', '', payload]]);
+    };
+    const company = '{"type":"company"}';
+    await lost(customer(), customer().refine(rule), company);
+    await lost(customer().strict(), customer().strict().refine(rule), company);
+    await lost(customer().optional(), customer().refine(rule).optional(), company);
+    const hook = z.object({ type: z.string(), url: text() });
+    await lost(hook, hook.refine((h: any) => h.type !== 'webhook' || !!h.url), '{"type":"webhook"}');
+    const span = z.object({ allDay: z.boolean(), start: text(), end: text() });
+    await lost(span, span.refine((s: any) => s.allDay || s.start || s.end), '{"allDay":false}');
+    // Something else is around the object, but no other object.
+    const same = (value: unknown) => value;
+    await lost(customer().transform(same), customer().refine(rule).transform(same), company);
+    await lost(z.preprocess(same, customer()), z.preprocess(same, customer().refine(rule)), company);
+    const both = () => customer().and(z.object({ id: z.number() }));
+    await lost(both(), both().refine(rule), '{"id":1,"type":"company"}');
+    await lost(z.union([z.number(), customer()]), z.union([z.number(), customer().refine(rule)]), company);
+    const parsed = (schema: any) => z.string().transform((text: string) => JSON.parse(text)).pipe(schema);
+    const { findings } = await run(parsed(customer()), parsed(customer().refine(rule)));
+    assert.deepEqual(findings.filter(({ kind }) => kind === 'rejected').map(({ payload }) => JSON.parse(JSON.parse(payload!))), [{ type: 'company' }]);
+    // In a field or a list it is tried on its own.
+    await expect(z.object({ by: customer() }), z.object({ by: customer().refine(rule) }), ['rejected', 'by', `{"by":${company}}`]);
+    await expect(z.array(customer()), z.array(customer().refine(rule)), ['rejected', '[]', `[${company}]`]);
+    await expect(customer().refine(rule), customer().refine((c: any) => rule(c)));
+  });
+
+  test(version + ': an object in a field of another one is not tried both ways as a part of it', async () => {
+    const inner = () => z.object({ a: z.string().optional(), b: z.string().optional(), c: z.string().optional() });
+    const count = async (make: (inner: any) => any) => {
+      const { payloads, findings } = await run(make(inner()), make(inner()).refine((value: any) => value !== 0));
+      assert.deepEqual(findings, []);
+      return payloads;
+    };
+    const [alone, once, twice] = [await count((one) => one), await count((one) => z.object({ one })), await count((one) => z.object({ one: z.object({ one }) }))];
+    assert.ok(once < alone / 2 && twice < alone / 2, [alone, once, twice].join());
+  });
+
   test(version + ': the white space in a value is shown as it is', async () => {
     const indent = (by: string) => z.object({ indent: z.string().default(by) });
     await expect(indent('  '), indent('    '), ['changed', 'indent', '{}', /^" {2}" is now " {4}"$/]);
@@ -1137,6 +1206,13 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const { findings } = await run(z.enum(['a  b', 'c']), z.enum(['a b', 'c']));
     const [gone] = findings.filter(({ kind }) => kind === 'rejected');
     assert.equal(gone!.reason, version === 'Zod 3' ? "Invalid enum value. Expected 'a b' | 'c', received 'a  b'" : 'Invalid option: expected one of "a b"|"c"');
+  });
+
+  test(version + ': large objects with a rule do not take the time from the ones after them', async () => {
+    const fields = (name: string) => Object.fromEntries(Array.from({ length: 15 }, (_, index) => [name + index, index % 3 ? z.string().optional() : z.number()]));
+    const whole = (most: number) => z.object(fields('a')).and(z.object(fields('b'))).and(z.object(fields('c'))).and(z.object({ ...fields('d'), note: z.string().max(most) })).refine((value: any) => value.a0 !== 12345);
+    const { findings } = await run(whole(50), whole(20));
+    assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['rejected', 'note']]);
   });
 
   test(version + ': a field that is gone, along with its random default', () =>

@@ -444,6 +444,43 @@ test('the exit code when something that changed does not load', () => {
   assert.equal(run(installZod(put({ 'v1/a.ts': broken, 'v1/b.ts': schema, 'v2/a.ts': schema, 'v2/b.ts': schema })), 'v1', 'v2').code, 2);
 });
 
+test('a schema is asked for by its name, and its file does not load', () => {
+  const file = (...schemas: string[]) => "import { z } from 'zod';\n" + schemas.map((schema) => 'export const ' + schema + ';\n').join('');
+  const [order, limited] = ['Order = z.object({ id: z.string() })', 'Order = z.object({ id: z.string().max(5) }'];
+  const lines = file('OrderLine = z.object({ sku: z.string() })');
+  const [longer, plain, broken] = [lines.replace(' })', ', note: z.string().optional() })'), file(order), file(limited)];
+  const outcome = (root: string, only: string) => {
+    const { code, out } = run(root, '--base', 'main', '--only', only);
+    return [code, ...(out.match(/(?<=\n {2})\S+ did not load(?: in the old version)?(?=: )/g) ?? [])];
+  };
+
+  const [now, before] = ['shop.ts did not load', 'shop.ts did not load in the old version'];
+  for (const [older, newer, said] of [[plain, broken, now], [broken, plain, before]] as const) {
+    for (const after of [longer, lines]) {
+      const root = repository({ 'shop.ts': older, 'lines.ts': lines }, { 'shop.ts': newer, 'lines.ts': after });
+      for (const only of ['Order', 'shop.ts#Order']) assert.deepEqual(outcome(root, only), [2, said], only + ' ' + said);
+    }
+    const root = repository({ 'shop.ts': older, 'lines.ts': lines }, { 'shop.ts': newer, 'lines.ts': longer });
+    assert.deepEqual(outcome(root, 'OrderLine'), [0]);
+    const three = (source: string) => source.replace("'zod'", "'zod/v3'");
+    const old = repository({ 'shop.ts': three(older), 'lines.ts': three(lines) }, { 'shop.ts': three(newer), 'lines.ts': three(longer) });
+    assert.deepEqual([outcome(old, 'Order'), outcome(old, 'OrderLine')], [[2, said], [0]], 'Zod 3, ' + said);
+  }
+
+  // The file has another name now. Both names count.
+  const moved = repository({ 'old/shop.ts': plain + '(;\n', 'old/lines.ts': lines }, { 'old/shop.ts': null, 'old/lines.ts': null, 'new/shop.ts': plain, 'new/lines.ts': longer });
+  for (const only of ['Order', 'old/shop.ts#Order', 'new/shop.ts#Order']) assert.deepEqual(outcome(moved, only), [2, 'old/' + before], only);
+
+  // Another name for the same schema, one in an object, and one from a package that is not loaded.
+  const several = file(order, 'Same = Order', 'routes = { post: z.string() }', 'Kit = base.extend({ id: z.string() })').replace('\n', "\nimport { base } from 'order-kit';\n");
+  const all = repository({ 'shop.ts': several, 'lines.ts': lines }, { 'shop.ts': several + '(;\n', 'lines.ts': longer });
+  for (const only of ['#Same', 'routes.post', 'Kit']) assert.deepEqual(outcome(all, only), [2, now], only);
+
+  // It has moved to a file that does load, and is compared there.
+  const away = repository({ 'shop.ts': file(order, 'Shop = z.string()'), 'order.ts': file('Other = z.string()') }, { 'shop.ts': file('Shop = z.string('), 'order.ts': file('Other = z.string()', order) });
+  assert.deepEqual([outcome(away, 'Order'), outcome(away, 'Shop')], [[0], [2, now]]);
+});
+
 test('the exit code when nothing was compared', () => {
   const user = (name: string, rule = '') => "import { z } from 'zod';\nexport const " + name + ' = z.object({ name: z.string()' + rule + ' });\n';
   const index = "export * from './user';\n";
@@ -1014,6 +1051,31 @@ test('the result for other programs', () => {
 test('schemas for tables, when what makes them is not installed', () => {
   const table = (length: number) => "import { pgTable, varchar } from 'drizzle-orm/pg-core';\nimport { createInsertSchema } from 'drizzle-zod';\nimport { Hono } from 'hono';\nimport { validator } from 'hono/validator';\nexport const users = pgTable('users', { name: varchar({ length: " + length + " }) });\nexport const insertUser = createInsertSchema(users).omit({ id: true });\nexport const app = new Hono().put('/', validator('json', createInsertSchema(users).partial()));\n";
   assert.deepEqual(json(repository({ 'a.ts': table(120) }, { 'a.ts': table(60) }), '--base', 'main').notChecked, ['Schemas from drizzle-zod, which is not installed: insertUser, app.put("/").validator("json")']);
+});
+
+test('a value of a package inside of a longer text', () => {
+  const forms = {
+    starts: 'z.string().startsWith(`${prefix.user}_`)', added: "z.string().startsWith(prefix.user + '_')", preset: 'z.string().default(`${prefix.user}_1`)', literal: 'z.literal(`${prefix.user}_1`)',
+    choice: "z.enum([`${prefix.user}_1`, 'x'])", pattern: 'z.string().regex(new RegExp(`^${prefix.user}_`))', field: 'z.object({ id: z.string().startsWith(`${prefix.user}_`) })',
+  };
+  const names = Object.keys(forms).sort();
+  for (const name of ['shop-kit', '@shop/contracts']) {
+    const files = (value: string) => Object.fromEntries(['zod', 'zod/v3'].map((from, index) => [
+      'ab'[index] + '.ts', [`import { z } from '${from}';`, `import { prefix } from '${name}';`, ...Object.entries(forms).map(([key, code]) => `export const ${key} = ${code.replace('prefix.user', value)};`)].join('\n'),
+    ]));
+    const changed = repository(files('prefix.user'), files('prefix.team'));
+    const unchanged = repository(files("'usr'"), files('prefix.user'));
+    for (const root of [changed, unchanged]) {
+      const { findings, notChecked } = json(root, '--base', 'main');
+      assert.deepEqual([findings, notChecked], [[], [`Rules that use ${name}, which is not installed: starts, added, preset and 11 more`]]);
+      put(prefixed('node_modules/' + name, { 'package.json': JSON.stringify({ name, type: 'module', main: 'index.js' }), 'index.js': "export const prefix = { user: 'usr', team: 'team' };\n" }), root);
+    }
+    const { findings, notChecked } = json(changed, '--base', 'main');
+    for (const file of ['a.ts', 'b.ts']) assert.deepEqual([...new Set(findings.filter((one) => one.file === file).map(({ schema }) => schema))].sort(), names, file);
+    assert.deepEqual(notChecked, []);
+    const same = json(unchanged, '--base', 'main');
+    assert.deepEqual([same.findings, same.notChecked], [[], []]);
+  }
 });
 
 test('values of a package inside of a list or an object', () => {

@@ -11,7 +11,7 @@ import type { Failure } from './child.ts';
 import { changedConstants, type Constants } from './constants.ts';
 import { Repository } from './git.ts';
 import { entriesOf, install, projectOf, treeOf } from './packages.ts';
-import { isAsked } from './pair.ts';
+import { isFileAsked } from './pair.ts';
 import { ignoring, isCompared, missed, toJson, toText } from './report.ts';
 import { visible } from './show.ts';
 
@@ -242,7 +242,7 @@ async function main(): Promise<number> {
 function isUnknown(report: Report, { newer, packaged, constants, changed = new Set(Object.keys(constants)), twoFiles }: Plan): boolean {
   // Whatever was in a file that is gone, nothing takes its place. In a package, that may well have another name.
   const isGone = ({ file, now = file, older }: Failure) => !!older && !packaged && !newer.files.includes(now);
-  const failed = report.failed.filter((one) => !isGone(one) && [one.file, one.now ?? one.file].some((name) => isAsked(options.only, name)));
+  const failed = report.failed.filter((one) => !isGone(one) && isFileAsked(options.only, one));
   if (report.stuck.length || report.foreign.some(({ onesided }) => onesided) || report.checked.some(({ onesided }) => onesided.length) || failed.some(({ file, now = file }) => changed.has(now))) return true;
   if (report.checked.some(isCompared)) return false;
   // There was something to compare, or something that may be the same schema under another name.
