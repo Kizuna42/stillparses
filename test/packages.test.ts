@@ -365,6 +365,42 @@ export const fields = z.object({ [Role.User]: z.string(), name: z.string().max($
   }
 });
 
+test('an object with a constant of a package as a key, for .extend()', () => {
+  // Only the name of a field is up to the package.
+  const named: Record<string, string> = {
+    Order: 'const shape = { [Role.User]: z.string() };',
+    Tree: 'const shape = { [Role.User]: z.string(), size: z.number(), get inner() { return Tree.optional(); } };',
+    Written: 'const shape = {};\nshape[Role.User] = z.string();',
+    Listed: 'const shape = Object.fromEntries([[Role.User, z.string()]]);',
+    Spread: 'const first = { [Role.User]: z.string() }, shape = { ...first };',
+  };
+  // The package has a say in whether there is another note. Zod 3 has a finding for these, see #170.
+  const chosen: Record<string, string> = {
+    Replaced: 'const shape = flags.on ? { note: z.string(), [Role.User]: z.string() } : { [Role.User]: z.string() };',
+    Other: 'const shape = flags.off ? { [Role.User]: z.string() } : { note: z.string(), [Role.User]: z.string() };',
+    Added: 'const shape = { [Role.User]: z.string() };\nif (!flags.off) shape.note = z.string();',
+    AddedFirst: 'const shape = {};\nif (!flags.off) shape.note = z.string();\nshape[Role.User] = z.string();',
+    Picked: 'const first = { [Role.User]: z.string() }, shape = flags.off ? first : { note: z.string() };',
+    Unpacked: "const shape = { [Role.User]: z.string(), ...more };",
+    Paired: "const shape = Object.fromEntries([[Role.User, z.string()], flags.off ? ['a', z.string()] : ['note', z.string()]]);",
+  };
+  for (const zod of ['zod', 'zod/v3']) {
+    const cases = { ...named, ...(zod === 'zod' ? chosen : {}) };
+    const files = (most: number) => Object.fromEntries(Object.entries(cases).map(([name, shape]) => [name + '.js', `import { z } from '${zod}';\nimport { Role, flags, more } from 'shop-kit';\n${shape}\nexport const ${name} = z.object({ note: z.string().max(${most}) }).extend(shape);\n${zod === 'zod' && name === 'Order' ? `export const Safe = z.object({ note: z.string().max(${most}) }).refine((one) => one.note).safeExtend(shape);\n` : ''}`]));
+    const root = repository(files(9), files(5));
+    const found = () => {
+      const { findings, notChecked } = json(root, '--base', 'main');
+      return [findings.filter(({ schema }) => /^[A-Z]/.test(schema)).map(({ schema, code, missing }) => [schema, code, ...missing].join(' ')).sort(), notChecked];
+    };
+    const names = ['Listed', 'Order', ...(zod === 'zod' ? ['Safe'] : []), 'Spread', 'Tree', 'Written'];
+    const [findings, notChecked] = found();
+    assert.deepEqual(findings, names.map((name) => name + ' {"note":"aaaaaa"} shop-kit'));
+    assert.equal(notChecked!.filter((one) => one.includes('expected a plain object')).length, zod === 'zod' ? Object.keys(chosen).length : 0);
+    put({ 'node_modules/shop-kit/index.js': `const { z } = require('${zod}');\nexports.Role = { User: 'user' };\nexports.flags = { on: true, off: false };\nexports.more = { note: z.string() };\n` }, root);
+    assert.deepEqual(found(), [names.map((name) => name + ' {"note":"aaaaaa","user":"a"' + (name === 'Tree' ? ',"size":1}' : '}')), []]);
+  }
+});
+
 test('packages that are not installed, and code that has yet to be generated', () => {
   const schemas = (most: number) => `import { z } from 'zod';
 import { base, Color, shape } from '@acme/schemas';

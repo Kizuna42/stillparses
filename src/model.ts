@@ -39,7 +39,7 @@ export type Model = {
   /** Functions that may have made another value than they should. */
   guesses: Doubt[];
 } & (
-  | { kind: 'leaf'; values: unknown[]; /** These are all the values there are. */ complete?: boolean; /** Limits that no value comes near. */ beyond?: number[] }
+  | { kind: 'leaf'; values: unknown[]; /** These are all the values there are. */ complete?: boolean; /** Limits that no value comes near. */ beyond?: number[]; /** For a text, the lengths that its checks mention. */ lengths?: number[] }
   | { kind: 'object'; keys: Map<string, () => Model>; others: 'dropped' | 'kept' | 'rejected' | (() => Model) }
   | { kind: 'array' | 'set'; item: () => Model; sizes: number[] }
   | { kind: 'tuple'; items: (() => Model)[]; rest?: () => Model }
@@ -196,7 +196,7 @@ export class Reader {
           if (check.format && check.format !== 'regex') rules.formats.push(check.format);
           if (check.pattern) rules.patterns.push(check.pattern);
         }
-        return { ...base, kind: 'leaf', values: stringValues(rules), beyond: rules.limits.filter((limit) => limit >= LONGEST) };
+        return { ...base, kind: 'leaf', values: stringValues(rules), lengths: rules.limits, beyond: rules.limits.filter((limit) => limit >= LONGEST) };
       }
       case 'number':
       case 'int':
@@ -223,7 +223,7 @@ export class Reader {
       case 'enum':
         return this.#choices(schema, base, enumValues(def.entries));
       case 'template_literal':
-        return { ...base, kind: 'leaf', values: stringValues({ formats: [], patterns: [pattern], limits: [], starts: [], parts: [], ends: [], coerce: false }) };
+        return { ...base, kind: 'leaf', values: stringValues({ formats: [], patterns: [pattern], limits: [], starts: [], parts: [], ends: [], coerce: false }), lengths: [] };
       case 'object': {
         const unnamed = nameless(def.shape);
         return { ...base, kind: 'object', keys: this.#fields(def.shape), others: unnamed ? child(unnamed) : this.#others(def.catchall) };
@@ -332,7 +332,7 @@ export class Reader {
           else if (check.kind === 'regex') rules.patterns.push(check.regex);
           else rules.formats.push(check.kind);
         }
-        return { ...base, kind: 'leaf', values: stringValues(rules), beyond: rules.limits.filter((limit) => limit >= LONGEST) };
+        return { ...base, kind: 'leaf', values: stringValues(rules), lengths: rules.limits, beyond: rules.limits.filter((limit) => limit >= LONGEST) };
       }
       case 'ZodNumber':
       case 'ZodBigInt':

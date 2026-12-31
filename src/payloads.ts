@@ -10,7 +10,7 @@ import { rowOf, type Row } from './rows.ts';
 import { equal, fingerprint } from './same.ts';
 import { EACH, made, show } from './show.ts';
 import { touched } from './stand-in.ts';
-import { REALISTIC } from './strings.ts';
+import { REALISTIC, resized } from './strings.ts';
 import { takeTurns } from './turns.ts';
 import { accepts, along, at, complaints, facing, ignores, inside, isPlain, keeps, like, opposite, prune, set, STRANGER, unwrap } from './walk.ts';
 
@@ -625,6 +625,40 @@ export class Payloads {
         break;
     }
     yield* WRONG;
+    // Where something around this is the same text to a rule, it has been done there.
+    const outermost = outer.around.at(-1);
+    if (isMade(model) && !(outermost && unwrap(outermost) === unwrap(model))) yield* this.#lengths(model, other, full, place);
+  }
+
+  /** A rule in code may only let a certain kind of text through. So the limits on its length are tried with texts that it lets through. */
+  *#lengths(model: Model, other: Model | undefined, full: unknown, place: Place): Generator<unknown> {
+    const inner = unwrap(model);
+    if (inner.kind !== 'leaf' || !inner.lengths) return;
+    const lengths = new Set([...inner.lengths.flatMap((limit) => [limit, limit + 1, limit - 1]), ...counts(place, LONGEST_TEXT)]);
+    const outer = this.#busy.at(-1);
+    // A rule that takes its time may reject all of these, and then nobody else gets to look at the clock.
+    const isLate = () => clock() > (outer?.until ?? this.#until) && ((outer ?? this).stopped = true);
+    const fits = (text: string) => !isLate() && this.#fitting([text], model, other).length > 0;
+    const canMake = (length: number) => length > 0 && length <= LONGEST_TEXT;
+    // If the rule lets aaaa through, that has been tried with all of these lengths.
+    if (typeof full === 'string' && /^a+$/.test(full) && inner.lengths.filter(canMake).every((length) => fits('a'.repeat(length)))) return;
+    const texts: string[] = [];
+    for (const text of new Set([full, ...REALISTIC])) if (texts.length < 3 && typeof text === 'string' && text && fits(text)) texts.push(text);
+    const inOrder = [...lengths].filter(canMake).sort((a, b) => a - b);
+    // What is allowed goes from the length of the text to a limit, so after a few that are not, the next ones will not be either.
+    const resize = function* (text: string, some: number[]): Generator<string> {
+      let missed = 0;
+      for (const length of some) {
+        if (missed === MOST_MISSED || isLate()) return;
+        const next = resized(text, length, fits);
+        missed = next === undefined ? missed + 1 : 0;
+        if (next !== undefined) yield next;
+      }
+    };
+    yield* takeTurns(texts.flatMap((text) => [
+      resize(text, inOrder.filter((length) => length < text.length).reverse()),
+      resize(text, inOrder.filter((length) => length >= text.length)),
+    ]));
   }
 
   /** The values of a part, and what to try for each of them. That goes for those that come later, too. */
@@ -870,6 +904,9 @@ function written(place: Place): string[] {
 const LONGEST_TEXT = 1_000_000;
 const MANY = 1_000;
 
+/** How many lengths in a row a rule may reject before a text is not made any longer or shorter. */
+const MOST_MISSED = 5;
+
 /** How large a list may be in which all items differ, in characters and with something for each item: to be tried before other things, and at all. */
 const SOON = 20_000;
 const LATE = 500_000;
@@ -883,8 +920,10 @@ function isPossible(length: number, item: unknown): boolean {
 }
 
 /** Whether a value is the result of a function. */
-function isMade(model: Model): boolean {
-  return model.functions.length > 0 || (model.kind === 'pipe' && [model.from(), model.to()].some(isMade)) || (model.kind === 'wrap' && isMade(model.inner()));
+function isMade(model: Model, depth = 0): boolean {
+  if (model.functions.length || depth > 20) return model.functions.length > 0;
+  const further = model.kind === 'pipe' ? [model.from, model.to] : model.kind === 'wrap' ? [model.inner] : [];
+  return further.some((inner) => isMade(inner(), depth + 1));
 }
 
 /** The limits on the number of items in any part of a schema that takes such a list. */

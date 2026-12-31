@@ -327,14 +327,14 @@ export function questions(root: Node, code: string, { packages, natives, variabl
         return;
       case 'ObjectExpression':
         for (const one of node.properties as Node[]) {
-          if (one.type === 'SpreadElement') passed.has(node) && !owner ? divide(one.argument) : ask(one.argument);
+          if (one.type === 'SpreadElement') passed.has(node) && !owner ? divide(one.argument) : ask(one.argument, '__lookSpread');
           else if (one.kind === 'init' && !one.method && !owner) divide(one.value);
           // Zod can do with a field whose name is not known, but nobody finds anything else by such a name.
-          if (one.computed) !passed.has(node) ? ask(one.key) : owner || divide(one.key);
+          if (one.computed) !passed.has(node) ? ask(one.key, '__lookName') : owner || divide(one.key);
         }
         return;
       case 'MemberExpression':
-        if (node.computed) ask(node.property);
+        if (node.computed) ask(node.property, passed.has(node) ? '__lookName' : undefined);
         if (node.optional) ask(node.object, OWN);
         // Nothing but the object itself has a private field.
         if (node.property.type === 'PrivateIdentifier') askOwner(node.object, OWN);
