@@ -33,7 +33,7 @@
     "build": "node build.ts",
     "prepare": "node build.ts",
     "typecheck": "tsc",
-    "test": "node --test \"test/**/*.test.ts\"",
+    "test": "node --test --test-concurrency=3 \"test/**/*.test.ts\"",
     "check": "npm run typecheck && npm test"
   },
   "dependencies": {
