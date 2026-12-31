@@ -124,6 +124,16 @@ function isLikely(source: string): boolean {
   });
 }
 
+/**
+ * The name that --only asks for, if a file mentions it. For routes.post, that is routes: what stands in an object can come
+ * from another file. "part" can also be a path, or have one before the name.
+ */
+function nameWithin(part: string, text: string): string | undefined {
+  const name = part.slice(part.indexOf('#') + 1);
+  const first = /\.[cm]?[jt]sx?$/i.test(name) ? undefined : name.split('.').find(Boolean);
+  return first !== undefined && text.toLowerCase().includes(first.toLowerCase()) ? name : undefined;
+}
+
 /** Files that seem to contain schemas. */
 export async function candidates(tree: Tree, { prefix = '', withTests = false } = {}): Promise<Files> {
   const found: Required<Files> = { sources: [], tests: [], unread: [], absent: [] };
@@ -256,7 +266,14 @@ export async function check(request: Request): Promise<Report> {
 
   say('Loading the schemas');
   const outcome = await compared('', nothing, undefined, [second, first]);
-  const { failed, lost, gone, added, foreign, stuck, local } = outcome;
+  const { lost, gone, added, foreign, stuck, local } = outcome;
+  // Nobody knows what is in a file that loads in neither version, but its text tells whether it may be what was asked for.
+  const failed = await Promise.all(outcome.failed.map(async (one) => {
+    if (one.names || !request.only.length) return one;
+    const { file, now = file } = one;
+    const texts = await Promise.all([join(older.root, one.older ? file : renamed[file] ?? file), join(newer.root, now)].map((path) => readFile(path, 'utf8').catch(() => '')));
+    return { ...one, names: request.only.flatMap((part) => nameWithin(part, texts.join('\n')) ?? []) };
+  }));
   Object.assign(report, { failed, lost, gone, added, foreign, stuck, local });
   const results = new Map(outcome.results.map((result) => [keyOf(result.schema), result]));
 
