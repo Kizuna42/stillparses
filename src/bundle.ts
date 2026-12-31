@@ -422,6 +422,7 @@ interface Manifest {
   module?: string;
   main?: string;
   types?: string;
+  tsconfig?: string;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
@@ -586,21 +587,54 @@ class Workspace {
     return [manifest, { files: [], whole: '', leads: () => '' }];
   }
 
-  /** What a configuration file says, together with those that it extends, unless these are in a package. The last one counts. */
+  /** What a configuration file says, together with those that it extends. The last one counts. */
   #config(file: string, extending: string[] = []): Aliases {
     const [directory, config] = [dirname(file), this.#read<Config>(this.#present(file))];
     const found: Aliases = { files: [this.#name(file)] };
     for (const one of [config?.extends ?? []].flat()) {
-      const other = typeof one === 'string' && one.startsWith('.') && [one, one + '.json', one + '/tsconfig.json'].map((path) => join(directory, path)).find((path) => isFile(this.#present(path)));
+      if (typeof one !== 'string') continue;
+      const paths = one.startsWith('.') ? [one, one + '.json', one + '/tsconfig.json'].map((path) => [join(directory, path)]) : this.#packaged(one, directory);
+      const [other, ...pointing] = paths.find(([path]) => isFile(this.#present(path!))) ?? [];
       if (!other || other === file || extending.includes(other)) continue;
       const { files, ...rest } = this.#config(other, [...extending, file]);
-      found.files.push(...files);
+      found.files.push(...files, ...pointing.map((path) => this.#name(path)));
       Object.assign(found, rest);
     }
     const { baseUrl, paths } = config?.compilerOptions ?? {};
     if (typeof baseUrl === 'string') found.baseUrl = [directory, baseUrl];
     if (paths) found.paths = [directory, paths];
     return found;
+  }
+
+  /**
+   * The configuration files that a path such as @acme/tsconfig/base.json can mean, in the order in which esbuild looks for
+   * them. If only the package.json leads to one, the path of that comes with it.
+   */
+  #packaged(path: string, directory: string): string[][] {
+    const name = packageOf(path);
+    const inside = path.slice(name.length + 1);
+    const places: string[] = [];
+    for (let here = directory; here.startsWith(this.#root); here = dirname(here)) places.push(this.#unlinked(join(here, 'node_modules', name)));
+    // Without an installation it can still be a package of the workspace.
+    const own = this.#packages.get(name);
+    if (own) places.push(own.directory);
+    return places.flatMap((place) => {
+      const file = join(place, 'package.json');
+      const manifest = this.#read(this.#present(file));
+      const usual = (inside ? [inside + '/tsconfig.json', inside, inside + '.json'] : ['tsconfig.json']).map((one) => join(place, one));
+      const named = [...exported(manifest?.exports, inside ? './' + inside : '.'), ...(!inside && typeof manifest?.tsconfig === 'string' ? [manifest.tsconfig] : [])].map((one) => join(place, one));
+      return [...named.map((one) => (usual.includes(one) ? [one] : [one, file])), ...usual.map((one) => [one])];
+    });
+  }
+
+  /** Where a link in a node_modules leads. An installed package gets the same place in both versions, although only the working tree has it. */
+  #unlinked(path: string): string {
+    const found = [path, this.#present(path)].find((one) => existsSync(one));
+    if (!found) return path;
+    const real = realpathSync.native(found);
+    const ways = [this.#root, this.#tree.installed].map((root) => relative(realpathSync.native(root), real));
+    const way = ways.find((one) => !/^\.\.(?:[\\/]|$)/.test(one) && !isAbsolute(one));
+    return way === undefined ? path : join(this.#root, way);
   }
 
   /** Where to read a file. One that a tool has generated is often not under version control, and only there in the working tree. */

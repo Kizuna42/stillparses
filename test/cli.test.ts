@@ -302,8 +302,16 @@ test('an import that leads somewhere else because of a tsconfig.json or a packag
   const config = (compilerOptions: object, more = {}) => JSON.stringify({ ...more, compilerOptions });
   const paths = (name: string, more = {}) => config({ strict: true, paths: { '#limits': ['./src/' + name + '.ts'], ...more } });
   const manifest = (name: string, more = {}) => JSON.stringify({ name: 'app', type: 'module', imports: { '#limits': './src/' + name + '.ts' }, ...more });
+  /** What is in packages is linked, as an installation does it, and so is what pnpm has installed. */
+  const start = (older: Files, newer: Files) => {
+    const root = repository({ ...sources, ...older }, newer);
+    mkdirSync(join(root, 'node_modules/@acme'));
+    for (const name of new Set(Object.keys(older).flatMap((file) => /^packages\/([^/]+)/.exec(file)?.[1] ?? []))) symlinkSync(join(realpathSync.native(root), 'packages', name), join(root, 'node_modules/@acme', name), 'junction');
+    if (existsSync(join(root, 'node_modules/.pnpm'))) symlinkSync(join(realpathSync.native(root), 'node_modules/.pnpm/corp@1.0.0/node_modules/corp'), join(root, 'node_modules/corp'), 'junction');
+    return root;
+  };
   const outcome = (older: Files, newer: Files) => {
-    const { findings } = json(repository({ ...sources, ...older }, newer), '--base', 'main');
+    const { findings } = json(start(older, newer), '--base', 'main');
     return findings.map(({ file, code, through }) => [file, code, ...through].join(' ')).sort();
   };
   const both = (...through: string[]) => ['app/src/far.ts', 'app/src/name.ts'].map((file) => [file, '"aaaaaa"', ...through].join(' '));
@@ -328,6 +336,27 @@ test('an import that leads somewhere else because of a tsconfig.json or a packag
   const none = (more: object) => ({ 'app/package.json': manifest('narrow'), 'app/a.json': paths('wide'), 'app/b.json': config(more), 'app/tsconfig.json': '{"extends":["./a.json","./b.json"]}' });
   assert.deepEqual(outcome(none({}), { 'app/b.json': config({ paths: {} }) }), both('app/b.json'));
   assert.deepEqual(outcome({ 'app/tsconfig.json': '{"extends":"./base.jsonc"}', 'app/base.jsonc': paths('wide') }, { 'app/base.jsonc': paths('narrow') }), both('app/base.jsonc'));
+  // So can a package of the workspace, by any of the ways in which it says where the file is.
+  const limits = (name: string) => config({ paths: { '#limits': ['${configDir}/src/' + name + '.ts'] } });
+  const sharing = (path: string, more = {}): Files => ({ 'app/tsconfig.json': JSON.stringify({ extends: path }), 'packages/t/package.json': JSON.stringify({ name: '@acme/t', ...more }) });
+  for (const [path, file, more] of [
+    ['@acme/t/base.json', 'base.json'], ['@acme/t/base', 'base.json'], ['@acme/t', 'tsconfig.json'], ['@acme/t/base', 'base/tsconfig.json'],
+    ['@acme/t', 'main.json', { tsconfig: './main.json' }], ['@acme/t/app', 'configs/app.json', { exports: { './*': './configs/*.json' } }],
+  ] as const) assert.deepEqual(outcome({ ...sharing(path, more), ['packages/t/' + file]: limits('wide') }, { ['packages/t/' + file]: limits('narrow') }), both('packages/t/' + file), path + ' ' + file);
+  // Its paths are meant from where it is, and not from the link that leads there.
+  const next = (name: string) => config({ paths: { '#limits': ['../../app/src/' + name + '.ts'] } });
+  assert.deepEqual(outcome({ ...sharing('@acme/t/base.json'), 'packages/t/base.json': next('wide') }, { 'packages/t/base.json': next('narrow') }), both('packages/t/base.json'));
+  // One package can extend another one, and it can say that another of its files is meant now.
+  assert.deepEqual(outcome({ ...sharing('@acme/t/base.json'), 'packages/t/base.json': '{"extends":"@acme/u/base.json"}', 'packages/u/package.json': '{"name":"@acme/u"}', 'packages/u/base.json': limits('wide') }, { 'packages/u/base.json': limits('narrow') }), both('packages/u/base.json'));
+  const pointing = (name: string) => sharing('@acme/t/base.json', { exports: { './base.json': './' + name + '.json' } });
+  assert.deepEqual(outcome({ ...pointing('one'), 'packages/t/one.json': limits('wide'), 'packages/t/two.json': limits('narrow') }, pointing('two')), both('packages/t/package.json'));
+  // Only the file that has something to do with it is named here as well.
+  const exporting = (version: string) => sharing('@acme/t/base.json', { version, exports: { './*': './*' } });
+  assert.deepEqual(outcome({ ...exporting('1.0.0'), 'packages/t/base.json': limits('wide') }, { ...exporting('1.0.1'), 'packages/t/base.json': limits('narrow') }), both('packages/t/base.json'));
+  // Between two commits it takes no installation.
+  const committed = repository({ ...sources, ...sharing('@acme/t/base.json'), 'packages/t/base.json': limits('wide') }, { 'packages/t/base.json': limits('narrow') });
+  git(committed, 'commit', '-qam', 'two');
+  assert.deepEqual(json(committed, 'main..change').findings.map(({ file, code, through }) => [file, code, ...through].join(' ')).sort(), both('packages/t/base.json'));
   // On Windows, git makes files out of links.
   if (process.platform !== 'win32') {
     const linked = repository({ ...sources, 'app/tsconfig.json': '{"extends":"./config/base.json"}', 'wide/base.json': config({ paths: { '#limits': ['${configDir}/src/wide.ts'] } }), 'narrow/base.json': config({ paths: { '#limits': ['${configDir}/src/narrow.ts'] } }) }, {});
@@ -344,10 +373,14 @@ test('an import that leads somewhere else because of a tsconfig.json or a packag
   assert.deepEqual(outcome({ 'tsconfig.json': config({ paths: { '#limits': ['./app/src/narrow.ts'] } }), 'app/tsconfig.json': paths('wide') }, { 'app/tsconfig.json': null }), both('app/tsconfig.json'));
 
   // Whatever else changes in these files, the old version is not even compiled.
-  const unmoved = (older: Files, newer: Files) => assert.match(run(repository({ ...sources, ...older }, newer), '--base', 'main').out, /\nNone of the 4 modules with schemas changed, and neither did anything that they import\.\n$/);
+  const unmoved = (older: Files, newer: Files) => assert.match(run(start(older, newer), '--base', 'main').out, /\nNone of the 4 modules with schemas changed, and neither did anything that they import\.\n$/);
   unmoved({ 'app/package.json': manifest('wide') }, { 'app/package.json': manifest('wide', { version: '1.0.1', dependencies: { react: '^19.0.0' } }) });
   unmoved({ 'app/tsconfig.json': paths('wide') }, { 'app/tsconfig.json': config({ strict: false, paths: { '@/*': ['./src/*'], '#limits': ['./src/wide.ts'] }, baseUrl: '.' }) });
   unmoved({ 'app/tsconfig.json': config({ baseUrl: './src', paths: { '#limits': ['wide.ts'] } }) }, { 'app/tsconfig.json': config({ paths: { '*': ['./types/*'], '#limits': ['./src/wide.ts'] } }) });
+  unmoved({ ...sharing('@acme/t/base.json'), 'packages/t/base.json': limits('wide') }, { ...sharing('@acme/t/base.json', { version: '1.0.1' }), 'packages/t/base.json': config({ strict: false, paths: { '@/*': ['./src/*'], '#limits': ['${configDir}/src/wide.ts'] } }) });
+  // Both versions have the same installed packages, wherever these say that a file is.
+  const installed = prefixed('node_modules/.pnpm/corp@1.0.0/node_modules/corp', { 'package.json': '{"name":"corp"}', 'limits.ts': 'export const most = 9;\n', 'base.json': config({ paths: { '#limits': ['./limits.ts'] } }) });
+  unmoved({ 'app/tsconfig.json': '{"extends":"corp/base.json"}' }, { ...installed, 'app/tsconfig.json': '{"extends":"corp/base.json","compilerOptions":{"paths":{"#limits":["../node_modules/.pnpm/corp@1.0.0/node_modules/corp/limits.ts"],"@/*":["./src/*"]}}}' });
   // This one is generated, as SvelteKit does it, so only the working tree has it.
   unmoved({ '.gitignore': 'node_modules\n.kit\n', 'app/tsconfig.json': '{"extends":"./.kit/tsconfig.json"}', 'app/package.json': '{"version":"1.0.0"}' }, { 'app/.kit/tsconfig.json': config({ paths: { '#limits': ['../src/wide.ts'] } }), 'app/package.json': '{"version":"1.0.1"}' });
   // Nor does it matter if they make no sense.
