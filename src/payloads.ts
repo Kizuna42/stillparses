@@ -6,6 +6,7 @@ import { fileValues } from './files.ts';
 import { glance } from './look.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { asTexts } from './numbers.ts';
+import { rowOf, type Row } from './rows.ts';
 import { equal, fingerprint } from './same.ts';
 import { EACH, made, show } from './show.ts';
 import { touched } from './stand-in.ts';
@@ -144,6 +145,7 @@ export class Payloads {
   readonly #busy: Part[] = [];
   /** Ordinary values that are only good enough for this schema, because the search for them was cut short. */
   readonly #makeshift = new Map<string, Ordinary>();
+  readonly #rows = new Map<Model, { other: Model | undefined; length: number; row: Row }[]>();
   #cuts = 0;
 
   constructor({ constants = [], mentions = () => [], most = 20_000, time = Infinity }: Limits & Hints = {}) {
@@ -470,13 +472,38 @@ export class Payloads {
         const its = inside(other, EACH, like(model));
         const item = this.ordinary(model.item(), its, 'full', place);
         const lengths = [0, 1, 2, ...model.sizes.flatMap((limit) => [limit - 1, limit, limit + 1]), ...counts(place, MANY)];
-        for (const length of lengths) if (length >= 0 && isPossible(length, item)) yield this.#list(model, item, length, place);
+        let longest = 0;
+        for (const length of lengths) {
+          if (length < 0 || !isPossible(length, item)) continue;
+          const list = this.#list(model, item, length, place);
+          longest = Math.max(longest, list instanceof Set ? list.size : length);
+          yield list;
+        }
         this.#skipped(model.sizes.filter((limit) => !isPossible(limit + 1, item)));
+        // A rule may not want to see the same item twice. The lists for that come last if they are long, as they take their time.
+        const size = show(item).length + 100;
+        const [soon, late] = [[0, SOON], [SOON, LATE]].map(([from, to]) => lengths.filter((length) => length > 1 && length * size > from! && length * size <= to!));
+        if (place.watched) yield* this.#differing(model, its, item, soon!);
         const rest = full instanceof Set || Array.isArray(full) ? [...full].slice(1) : [];
         for (const value of this.#explore(model.item(), its, place)) {
           yield model.kind === 'set' ? new Set([value, ...rest]) : [value, ...rest];
           // A rule for the list may compare its items, say to see whether they are in order.
           if (place.refined && model.kind === 'array') yield* [[value, item], [item, value]];
+        }
+        if (place.watched) yield* this.#differing(model, its, item, late!);
+        if (other && !place.searching) {
+          const there = unwrap(other);
+          const known = there.kind === model.kind && 'sizes' in there ? there.sizes : [];
+          // Zod 3 puts a schema with the rule around the list.
+          const from = outer.around.findLastIndex(({ kind }) => kind !== 'wrap') + 1;
+          const [further, whole] = [outer.around.slice(0, from), outer.around[from] ?? model];
+          const isTried = (limit: number) => {
+            if (longest <= limit && !this.#row(model.item(), its, item, limit + 1).finite) return false;
+            // If the rule for the list has nothing against the other lists, they are enough. A rule further out cannot be asked here.
+            if (!place.watched || (!further.some(({ functions }) => functions.length) && accepts(whole, this.#list(model, item, limit, place)))) return true;
+            return (limit + 1) * size <= LATE && this.#row(model.item(), its, item, limit + 1).reach > limit;
+          };
+          this.#skipped(model.sizes.filter((limit) => !known.includes(limit) && isPossible(limit + 1, item) && !isTried(limit)));
         }
         break;
       }
@@ -626,6 +653,20 @@ export class Payloads {
     return model.kind === 'array' ? Array.from({ length }, () => item) : new Set(this.#distinct(model.item(), [item], length, place));
   }
 
+  /** Lists in which all items differ, for a function that may compare them. */
+  *#differing(model: Model & { kind: 'array' | 'set' }, its: Model | undefined, item: unknown, lengths: number[]): Generator<unknown> {
+    if (!lengths.length) return;
+    const { values } = this.#row(model.item(), its, item, Math.max(...lengths));
+    for (const length of lengths) if (length <= values.length) yield model.kind === 'set' ? new Set(values.slice(0, length)) : values.slice(0, length);
+  }
+
+  #row(model: Model, other: Model | undefined, item: unknown, length: number): Row {
+    const known = this.#rows.get(model) ?? this.#rows.set(model, []).get(model)!;
+    let found = known.find((one) => one.other === other && one.length >= length);
+    if (!found) known.push((found = { other, length, row: rowOf(other ? [model, other] : [model], item, length) }));
+    return found.row;
+  }
+
   /** Some values that all differ, as the items of a set and the keys of a record have to. */
   #distinct(model: Model, first: unknown[], length: number, place: Place, isFit = (_: unknown): boolean => true): unknown[] {
     const values = new Map(first.map((value) => [show(value), value]));
@@ -635,6 +676,9 @@ export class Payloads {
         if (values.size >= length) break;
         if (isFit(value) && accepts(model, value)) values.set(show(value), value);
       }
+    }
+    if (values.size < length && first.length) {
+      for (const value of this.#row(model, undefined, first[0], Math.min(length, LONGEST_ROW)).values) if (isFit(value)) values.set(show(value), value);
     }
     return [...values.values()].slice(0, length);
   }
@@ -743,6 +787,11 @@ function written(place: Place): string[] {
 /** The longest text and the longest list to make because some code mentions their length. */
 const LONGEST_TEXT = 1_000_000;
 const MANY = 1_000;
+
+/** How large a list may be in which all items differ, in characters and with something for each item: to be tried before other things, and at all. */
+const SOON = 20_000;
+const LATE = 500_000;
+const LONGEST_ROW = 5_000;
 
 /** Whether a list is small enough to be made: a million plain values, or fewer items if they are larger. */
 function isPossible(length: number, item: unknown): boolean {
