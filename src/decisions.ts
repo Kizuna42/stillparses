@@ -223,7 +223,12 @@ function sizeOf(value: unknown): number | undefined {
 }
 
 function itemsOf(value: unknown): Iterable<unknown> {
-  return Array.isArray(value) ? Array.prototype.values.call(value) : types.isSet(value) ? Set.prototype.values.call(value) : Map.prototype.keys.call(value);
+  return Array.isArray(value) ? elementsOf(value) : types.isSet(value) ? Set.prototype.values.call(value) : Map.prototype.keys.call(value);
+}
+
+/** A getter in a list is left out, since it may give something else when it is read once more. */
+function* elementsOf(list: unknown[]): Generator<unknown> {
+  for (let index = 0; index < list.length; index++) yield Object.getOwnPropertyDescriptor(list, index)?.value;
 }
 
 /**
