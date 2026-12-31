@@ -265,7 +265,8 @@ const eachLooked = (pairs: Iterable<unknown>): Iterable<unknown> => ({
     return {
       next() {
         const step = next.call(from);
-        return step.done ? step : { done: false, value: lookPair(step.value) };
+        if (Object(step) !== step) return step;
+        return step.done ? { done: true, value: undefined } : { done: false, value: lookPair(step.value) };
       },
       return: () => from.return?.() ?? { done: true, value: undefined },
     };
