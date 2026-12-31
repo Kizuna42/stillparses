@@ -498,7 +498,7 @@ export class Payloads {
           const from = outer.around.findLastIndex(({ kind }) => kind !== 'wrap') + 1;
           const [further, whole] = [outer.around.slice(0, from), outer.around[from] ?? model];
           const isTried = (limit: number) => {
-            if (longest <= limit && !this.#row(model.item(), its, item, limit + 1).finite) return false;
+            if (longest <= limit && !this.#row(model.item(), its, item, 2).finite) return false;
             // If the rule for the list has nothing against the other lists, they are enough. A rule further out cannot be asked here.
             if (!place.watched || (!further.some(({ functions }) => functions.length) && accepts(whole, this.#list(model, item, limit, place)))) return true;
             return (limit + 1) * size <= LATE && this.#row(model.item(), its, item, limit + 1).reach > limit;
