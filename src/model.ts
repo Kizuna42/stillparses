@@ -1,10 +1,10 @@
-import { accept, ALWAYS, isAnything, isChoice, isStandIn, watchCheck, watchEffect, watchMaker, watchTransform, type Doubt } from './doubt.ts';
+import { accept, ALWAYS, hasStandIn, isAnything, isChoice, isStandIn, watchCheck, watchEffect, watchMaker, watchTransform, type Doubt } from './doubt.ts';
 import { fileValues } from './files.ts';
 import { LONGEST, stringValues, type StringRules } from './strings.ts';
 import { numberValues, type NumberRules } from './numbers.ts';
 import { describe } from './same.ts';
 import { standIn, standInLabel } from './stand-in.ts';
-import { isPlain } from './walk.ts';
+import { isPlain, labelWithin } from './walk.ts';
 
 /** The part of a Zod schema that Zod 3, Zod 4 and Zod Mini have in common. */
 export interface Schema {
@@ -109,9 +109,13 @@ export class Reader {
     return value;
   }
 
-  /** The same for values to try. A stand-in is not one of them. Nor is an instance of a class that only one version has. */
+  /** The same for values to try. One with a stand-in in it is not one of them. Nor is an instance of a class that only one version has. */
   #real(values: unknown[]): unknown[] {
-    return values.filter((value) => standInLabel(this.#plain(value)) === undefined && !isInstance(value));
+    return values.filter((value) => {
+      const label = labelWithin(value);
+      if (label) this.standIns.add(label);
+      return label === undefined && !isInstance(value);
+    });
   }
 
   /** Whether a rule says all there is to know. With a stand-in in it, say as the limit of a number, it does not. */
@@ -248,7 +252,7 @@ export class Reader {
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [null] };
       case 'default':
       case 'prefault':
-        accept(def.innerType, isStandIn);
+        accept(def.innerType, hasStandIn);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined, ...this.#real([def.defaultValue])] };
       case 'nonoptional':
       case 'readonly':
@@ -388,7 +392,7 @@ export class Reader {
       case 'ZodNullable':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [null] };
       case 'ZodDefault':
-        accept(def.innerType, isStandIn);
+        accept(def.innerType, hasStandIn);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined, ...this.#real([attempt(def.defaultValue)])] };
       case 'ZodReadonly':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [] };

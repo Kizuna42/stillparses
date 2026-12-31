@@ -1,6 +1,7 @@
 import { ask } from './ask.ts';
 import type { Issue, Model } from './model.ts';
 import { EACH } from './show.ts';
+import { standInLabel } from './stand-in.ts';
 
 /** A key that no schema is expected to declare. */
 export const STRANGER = 'undeclaredKey';
@@ -293,6 +294,18 @@ export function isPlain(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
+}
+
+/** The package that a stand-in replaces, also if it is somewhere in a list or in a plain object. Such a value can hold itself. */
+export function labelWithin(value: unknown): string | undefined {
+  // A set also goes through what is added to it on the way.
+  const all = new Set([value]);
+  for (const one of all) {
+    const label = standInLabel(one);
+    if (label !== undefined) return label;
+    if (Array.isArray(one) || isPlain(one)) for (const item of Object.values(one)) all.add(item);
+  }
+  return undefined;
 }
 
 /** Assigns even __proto__ as an ordinary property. */

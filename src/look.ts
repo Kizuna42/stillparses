@@ -3,9 +3,9 @@ import { begin, isMatched, isRaised, type Doubt } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
-import { blame, explained, standInLabel } from './stand-in.ts';
+import { blame, explained, standInLabel, touch } from './stand-in.ts';
 import { isByChance, restart } from './steady.ts';
-import { accepts, along, at, CHOICE, choicesOf, isPlain, isWaiting, own, ranked, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, CHOICE, choicesOf, isPlain, isWaiting, labelWithin, own, ranked, set, STRANGER, unwrap } from './walk.ts';
 
 /**
  * rejected: the old version accepts a payload that the new one rejects. Data written before the change is at risk.
@@ -502,16 +502,30 @@ interface Difference {
 /** Where two results differ. A key that holds undefined counts as missing. */
 export function* differences(before: unknown, after: unknown, path: PropertyKey[] = []): Generator<Difference> {
   if (before === after || (Number.isNaN(before) && Number.isNaN(after))) return;
-  // What a package would have made of the value is not known without the package.
-  if (standInLabel(before) !== undefined || standInLabel(after) !== undefined) return;
-  if (before === undefined) yield { path, after };
-  else if (after === undefined) yield { path, before };
-  else if (Array.isArray(before) && Array.isArray(after) && before.length === after.length) {
+  if (Array.isArray(before) && Array.isArray(after) && before.length === after.length) {
     for (const [index, item] of before.entries()) yield* differences(item, after[index], [...path, index]);
-  } else if (isPlain(before) && isPlain(after)) {
-    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) yield* differences(own(before, key), own(after, key), [...path, key]);
-  } else if (typeof before === 'function' && typeof after === 'function') return;
+    return;
+  }
+  if (isPlain(before) && isPlain(after)) {
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      const [one, two] = [own(before, key), own(after, key)];
+      if (standInLabel(key) === undefined && ((one === undefined && isCopy(before)) || (two === undefined && isCopy(after)))) continue;
+      yield* differences(one, two, [...path, key]);
+    }
+    return;
+  }
+  // What a package would have made of the value is not known without the package, nor how many items it would have added to a list.
+  const label = labelWithin(before) ?? labelWithin(after);
+  if (label !== undefined) touch(label, true);
+  else if (before === undefined) yield { path, after };
+  else if (after === undefined) yield { path, before };
+  else if (typeof before === 'function' && typeof after === 'function') return;
   else if (show(before, false, false) !== show(after, false, false)) yield { path, before, after };
+}
+
+/** Whether everything in a package that was not loaded has been copied into an object. Then it can have any other key as well. */
+function isCopy(value: object): boolean {
+  return Object.keys(value).some((key) => standInLabel(key) !== undefined);
 }
 
 /** structuredClone would make dates that belong to another Date. */
