@@ -525,6 +525,11 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const sides = (type: string, value: unknown) => z.object({ type: z.literal(type) }).and(z.object({ value }));
     await either(sides('count', z.number()), (value) => sides('name', value), limited, ['rejected', 'value', `{"type":"name","value":${text}}`]);
     await either(sides('title', z.string()), (value) => sides('name', value), limited, ['rejected', 'value', `{"type":"name","value":${text}}`]);
+    // The first option still has the field that is gone from the second one.
+    const noted = (type: string, fields: object) => z.object({ type: z.literal(type) }).and(z.object(fields));
+    const both = (fields: object) => z.union([noted('count', { value: z.string(), note: z.string() }), noted('name', fields)]);
+    const { findings } = await run(both({ value: z.string(), note: z.string() }), both({ value: z.string().max(50) }));
+    assert.ok(findings.some(({ kind, path }) => kind === 'rejected' && path === 'value'), JSON.stringify(findings));
     // An option can be a union, too.
     await either(z.array(z.date()), (rule) => z.array(z.boolean()).or(z.array(rule)), [z.string().max(100), z.string().max(50)], ['rejected', '[]', `[${text}]`]);
   });

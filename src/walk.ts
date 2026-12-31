@@ -93,11 +93,14 @@ function holder(outer: Model | undefined, key: string | number | typeof EACH, or
  */
 export function opposite(both: Model, other: Model): Model | undefined {
   if (unwrap(other).kind !== 'union' || !isObject(both)) return undefined;
+  const whole = unwrap(both);
   const options = optionsOf(other);
   const [best] = like(both)(options);
   const has = (option: Model | undefined, key: string) => !!option && !!fieldsOf(unwrap(option))?.has(key);
-  // One without a field that others have may not be the one that was meant.
-  return [...fieldsOf(unwrap(both))!.keys()].every((key) => has(best, key) || !options.some((option) => has(option, key))) ? best : undefined;
+  const isOtherType = (option: Model) => inCommon(whole, unwrap(option), 0).some(isOther);
+  // One without a field that others have may not be the one that was meant, unless these are for another type of event.
+  const isMeant = [...fieldsOf(whole)!].every(([key, inner]) => has(best, key) || !options.some((option) => has(option, key) && (isLiteral(unwrap(inner())) || !isOtherType(option))));
+  return isMeant ? best : undefined;
 }
 
 /** Whether a schema is an object, or an intersection of nothing but objects. */
