@@ -314,6 +314,93 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(z.number(), z.number().multipleOf(0.25), ['rejected', '', '0.1']);
   });
 
+  // The function of a refine is hidden in one of Zod 3, so the command takes the numbers from the code around it.
+  const mentioning = (...numbers: number[]): Options => ({ constants: numbers.flatMap((number) => [number, number + 1, number - 1]) });
+
+  test(version + ': large limits on text that has to look like something', async () => {
+    const png = z.string().regex(/^data:image\/png;base64,/);
+    await expect(png.max(5_000_000), png.max(2_000_000), ['rejected', '', '"data:image/png;base64" + ",".repeat(1999980)']);
+    await expect(png.max(5 * 1024 * 1024), png.max(1024 * 1024), ['rejected', '', '"data:image/png;base64" + ",".repeat(1048556)']);
+    await expect(png, png.max(2_000_000), ['rejected', '', '"data:image/png;base64" + ",".repeat(1999980)']);
+    await expect(z.string().url().max(5_000_000), z.string().url().max(2_000_000), ['rejected', '', '"https://example.co" + "m".repeat(1999983)']);
+    const isData = (text: string) => text.startsWith('data:');
+    for (const limited of [(text: any) => text.email(), (text: any) => text.regex(/^\d+$/), (text: any) => text.refine(isData)]) {
+      const { findings } = await run(limited(z.string().max(5_000_000)), limited(z.string().max(2_000_000)), { constants: ['data:'] });
+      assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['rejected', '']]);
+    }
+    for (const limited of [(text: any) => text.base64(), (text: any) => text.base64url(), (text: any) => text.time?.() ?? text]) {
+      const { findings } = await run(limited(z.string().max(5_000_000)), limited(z.string().max(2_000_000)));
+      assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['rejected', '']]);
+    }
+    // Here it has to be aaaa, although the pattern does not allow that.
+    const prefixed = (most: number) => z.string().transform((text: string) => 'data:' + text).pipe(z.string().regex(/^data:[a-z]*$/).max(most));
+    await expect(prefixed(5_000_000), prefixed(2_000_000), ['rejected', '', '"a".repeat(1999996)']);
+    // Neither field can have the text without the other one.
+    const signUp = (most: number) => z.object({ password: z.string().max(most), repeated: z.string().max(most) }).refine((user: any) => user.password === user.repeated);
+    const twice = await run(signUp(5_000_000), signUp(2_000_000));
+    assert.deepEqual(twice.findings.map(({ kind, path }) => [kind, path]), [['rejected', 'password'], ['rejected', 'repeated']]);
+    // Another field has the same ordinary value, but does not take a long one.
+    const form = (most: number) => z.object({ name: z.string().min(1).max(100), password: z.string().max(most), repeated: z.string().max(most) }).refine((user: any) => user.password === user.repeated);
+    const three = await run(form(5_000_000), form(2_000_000));
+    assert.deepEqual(three.findings.map(({ kind, path }) => [kind, path]), [['rejected', 'password'], ['rejected', 'repeated']]);
+    // The rule is only broken by both of them together.
+    const post = z.object({ title: z.string().max(2_000_000), body: z.string().max(2_000_000) });
+    const { findings: both } = await run(post, post.refine((post: any) => post.title.length + post.body.length <= 3_000_000));
+    assert.deepEqual(both.map(({ kind, path }) => [kind, path]), [['rejected', '']]);
+    const { findings: [longer] } = await run(png.min(2_000_000), png.min(5_000_000));
+    assert.equal(longer?.kind, 'rejected');
+    const { findings, beyond } = await run(png.max(50_000_000), png.max(30_000_000));
+    assert.deepEqual([findings, beyond.sort()], [[], [30_000_000, 50_000_000]]);
+  });
+
+  test(version + ': large limits in a rule', async () => {
+    const rejected = async (older: unknown, newer: unknown, numbers: number[], ...payloads: string[]) => {
+      const { findings } = await run(older, newer, mentioning(...numbers));
+      assert.deepEqual(findings.map(({ kind, short }) => [kind, short]), payloads.map((payload) => ['rejected', payload]));
+    };
+    const text = z.string();
+    const [texts, items] = [[5_000_000, 2_000_000], [5_000, 2_000]];
+    await rejected(text.refine((text: string) => text.length <= 5_000_000), text.refine((text: string) => text.length <= 2_000_000), texts, '"a".repeat(2000001)');
+    // A message is compared without the texts of the payload, however long they are.
+    await rejected(text, text.refine((text: string) => text.length <= 8_000_000), [8_000_000], '"a".repeat(8000001)');
+    await rejected(text.regex(/^data:/), text.regex(/^data:/).refine((text: string) => text.length <= 2_000_000), [2_000_000], '"data" + ":".repeat(1999997)');
+    const list = z.array(text);
+    await rejected(list.refine((ids: string[]) => ids.length <= 5_000), list.refine((ids: string[]) => ids.length <= 2_000), items, 'Array(2001).fill("a")');
+    await rejected(list, list.refine((ids: string[]) => ids.length <= 5_000), [5_000], 'Array(5001).fill("a")');
+    await rejected(list, list.refine((ids: string[]) => ids.length <= 1_000), [1_000], 'Array(1001).fill("a")');
+    // Two limits next to each other.
+    await rejected(text.refine((text: string) => text.length < 2_000_001), text.refine((text: string) => text.length < 2_000_000), [2_000_001, 2_000_000], '"a".repeat(2000000)');
+    await rejected(list.refine((ids: string[]) => ids.length < 2_001), list.refine((ids: string[]) => ids.length < 2_000), [2_001, 2_000], 'Array(2000).fill("a")');
+    const post = z.object({ name: text, body: text, tags: list });
+    await rejected(post.refine((post: any) => post.body.length <= 5_000_000), post.refine((post: any) => post.body.length <= 2_000_000), texts, '{"name":"a","body":"a".repeat(2000001),"tags":[]}');
+    const few = (post: any, context: any) => void (post.tags.length > 2_000 && context.addIssue({ code: 'custom', path: ['tags'], message: 'Too many' }));
+    await rejected(post, post.superRefine(few), [2_000], '{"name":"a","body":"a","tags":Array(2001).fill("a")}');
+    const record = z.record(z.string(), z.number());
+    await rejected(record.refine((all: object) => Object.keys(all).length <= 5_000), record.refine((all: object) => Object.keys(all).length <= 2_000), [...items, ...texts], 'Object.fromEntries(Array.from({length:2001},(_,i)=>["a"+i,1]))');
+    // To make many keys, many texts are tried as one, and that is not to take the place of trying them later.
+    const keys = z.record(z.string(), z.string());
+    const { findings: [key] } = await run(keys.refine((all: object) => Object.keys(all).every((key) => key.length <= 5_000_000)), keys.refine((all: object) => Object.keys(all).every((key) => key.length <= 2_000_000)), mentioning(...texts, 500));
+    assert.equal(key?.kind, 'rejected');
+  });
+
+  test(version + ': a large number in a rule for an object with many texts', async () => {
+    const texts = Object.fromEntries(Array.from({ length: 14 }, (_, index) => ['f' + index, z.string()]));
+    const booking = (most: number) => z.object({ ...texts, from: z.string(), to: z.string(), note: z.string().max(most) });
+    const isLong = ({ from, to }: any) => !(Date.parse(to) - Date.parse(from) < 3_600_000);
+    const { findings, stopped, beyond } = await run(booking(9).refine(isLong), booking(5).refine(isLong), mentioning(3_600_000));
+    assert.deepEqual([findings.map(({ kind, path }) => [kind, path]), stopped, beyond], [[['rejected', 'note']], false, []]);
+    // What a transform gets is no text, and to spread one with millions of characters takes seconds.
+    let longest = 0;
+    const spread = (most: number) => z.object({ name: z.string().max(most), from: z.string() }).transform((event: any) => ((longest = Math.max(longest, event.length ?? 0)), { ...event, hour: 3_600_000 }));
+    const { findings: [name] } = await run(spread(9), spread(5), mentioning(3_600_000));
+    assert.deepEqual([name?.path, longest <= 1_000_000], ['name', true]);
+    // With so many that there is no room for all of them, the others are listed, and nothing else is lost.
+    const isOdd = ({ f0 }: any) => ![19_000_000, 18_000_000, 17_000_000, 16_000_000].includes(f0.length);
+    const more = await run(booking(9).refine(isOdd), booking(5).refine(isOdd), mentioning(19_000_000, 18_000_000, 17_000_000, 16_000_000));
+    assert.deepEqual([more.findings.map(({ kind, path }) => [kind, path]), more.stopped], [[['rejected', 'note']], false]);
+    assert.ok(more.beyond.length && more.beyond.every((limit) => [19_000_000, 18_000_000, 17_000_000, 16_000_000].includes(limit)), String(more.beyond));
+  });
+
   test(version + ': a number between two limits, or between two steps', async () => {
     const rejected = (older: unknown, newer: unknown, payload: string, path = '') => expect(older, newer, ['rejected', path, payload]);
     await rejected(z.number().positive(), z.number().min(0.01), '0.005');
