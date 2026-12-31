@@ -29,8 +29,8 @@ export interface Stuck {
   reason: string;
 }
 
-/** How long one schema may take before its process is stopped, and how long one module. A pathological regular expression can take for ever. */
-const PATIENCE = { schema: 30_000, module: 60_000 };
+/** How long one schema may take before its process is stopped, how long one module, and how long it may count recorded payloads. A pathological regular expression can take for ever. */
+const PATIENCE = { schema: 30_000, module: 60_000, counting: 12_000 };
 
 /** How often a process may fail before there is a schema to blame. */
 const ATTEMPTS = 10;
@@ -44,7 +44,7 @@ export interface Resources {
 }
 
 /** Compares the schemas of two compiled versions in some child processes. */
-export async function run(job: Omit<Job, 'share' | 'avoid' | 'skip'>, resources: Resources, report: (done: number, total: number) => void = () => {}): Promise<Outcome> {
+export async function run(job: Omit<Job, 'share' | 'avoid' | 'skip' | 'uncounted'>, resources: Resources, report: (done: number, total: number) => void = () => {}): Promise<Outcome> {
   const outcome: Outcome = { failed: [], lost: [], gone: [], added: [], foreign: [], local: [], results: [], stuck: [], unfit: [] };
   const seen = new Map<string, Name>();
   const left = () => {
@@ -54,11 +54,11 @@ export async function run(job: Omit<Job, 'share' | 'avoid' | 'skip'>, resources:
   const avoid = {};
   const { processes } = resources;
   try {
-    await Promise.all(Array.from({ length: processes }, (_, index) => part({ ...job, share: [index, processes], avoid, skip: [] }, resources, outcome, seen, report)));
+    await Promise.all(Array.from({ length: processes }, (_, index) => part({ ...job, share: [index, processes], avoid, skip: [], uncounted: [] }, resources, outcome, seen, report)));
     if (outcome.unfit.length) return outcome;
     // Every process finds out by itself which schemas there are. If a slow module was ready in time for only some of them,
     // they did not divide the work evenly, and one may have relied on another that did not know the schema.
-    if (left().length) await part({ ...job, wanted: Object.fromEntries(left().map((schema) => [keyOf(schema), job.wanted?.[keyOf(schema)] ?? []])), share: [0, 1], avoid, skip: [] }, resources, outcome, seen, report);
+    if (left().length) await part({ ...job, wanted: Object.fromEntries(left().map((schema) => [keyOf(schema), job.wanted?.[keyOf(schema)] ?? []])), share: [0, 1], avoid, skip: [], uncounted: [] }, resources, outcome, seen, report);
   } finally {
     // If one of them fails, the others have nothing to do any more.
     stopAll();
@@ -87,6 +87,7 @@ async function part(job: Job, { memory, readable }: Resources, outcome: Outcome,
       let current: Name | undefined;
       let timer: NodeJS.Timeout | undefined;
       let late = false;
+      let counting = false;
       const watch = (time: number) => {
         clearTimeout(timer);
         timer = setTimeout(() => (late = child.kill('SIGKILL')), time);
@@ -109,7 +110,14 @@ async function part(job: Job, { memory, readable }: Resources, outcome: Outcome,
           const { type: _, ...result } = message;
           outcome.results.push(result);
           job.skip.push(keyOf(message.schema));
+          if (result.comparison.same && result.comparison.stopped) job.uncounted.push(keyOf(message.schema));
           report(outcome.results.length, seen.size);
+        } else if (message.type === 'counting') {
+          counting = true;
+          watch(PATIENCE.counting);
+        } else if (message.type === 'counted') {
+          const { type: _, schema, ...counted } = message;
+          Object.assign(outcome.results.find((one) => keyOf(one.schema) === keyOf(schema))!.comparison, counted);
         } else if (message.type === 'stuck') {
           outcome.stuck.push({ schema: message.schema, reason: message.reason });
           job.skip.push(keyOf(message.schema));
@@ -121,6 +129,8 @@ async function part(job: Job, { memory, readable }: Resources, outcome: Outcome,
       child.on('error', reject);
       child.on('exit', (code, signal) => {
         clearTimeout(timer);
+        // All schemas are compared by then. For those that are left, the result already says that not every payload was tried.
+        if (counting) return resolve(true);
         const how = signal ?? 'code ' + code;
         // Another process goes on without the module, or with the next schema.
         if (!current) {

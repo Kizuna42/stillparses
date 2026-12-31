@@ -49,7 +49,8 @@ function time(): number {
 export function install(): void {
   const Real = Date;
   globalThis.Date = new Proxy(Real, {
-    construct: (target, args) => (args.length ? new target(...(args as [number])) : new target(time())),
+    // The class that was called may be one that extends Date, and it has methods of its own.
+    construct: (target, args, called) => Reflect.construct(target, args.length ? args : [time()], called),
     apply: () => new Real(time()).toString(),
     get: (target, key) => (key === 'now' ? time : Reflect.get(target, key)),
   });
