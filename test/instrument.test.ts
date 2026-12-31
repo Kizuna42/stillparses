@@ -108,6 +108,8 @@ test('the shape of an object in a variable is found by its fields', async () => 
   assert.deepEqual(await own('export const shape = z.object({ id: z.string() }).shape;'), [['shape', 'shape'], ['shape.id', 'z.string()']]);
   assert.deepEqual(await own('export const tool = { input: z.object({ id: z.string() }).shape };'), [['tool', 'tool'], ['tool.input.id', 'z.string()']]);
   assert.deepEqual(await own('export const shape = { ...z.object({ id: z.string() }).shape };'), [['shape', 'shape'], ['shape.id', 'z.string()']]);
+  assert.deepEqual(await own('export const shape = flag ? z.object({ id: z.string() }).shape : {};'), [['shape', 'shape'], ['shape.id', 'z.string()']]);
+  assert.deepEqual(await own('export const id = z.object({ id: z.string().default("a"), other: z.string() }).shape.id.removeDefault();'), [['id', 'id']]);
 });
 
 test('what a schema is given may have schemas of its own', async () => {
@@ -115,6 +117,22 @@ test('what a schema is given may have schemas of its own', async () => {
   assert.deepEqual(await texts('export const f = (a: any) => z.array(z.string()).parse(a.map((one: unknown) => z.number().parse(one))).length;'), ['z.array(z.string())', 'z.number()']);
   assert.deepEqual(await texts('export const f = (a: unknown) => z.safeParse(z.object({ id: z.string() }), a).success;'), ['z.object({ id: z.string() })']);
   assert.deepEqual(await texts('export const f = (a: unknown) => z.parse(z.object({ id: z.string() }), a);'), ['z.object({ id: z.string() })']);
+  assert.deepEqual(await texts("import { safeParse as check } from 'zod'; export const f = (a: unknown) => check(z.object({ id: z.string() }), a).success;"), ['z.object({ id: z.string() })']);
+  assert.deepEqual(await texts('export const f = () => z.globalRegistry.get(z.string())?.title;'), ['z.string()']);
+  // This can be any class. It is a schema if it is used like one.
+  assert.deepEqual(await texts('export const f = () => Base.extend({ id: z.string() }).options;'), ['z.string()']);
+  assert.deepEqual(await texts('export const f = (a: unknown) => Base.extend({ id: z.string() }).parse(a).id;'), ['Base.extend({ id: z.string() })']);
+});
+
+test('the fields that can be compared if the whole schema cannot', async () => {
+  const { entries, local } = await read(`import { z } from 'zod';
+export const f = (most: number, a: unknown) => z.object({
+  id: z.string(),
+  size: z.number().max(most),
+}).parse(a).id;
+`);
+  assert.deepEqual(entries, [['f.id', 3, 'z.string()']]);
+  assert.deepEqual(local, [2]);
 });
 
 test('schemas that come out of a function', async () => {
