@@ -88,12 +88,14 @@ async function plan(work: string): Promise<Plan> {
     const title = first + ' and ' + second;
     if (kinds[0] === 'file') {
       const [{ tree: older, file: before }, { tree: newer, file: after }] = [await projectOf(first), await projectOf(second)];
+      share(older, newer);
       const constants = { [after]: changedConstants(readFileSync(first, 'utf8'), readFileSync(second, 'utf8')) };
       // As if the file had been renamed, so that the schemas in it find each other.
       return { title, older, newer, files: { older: { sources: [before] }, newer: { sources: [after] } }, renamed: before === after ? {} : { [after]: before }, constants, twoFiles: true };
     }
     const roots = kinds[0] === 'directory' ? [resolve(first), resolve(second)] : await fetched(work, first, second);
     const [older, newer] = (await Promise.all(roots.map(async (path) => treeOf(await realpath(path))))) as [Tree, Tree];
+    if (kinds[0] === 'directory') share(older, newer);
     const [before, after] = [entriesOf(older), entriesOf(newer)];
     if (before && after) return { ...plain, title, older, newer, files: { older: { sources: before }, newer: { sources: after } }, packaged: true };
     return { title, older, newer, files: { older: await candidates(older, looking), newer: await candidates(newer, looking) }, renamed: {}, constants: await differing(older, newer) };
@@ -123,6 +125,12 @@ async function plan(work: string): Promise<Plan> {
   }
   if (options.zod) return { ...plain, title: 'The working tree on two versions of Zod', older: { ...newer }, newer, files: { older: files, newer: files }, sameCode: true };
   throw new Usage('Nothing to compare');
+}
+
+/** One of two versions is often a copy outside of the project, with nothing installed around it. Its other packages are still listed as missing. */
+function share(older: Tree, newer: Tree): void {
+  older.lender = newer;
+  newer.lender = older;
 }
 
 const looking = { withTests: options.tests };
@@ -198,13 +206,16 @@ async function main(): Promise<number> {
     planned.newer = { ...planned.newer };
     await useZod(work, planned);
   }
-  const recorded = options.payloads === undefined ? undefined : (await readFile(options.payloads, 'utf8')).split('\n').filter((line) => line.trim());
-  recorded?.forEach((line, index) => {
+  // Some editors begin a file with a mark that is not part of its text.
+  const lines = options.payloads === undefined ? undefined : (await readFile(options.payloads, 'utf8')).replace(/^\uFEFF/, '').split('\n');
+  const recorded = lines?.filter((line, index) => {
+    if (!line.trim()) return false;
     try {
       JSON.parse(line);
     } catch {
       throw new Usage(options.payloads + ':' + (index + 1) + ' is not JSON');
     }
+    return true;
   });
   await mkdir(join(work, 'modules'));
   const { title, twoFiles, ...request } = planned;
