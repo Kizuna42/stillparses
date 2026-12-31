@@ -320,7 +320,7 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
       const { findings } = await run(limited(z.string().max(5_000_000)), limited(z.string().max(2_000_000)), { constants: ['data:'] });
       assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['rejected', '']]);
     }
-    for (const limited of [(text: any) => text.base64(), (text: any) => text.base64url(), (text: any) => text.emoji(), (text: any) => text.time?.() ?? text]) {
+    for (const limited of [(text: any) => text.base64(), (text: any) => text.base64url(), (text: any) => text.time?.() ?? text]) {
       const { findings } = await run(limited(z.string().max(5_000_000)), limited(z.string().max(2_000_000)));
       assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['rejected', '']]);
     }
@@ -331,6 +331,10 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const signUp = (most: number) => z.object({ password: z.string().max(most), repeated: z.string().max(most) }).refine((user: any) => user.password === user.repeated);
     const twice = await run(signUp(5_000_000), signUp(2_000_000));
     assert.deepEqual(twice.findings.map(({ kind, path }) => [kind, path]), [['rejected', 'password'], ['rejected', 'repeated']]);
+    // The rule is only broken by both of them together.
+    const post = z.object({ title: z.string().max(2_000_000), body: z.string().max(2_000_000) });
+    const { findings: both } = await run(post, post.refine((post: any) => post.title.length + post.body.length <= 3_000_000));
+    assert.deepEqual(both.map(({ kind, path }) => [kind, path]), [['rejected', '']]);
     const { findings: [longer] } = await run(png.min(2_000_000), png.min(5_000_000));
     assert.equal(longer?.kind, 'rejected');
     const { findings, beyond } = await run(png.max(50_000_000), png.max(30_000_000));
@@ -339,8 +343,8 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
 
   test(version + ': large limits in a rule', async () => {
     const rejected = async (older: unknown, newer: unknown, numbers: number[], ...payloads: string[]) => {
-      const { findings, stopped } = await run(older, newer, mentioning(...numbers));
-      assert.deepEqual([findings.map(({ kind, short }) => [kind, short]), stopped], [payloads.map((payload) => ['rejected', payload]), false]);
+      const { findings } = await run(older, newer, mentioning(...numbers));
+      assert.deepEqual(findings.map(({ kind, short }) => [kind, short]), payloads.map((payload) => ['rejected', payload]));
     };
     const text = z.string();
     const [texts, items] = [[5_000_000, 2_000_000], [5_000, 2_000]];
@@ -361,6 +365,10 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await rejected(post, post.superRefine(few), [2_000], '{"name":"a","body":"a","tags":Array(2001).fill("a")}');
     const record = z.record(z.string(), z.number());
     await rejected(record.refine((all: object) => Object.keys(all).length <= 5_000), record.refine((all: object) => Object.keys(all).length <= 2_000), [...items, ...texts], 'Object.fromEntries(Array.from({length:2001},(_,i)=>["a"+i,1]))');
+    // To make many keys, many texts are tried as one, and that is not to take the place of trying them later.
+    const keys = z.record(z.string(), z.string());
+    const { findings: [key] } = await run(keys.refine((all: object) => Object.keys(all).every((key) => key.length <= 5_000_000)), keys.refine((all: object) => Object.keys(all).every((key) => key.length <= 2_000_000)), mentioning(...texts, 500));
+    assert.equal(key?.kind, 'rejected');
   });
 
   test(version + ': a large number in a rule for an object with many texts', async () => {

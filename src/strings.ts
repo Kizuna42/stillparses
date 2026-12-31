@@ -72,7 +72,8 @@ export function formatValues(format: string): string[] {
   return (ALIASES[format] ?? [format]).flatMap((name) => FORMATS[name] ?? []);
 }
 
-export function stringValues(rules: StringRules): unknown[] {
+/** Values for a text. The longest ones are made each time that they are asked for, as all of them would fill the memory. */
+export function stringValues(rules: StringRules): { values: unknown[]; huge: () => Iterable<string> } {
   const values: unknown[] = [];
   const patterns = rules.patterns.map((pattern) => new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, '')));
   const usual = rules.formats.flatMap(formatValues);
@@ -96,12 +97,13 @@ export function stringValues(rules: StringRules): unknown[] {
   const next = (limit: number) => (rules.formats.some((format) => format.startsWith('base64')) ? [limit + 4 - (limit % 4)] : []);
   const lengths = [...limits].flatMap((limit) => [limit, limit + 1, limit - 1, ...next(limit)]).filter((length) => length >= 0 && length <= LONGEST);
   const { resize, one } = resizing(patterns, valid, lengths.filter((length) => length > 0));
-  for (const length of lengths) {
-    values.push(plainText(length));
-    if (parts && length > parts.length) values.push(parts + 'a'.repeat(length - parts.length), 'a'.repeat(length - parts.length) + parts);
-    if (head && tail && length > parts.length) values.push(head + 'a'.repeat(length - parts.length) + tail);
-    values.push(...(length <= HUGE ? resize(length) : one(length)));
-  }
+  const ofLength = function* (length: number): Generator<string> {
+    yield plainText(length);
+    if (parts && length > parts.length) yield* [parts + 'a'.repeat(length - parts.length), 'a'.repeat(length - parts.length) + parts];
+    if (head && tail && length > parts.length) yield head + 'a'.repeat(length - parts.length) + tail;
+    yield* length <= HUGE ? resize(length) : one(length);
+  };
+  for (const length of lengths) if (length <= HUGE) values.push(...ofLength(length));
   const bases = valid.length ? [...valid] : [parts];
   for (const limit of [...limits].filter((limit) => limit > 0 && limit <= HUGE)) {
     // PLAIN has what there is to try with a single letter.
@@ -111,7 +113,12 @@ export function stringValues(rules: StringRules): unknown[] {
   values.push(...PLAIN);
   // What becomes text by itself may have been a number, and it still has to look like the text that is asked for.
   if (rules.coerce) values.push(1, ...values.filter((text) => text && String(Number(text)) === text).map(Number), true, null, undefined, [], {});
-  return values;
+  return {
+    values,
+    *huge() {
+      for (const length of new Set(lengths)) if (length > HUGE) yield* ofLength(length);
+    },
+  };
 }
 
 /** What was made of some texts. As with the ways to resize them, an expression that is too slow should be so only once. */
