@@ -129,6 +129,33 @@ if (box.value) box.last = box.value
   assert.deepEqual(exports, plain.exports);
 });
 
+test('what waits for a promise goes on in the same turn, and asks it for the same things', async () => {
+  const makers = ['Promise.resolve(1)', "Promise.reject('no')", 'later(1)', "later('no')", 'Other.resolve(1)', 'Object.assign(Promise.resolve(1), { then: (use) => use?.(2) })', 'Object.assign(Promise.resolve(1), { constructor: Other })', '1'];
+  const uses = [
+    ...['all', 'allSettled', 'race'].map((name) => (one: string) => `Promise.${name}([${one}])`),
+    (one: string) => `Promise.any([${one}]).catch(({ errors }) => errors)`,
+    ...['then((value) => [value])', 'then(undefined, (error) => [error])', 'then()', 'catch((error) => [error])', 'finally(() => {})'].map((call) => (one: string) => `Promise.prototype.isPrototypeOf(${one}) && ${one}.${call}`),
+  ];
+  const cases = makers.flatMap((make) => [
+    (n: number) => `const one${n} = ${make}, clock${n} = clock();\ntry { known.push([await one${n}, clock${n}.turns]); } catch (error) { known.push([error, clock${n}.turns]); }`,
+    ...uses.map((use) => (n: number) => `const one${n} = ${make}, clock${n} = clock();\nsettle(${use('one' + n)}, clock${n});\nawait pause();`),
+  ]);
+  const files = { 'a.ts': `
+const clock = () => { const known = { turns: 0 }, next = () => { if (known.turns++ < 20) queueMicrotask(next); }; queueMicrotask(next); return known; };
+const known = [], settle = (one, clock) => void (one?.then ? Promise.prototype.then.call(one, (value) => known.push([value, clock.turns]), (error) => known.push([error, clock.turns])) : known.push(one)), pause = () => new Promise((resolve) => setTimeout(resolve));
+class Other extends Promise { catch() { return 'its own'; } }
+const later = async (value) => { await null; if (value === 'no') throw value; return value; };
+${cases.map((make, index) => make(index)).join('\n')}
+const watched = Promise.resolve(1), reads = [];
+Object.defineProperty(watched, 'then', { get() { reads.push('then'); return Promise.prototype.then; } });
+export const all = [known, await Promise.all([watched]), reads];
+` };
+  const [{ exports, failures }, plain] = [await load(files), await load(files, () => undefined)];
+  assert.deepEqual([failures, plain.failures], [[], []]);
+  assert.equal((plain.exports as any).all[0].length, cases.length);
+  assert.deepEqual(exports, plain.exports);
+});
+
 test('a list is not read from end to end each time that something is looked up in it', async () => {
   const { exports } = await load({ 'a.ts': `export let reads = 0;
 const list = Array.from({ length: 500 }, (_, index) => index);

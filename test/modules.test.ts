@@ -254,6 +254,14 @@ test('schemas that a package only seems to have a say in', () => {
   assert.deepEqual(findings.filter(({ schema }) => schema === 'S').map(({ file, code, missing }) => [file, code, ...missing].join(' ')).sort(), Object.keys(cases).map((name) => name + '.js "aaaaaa"').sort());
 });
 
+test('a promise with a then() of its own in Promise.all(), and what comes one turn after an await', () => {
+  const own = (most: string) => `import { z } from 'zod';\nconst p = Promise.resolve(1);\np.then = (ok) => ok(2);\nexport const own = z.string().max(${most});\n`;
+  const turn = (most: string) => `import { z } from 'zod';\nlet n = 1;\nconst p = Promise.resolve();\nqueueMicrotask(() => queueMicrotask(() => { n = 5; }));\nawait p;\nexport const turn = z.string().max(${most});\n`;
+  const root = repository({ 'own.js': own('(await Promise.all([p]))[0]'), 'turn.js': turn('n') }, { 'own.js': own('1'), 'turn.js': turn('1') });
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [['own "aa"'], []]);
+});
+
 test('a list of choices that Zod can only do with once a package is loaded', () => {
   const source = (most: number) => `import { z } from 'zod/v3';
 import { flags } from 'choice-kit';
