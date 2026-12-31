@@ -32,7 +32,7 @@ test('another name for something that the module has', async () => {
   assert.deepEqual(await own('export const Event = V1;'), [['Event', 4, 'Event']]);
   assert.deepEqual(await own('export const Event = V1 as z.ZodType;'), [['Event', 4, 'Event']]);
   assert.deepEqual(await own('export const { body, other: [first] } = one;'), [['body', 4, 'body'], ['first', 4, 'first']]);
-  assert.deepEqual(await own('export default V1;'), [['default', 4, 'V1']]);
+  assert.deepEqual(await own('export default V1;'), [['default', 4, '__stillparses_itself.default']]);
   assert.deepEqual(await own('export {\n  V1 as Event,\n  one as default,\n  one as "other-name",\n};'), [['Event', 5, 'V1'], ['default', 6, 'one'], ['other-name', 7, 'one']]);
   // It has been found by this name already.
   assert.deepEqual(await own('export { V1, one };'), []);
