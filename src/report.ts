@@ -232,7 +232,8 @@ export function unchecked(report: Report, recorded = 0): string[] {
   if (ranges) {
     const [from, to] = [ranges.older, ranges.newer].map((range) => /\d[\w.+-]*/.exec(range)?.[0]);
     const ran = versions(report);
-    const there = zod.newer.find(({ installed }) => installed)?.version ?? to;
+    // What is installed can be from before the upgrade, from after it, or for another package.
+    const there = zod.newer.filter(({ installed, version }) => installed && fits(ranges.newer, version)).map(({ version }) => version).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1) ?? to;
     gaps.push('The upgrade of Zod from ' + ranges.older + ' to ' + ranges.newer + (!zod.older.length ? '' : ran.includes(' before, ') ? ', in the files that were not compared on both' : ', as both versions ran on ' + ran) + (from && there ? '. To compare them: --zod ' + from + '..' + there : ''));
   }
   const failed = report.failed.filter(matters);
@@ -279,6 +280,29 @@ export function unchecked(report: Report, recorded = 0): string[] {
   const shipped = [...new Set([...zod.older, ...zod.newer].filter(({ installed }) => !installed).map(({ version }) => version))];
   if (shipped.length) gaps.push('Zod is not installed here, so this ran on the copy that comes with stillparses, version ' + shipped.join(' and '));
   return gaps;
+}
+
+/** Whether npm would take a version for a range. A range without a number, such as a tag, could stand for any version. */
+function fits(range: string, version: string): boolean {
+  const [release, beta] = version.split('-', 2);
+  if (beta !== undefined && !range.includes(release + '-')) return false;
+  const numberOf = (major: number, minor = 0, patch = 0) => (major * 1e4 + minor) * 1e4 + patch;
+  const [first, ...others] = release!.split('.').map(Number);
+  const here = numberOf(first!, ...others);
+  return range.split('||').some((part) => {
+    const limits = part.replace(/(\S+)\s+-\s+(\S+)/, '>=$1 <=$2').matchAll(/(?<![\w.+-])(?:([<>]=?|[~^=])\s*)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/g);
+    return [...limits].every(([, sign, ...parts]) => {
+      const [major, minor, patch] = parts.map((one) => (one === undefined ? undefined : +one)) as [number, number?, number?];
+      const [from, nextMajor] = [numberOf(major, minor, patch), numberOf(major + 1)];
+      const nextMinor = minor === undefined ? nextMajor : numberOf(major, minor + 1);
+      // 4.1 stands for every 4.1.x, so what comes after it is 4.2.
+      const after = patch === undefined ? nextMinor : from + 1;
+      if (sign === '<') return here < from;
+      if (sign === '<=') return here < after;
+      if (sign === '>') return here >= after;
+      return here >= from && (sign === '>=' || here < (sign === '^' ? nextMajor : sign === '~' ? nextMinor : after));
+    });
+  });
 }
 
 /** A long message is mostly a list of choices, so it is cut between two of them. */
