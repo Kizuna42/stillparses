@@ -38,3 +38,16 @@ jobs:
           echo "::notice title=$LIST::${text//$'\n'/%0A}"
         env:
           LIST: ${{ matrix.list }}
+      - name: The same with the code of main, and what differs
+        shell: bash
+        run: |
+          git fetch -q --depth 1 https://github.com/Kizuna42/stillparses 491c784f595b714c8f5c853bea7ca111cd572884
+          rm -rf src && git checkout FETCH_HEAD -- src
+          node --no-warnings bench/lab.ts ../clones "bench/$LIST.txt" ../main.jsonl > ../main.md
+          jq -s -r '"Of the \(map(.schemas) | add) schemas that were compared, \(map(.old) | add) no longer read old data the same way."' ../main.jsonl >> ../main.md
+          text=$(cat ../main.md)
+          text=${text//'%'/%25}
+          echo "::notice title=main $LIST::${text//$'\n'/%0A}"
+          node bench/diff.mjs ../results.jsonl ../main.jsonl
+        env:
+          LIST: ${{ matrix.list }}
