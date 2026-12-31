@@ -61,7 +61,7 @@ const CERTAIN = /^(?:Literal|FunctionExpression|ArrowFunctionExpression|ClassExp
 const CONVERT = /^(?:Array|Boolean|Number|BigInt|parseInt|parseFloat|isNaN|isFinite|Date|RegExp|Set|Map|WeakSet|WeakMap|Math\.\w+|Number\.\w+|Date\.\w+|BigInt\.\w+|Array\.(?:isArray|from)|Object\.(?:is|hasOwn|fromEntries))$/;
 
 /** The ones among them that something is looked up in later. */
-const KEYED = /^(?:(?:Weak)?(?:Set|Map)|Object\.fromEntries)$/;
+const KEYED = /^(?:Weak)?(?:Set|Map)$/;
 
 /** Methods that look for what they are given. */
 const SEARCH = /^(?:has|get|includes|indexOf|lastIndexOf|startsWith|endsWith|test|exec|match|matchAll|search|replace|replaceAll|split)$/;
@@ -207,6 +207,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     // A promise may have asked for something since its own statement was done.
     if (/^Promise\.(?:all|allSettled|any|race)$/.test(full)) given.slice(0, 1).forEach((one) => asked.set(one, '__waitEach'));
     if (!isOut && /^(?:then|catch|finally)$/.test(name ?? '')) askOwner(callee.object, '__waitOwner');
+    if (full === 'Object.fromEntries') return given.slice(0, 1).forEach((one) => asked.set(one, '__lookKeys'));
     if (KEYED.test(full)) return given.slice(0, 1).forEach((one) => asked.set(one, '__ownKeys'));
     if (CONVERT.test(full)) return passed.has(node) ? undefined : given.forEach(askEach);
     if (isNative(callee)) given.forEach((one) => ask(one, OWN));
@@ -327,11 +328,11 @@ export function questions(root: Node, code: string, { packages, natives, variabl
           if (one.type === 'SpreadElement') passed.has(node) && !owner ? divide(one.argument) : ask(one.argument);
           else if (one.kind === 'init' && !one.method && !owner) divide(one.value);
           // Zod can do with a field whose name is not known, but nobody finds anything else by such a name.
-          if (one.computed) !passed.has(node) ? ask(one.key, OWN) : owner || divide(one.key);
+          if (one.computed) !passed.has(node) ? ask(one.key) : owner || divide(one.key);
         }
         return;
       case 'MemberExpression':
-        if (node.computed) ask(node.property, passed.has(node) ? OWN : undefined);
+        if (node.computed) ask(node.property);
         if (node.optional) ask(node.object, OWN);
         // Nothing but the object itself has a private field.
         if (node.property.type === 'PrivateIdentifier') askOwner(node.object, OWN);

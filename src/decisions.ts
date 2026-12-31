@@ -239,12 +239,22 @@ function own(value: unknown): unknown {
   return actual(value) === value ? value : look(value);
 }
 
-/** The same for what is in a list, or for what stands first in each part of it: the keys of a set, a map or an object. */
+/** The same for what is in a list, or for what stands first in each part of it: the keys of a set or a map. */
 function ownKeys(value: unknown): unknown {
   const items = look(value);
   const isGuess = (one: unknown) => actual(one) !== one;
   if (!Array.isArray(items) || !items.some((one) => isGuess(one) || (Array.isArray(one) && isGuess(one[0])))) return items;
   return items.map((one) => (Array.isArray(one) ? [own(one[0]), ...one.slice(1)] : own(one)));
+}
+
+/**
+ * The same for what an object is made of. A stand-in among its names does not show when something looks for another one, so
+ * that counts as a question.
+ */
+function lookKeys(value: unknown): unknown {
+  const items = all(look(value));
+  if (!Array.isArray(items) || !items.some((one) => Array.isArray(one) && labelOf(one[0]) !== undefined)) return items;
+  return items.map((one) => (Array.isArray(one) ? [look(one[0]), ...one.slice(1)] : one));
 }
 
 /**
@@ -363,4 +373,4 @@ function later(value: unknown, ...places: number[]): unknown {
 /** And for what such a function may have changed. */
 const changedLater = (value: unknown, ...places: number[]): unknown => changed(value, later(value, ...places));
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __lookKeys: lookKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });
