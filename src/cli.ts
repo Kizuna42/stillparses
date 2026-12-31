@@ -198,13 +198,16 @@ async function main(): Promise<number> {
     planned.newer = { ...planned.newer };
     await useZod(work, planned);
   }
-  const recorded = options.payloads === undefined ? undefined : (await readFile(options.payloads, 'utf8')).split('\n').filter((line) => line.trim());
-  recorded?.forEach((line, index) => {
+  // Some editors begin a file with a mark that is not part of its text.
+  const lines = options.payloads === undefined ? undefined : (await readFile(options.payloads, 'utf8')).replace(/^\uFEFF/, '').split('\n');
+  const recorded = lines?.filter((line, index) => {
+    if (!line.trim()) return false;
     try {
       JSON.parse(line);
     } catch {
       throw new Usage(options.payloads + ':' + (index + 1) + ' is not JSON');
     }
+    return true;
   });
   await mkdir(join(work, 'modules'));
   const { title, twoFiles, ...request } = planned;
