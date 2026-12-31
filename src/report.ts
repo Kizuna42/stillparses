@@ -286,9 +286,9 @@ export function unchecked(report: Report, recorded = 0): string[] {
 function fits(range: string, version: string): boolean {
   const [release, early] = version.split(/-(.*)/);
   return range.split('||').some((part) => {
-    if (early && !part.includes(release + '-')) return false;
-    const limits = part.replace(/(\S+)\s+-\s+(\S+)/, '>=$1 <=$2').matchAll(/(?<![\w.+-])(?:([<>]=?|[~^=])\s*)?v?((\d+)(?:\.(\d+))?(\.\d+(?:-[\w.-]+)?)?)/g);
-    return [...limits].every(([, sign, limit, major, minor, patch]) => {
+    const limits = [...part.replace(/(\S+)\s+-\s+(\S+)/, '>=$1 <=$2').matchAll(/(?<![\w.+-])(?:([<>]=?|[~^=])\s*)?v?((\d+)(?:\.(\d+))?(\.\d+(?:-[\w.-]+)?)?)/g)];
+    if (early && limits.length && !part.includes(release + '-')) return false;
+    return limits.every(([, sign, limit, major, minor, patch]) => {
       const from = order(version, limit!);
       const [isNextMajor, isNextMinor] = [order(version, +major! + 1 + '') >= 0, order(version, minor === undefined ? +major! + 1 + '' : major + '.' + (+minor + 1)) >= 0];
       // 4.1 stands for every 4.1.x, so what comes after it is 4.2.

@@ -627,6 +627,7 @@ test('the version that is proposed for an upgrade of Zod fits the new range', ()
     ['^4.0.0', ['4.0.0-beta.2'], '4.0.0'], ['>=3.25.0', ['4.0.0-beta.2'], '3.25.0'], ['^4.0.0-beta.1', ['4.1.0-beta.2'], '4.0.0-beta.1'], ['^4.0.0-beta.1 || ^3.25.0', ['4.0.0-beta.2'], '4.0.0-beta.2'],
     ['^4.0.0-beta.2', ['4.0.0-beta.1'], '4.0.0-beta.2'], ['4.0.0-beta.1', ['4.0.0-beta.2'], '4.0.0-beta.1'], ['<=4.0.0-beta.2', ['4.0.0-beta.1', '4.0.0-beta.3'], '4.0.0-beta.1'],
     ['^4.0.0-beta.1', ['4.0.0-beta.2', '4.0.0-beta.10'], '4.0.0-beta.10'], ['^4.0.0-beta.1', ['4.0.0', '4.0.0-beta.2'], '4.0.0'],
+    ['canary', ['4.0.0-beta.2'], '4.0.0-beta.2'],
   ];
   for (const sorted of [(all: string[]) => all, (all: string[]) => all.toReversed()]) assert.deepEqual(early.map(([range, installed]) => [range, installed, proposed(range, ...sorted(installed))]), early);
 });
