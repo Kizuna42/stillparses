@@ -137,6 +137,29 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(z.map(z.string(), z.object(shape)), z.map(z.string(), z.object(shape).strict()), ['rejected', '*', 'new Map([["a",{"a":"a","undeclaredKey":1}]])', rejected]);
   });
 
+  test(version + ': a field that is gone from an object that keeps other keys', async () => {
+    type Pair = [older: unknown, newer: unknown];
+    const [shape, only, kept] = [{ a: z.string() }, z.object({ id: z.string() }), (object: any) => object.passthrough()];
+    const gone = (b: any, make = kept): Pair => [make(z.object({ ...shape, b: b.optional() })), make(z.object(shape))];
+    await expect(kept(z.object({ ...shape, b: z.coerce.date() })), kept(z.object(shape)), ['accepted', 'b', '{"a":"a"}'], ['changed', 'b', '{"a":"a","b":1}', /^new Date\(.*\) is now 1$/]);
+    await expect(...gone(z.coerce.date()), ['changed', 'b', '{"a":"a","b":1}']);
+    await expect(...gone(z.coerce.number()), ['changed', 'b', '{"a":"a","b":""}', /^0 is now ""$/]);
+    await expect(...gone(z.string().trim()), ['changed', 'b', '{"a":"a","b":" "}', /^"" is now " "$/]);
+    await expect(...gone(z.string().toLowerCase()), ['changed', 'b', '{"a":"a","b":"A"}', /^"a" is now "A"$/]);
+    await expect(...gone(only), ['changed', 'b', '{"a":"a","b":{"id":"a","undeclaredKey":1}}', /^undeclared keys are now kept$/]);
+    await expect(...gone(z.array(kept(z.object({ at: z.coerce.date() })))), ['changed', 'b[].at', '{"a":"a","b":[{"at":1}]}']);
+    // Without a conversion the value stays what it was. A new field is not in what the old version wrote.
+    for (const b of [z.string(), z.number().max(5), z.array(z.enum(['a', 'b'])), kept(only)]) await expect(...gone(b));
+    for (const b of [z.string(), z.coerce.date(), only]) await expect(...(gone(b).reverse() as Pair));
+    // Where the key is dropped or rejected, that is all there is to say.
+    for (const b of [z.string(), z.coerce.date(), only]) {
+      for (const [make, kind] of [[(object: any) => object, 'changed'], [(object: any) => object.strict(), 'rejected']] as const) {
+        const { findings } = await run(...gone(b, make));
+        assert.deepEqual(findings.map((one) => [one.kind, one.path]), [[kind, 'b']]);
+      }
+    }
+  });
+
   test(version + ': a type that no data has', () => expect(z.object({ a: z.string() }), z.object({ a: z.symbol() }), ['rejected', 'a', '{"a":"a"}']));
 
   test(version + ': refinements that compare two fields', () =>

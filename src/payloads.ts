@@ -10,7 +10,7 @@ import { equal, fingerprint } from './same.ts';
 import { EACH, made, show } from './show.ts';
 import { touched } from './stand-in.ts';
 import { REALISTIC } from './strings.ts';
-import { accepts, along, at, complaints, facing, ignores, inside, isPlain, like, prune, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, complaints, facing, ignores, inside, isPlain, keeps, like, prune, set, STRANGER, unwrap } from './walk.ts';
 
 /** Tried in every position, whatever the schema asks for. In an object, undefined means that the key is left out. */
 const WRONG: unknown[] = [undefined, null, true, 0, '', 'a', '1', [], {}];
@@ -31,6 +31,12 @@ const instances = once((): unknown[] => [
   made('new AbortController().signal', () => new AbortController().signal),
   new Date('2025-01-02T03:04:05Z'), new Map(), new Set(), 1n,
 ]);
+
+/** The counterpart of a field that is gone from an object that keeps the keys it does not declare: everything stays as it is. */
+const AS_IS: Model = {
+  schema: { safeParse: (data) => ({ success: true, data }), safeParseAsync: async (data) => ({ success: true, data }) },
+  functions: [], rules: 'as it is', code: false, doubts: [], guesses: [], kind: 'anything',
+};
 
 /** Pairs of fields are only tried while there are fewer than this. */
 const MOST_PAIRS = 2_000;
@@ -551,7 +557,9 @@ export class Payloads {
 
   /** The same object with one key changed, or two if a refinement may compare them. */
   *#objects(model: Model & { kind: 'object' }, other: Model | undefined, base: Record<string, unknown>, place: Place): Generator<unknown> {
-    const all: Field[] = [...model.keys].map(([key, inner]) => ({ key, model: inner(), other: inside(other, key, like(model)), few: [undefined] }));
+    // A field that is new makes no such difference, as nobody wrote it for the old version. See declares().
+    const kept = (key: string) => (other && !place.flipped && ignores(other, key) && keeps(other, key) ? AS_IS : undefined);
+    const all: Field[] = [...model.keys].map(([key, inner]) => ({ key, model: inner(), other: inside(other, key, like(model)) ?? kept(key), few: [undefined] }));
     const same = (field: Field) => field.other !== undefined && equal(field.model, field.other, 'same code');
     // Fields that changed come first, in case the time runs out.
     const fields = all.filter((field) => place.watched || !this.#settled(field.model, field.other)).sort((a, b) => +same(a) - +same(b));
@@ -579,7 +587,7 @@ export class Payloads {
     const { key, few } = field;
     // A rule may ask for the same value twice, say for a new password.
     const twins = place.refined && typeof base[key] === 'string' ? Object.keys(base).filter((one) => one !== key && base[one] === base[key]) : [];
-    // If the other version drops or rejects the key anyway, one value is enough.
+    // If the other version drops or rejects the key anyway, or if it is the old one and keeps it, one value is enough.
     const pointless = !place.watched && !field.other && ignores(other, key);
     for (const value of pointless ? [this.ordinary(field.model, undefined, 'full', place)] : this.#explore(field.model, field.other, place)) {
       yield replace(base, key, value);
