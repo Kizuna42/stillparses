@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { brief, git, installZod, json, prefixed, put, repository, run, type Files } from './project.ts';
+import { brief, git, installZod, installZod3, json, prefixed, put, repository, run, type Files } from './project.ts';
 
 test('a package next to those that it uses, with a file that does not compile', () => {
   const files = (most: number): Files => ({
@@ -397,13 +397,9 @@ test('a workspace that has been installed and built', () => {
 test('a version of Zod in which two of its names lead to the same classes', () => {
   // This is how it is in 3.25. The Zod 4 in the other tests has classes of its own for each.
   const same = (root: string) => {
-    const zod = join(root, 'node_modules/zod');
-    const v3 = join(realpathSync(zod), 'v3');
-    rmSync(zod, { recursive: true });
-    cpSync(v3, join(zod, 'v3'), { recursive: true });
+    rmSync(join(root, 'node_modules/zod'), { recursive: true });
+    installZod3(root);
     put({
-      'node_modules/zod/package.json': '{"name":"zod","version":"3.25.76","type":"module","exports":{".":"./index.js","./v3":"./v3/index.js"}}',
-      'node_modules/zod/index.js': "export * from './v3/index.js';\nexport { default } from './v3/index.js';\n",
       // Like zod-to-json-schema, this one asks for zod/v3 whatever the project does.
       'node_modules/zod-to-words/package.json': '{"name":"zod-to-words","type":"module","main":"index.js"}',
       'node_modules/zod-to-words/index.js': "import { ZodFirstPartyTypeKind } from 'zod/v3';\nexport const wordFor = (schema) => (schema._def.typeName === ZodFirstPartyTypeKind.ZodObject ? 'object' : 'other');\n",
@@ -450,4 +446,71 @@ test('a project that moves to another version of Zod', () => {
   // Without any other change, there was nothing to compare.
   const alone = repository({ ...packages('^3.23.8'), 'a/a.ts': schema }, packages('^4.1.0'));
   assert.match(json(alone, '--base', 'main').notChecked.join(), /^The upgrade of Zod from \^3\.23\.8 to \^4\.1\.0\. To compare them: --zod 3\.23\.8\.\.4[\d.]+$/);
+});
+
+test('an upgrade of Zod in one package of a monorepo, while another one stays on Zod 3', () => {
+  const update = "import { z } from 'zod';\nexport const Update = z.object({ archived: z.boolean().default(false) }).partial();\n";
+  const files = (range: string, note = ''): Files => ({
+    'package.json': '{"workspaces":["packages/*"]}',
+    'packages/api/package.json': '{"name":"api","dependencies":{"zod":"^3.23.8"}}',
+    'packages/api/id.ts': "import { z } from 'zod';\nexport const Id = z.string();\n",
+    'packages/web/package.json': '{"name":"web","dependencies":{"zod":"' + range + '"}}',
+    'packages/web/update.ts': update + note,
+  });
+  const root = repository(files('^3.23.8'), files('^4.1.0', '// changed\n'));
+  installZod3(join(root, 'packages/api'));
+  const { compared, notChecked, zod } = json(root, '--base', 'main');
+  const four = zod.newer[0]!.version;
+  assert.match(four, /^4\./);
+  assert.deepEqual([compared, zod.older.map(({ version }) => version), zod.newer.map(({ version }) => version)], [1, [four], [four]]);
+  assert.deepEqual(notChecked, ['The upgrade of Zod from ^3.23.8 to ^4.1.0, as both versions ran on ' + four + '. To compare them: --zod 3.23.8..' + four]);
+});
+
+test('an upgrade of Zod that only some files were compared on, as nothing is installed', () => {
+  const update = "import { z } from 'zod';\nexport const Update = z.object({ archived: z.boolean().default(false) }).partial();\n";
+  const user = "import { z } from 'zod';\nexport const User = z.object({ name: z.string() });\n";
+  const files = (range: string): Files => ({
+    'package.json': '{"workspaces":["packages/*"]}',
+    'packages/web/package.json': '{"name":"web","dependencies":{"zod":"' + range + '"}}',
+    'packages/web/update.ts': update,
+    'packages/web/user.ts': user,
+    // This one stays where it is, so nobody has to look at it.
+    'packages/api/package.json': '{"name":"api","dependencies":{"zod":"^3.23.8"}}',
+    'packages/api/id.ts': "import { z } from 'zod';\nexport const Id = z.string();\n",
+  });
+  const root = repository(files('^3.23.8'), { ...files('^4.1.0'), 'packages/web/user.ts': user + '// changed\n' });
+  rmSync(join(root, 'node_modules'), { recursive: true });
+  const upgrades = ({ notChecked }: { notChecked: string[] }) => notChecked.filter((gap) => gap.startsWith('The upgrade'));
+  const some = json(root, '--base', 'main');
+  assert.deepEqual([some.compared, brief(some)], [1, []]);
+  assert.deepEqual(upgrades(some), ['The upgrade of Zod from ^3.23.8 to ^4.1.0, in the files that were not compared on both. To compare them: --zod 3.23.8..4.1.0']);
+
+  put({ 'packages/web/update.ts': update + '// changed\n' }, root);
+  const all = json(root, '--base', 'main');
+  assert.deepEqual([all.compared, brief(all)], [2, ['changed Update packages/web/update.ts:2 archived {}']]);
+  assert.deepEqual(upgrades(all), []);
+});
+
+test('a change in a package on Zod 3 while another one is on Zod 4', () => {
+  const orders = (text: string) => "import { z } from 'zod';\nexport const User = z.object({ name: " + text + ' });\nexport const Order = z.object({ note: ' + text + ', amount: z.number() });\n';
+  const files = (text: string): Files => ({
+    'package.json': '{"workspaces":["packages/*"]}',
+    'packages/api/package.json': '{"name":"api","dependencies":{"zod":"^3.23.8"}}',
+    'packages/api/order.ts': orders(text),
+    'packages/web/package.json': '{"name":"web","dependencies":{"zod":"^4.1.0"}}',
+    'packages/web/id.ts': "import { z } from 'zod';\nexport const Id = z.string();\n",
+  });
+  const root = repository(files('z.string()'), files('z.string().max(5)'));
+  installZod3(join(root, 'packages/api'));
+  const isRight = () => {
+    const { out } = run(root, '--base', 'main');
+    assert.match(out, /^ {2}User .*\n.*\n {4}name: /m);
+    assert.match(out, /^ {2}Order .*\n.*\n {4}note: /m);
+    assert.doesNotMatch(out, /the same in/);
+    assert.match(out, / s, Zod 3\.25\.76\. This is/);
+  };
+  isRight();
+  // Then only the old version has a file on Zod 4.
+  rmSync(join(root, 'packages/web/id.ts'));
+  isRight();
 });

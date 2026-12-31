@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after } from 'node:test';
@@ -34,6 +34,15 @@ export function installZod(root: string): string {
   return root;
 }
 
+/** Installs version 3.25.76, which is made of the Zod 3 that comes with Zod 4. */
+export function installZod3(root: string): string {
+  cpSync(join(realpathSync(join(HOME, 'node_modules', 'zod')), 'v3'), join(root, 'node_modules', 'zod', 'v3'), { recursive: true });
+  return put({
+    'node_modules/zod/package.json': '{"name":"zod","version":"3.25.76","type":"module","exports":{".":"./index.js","./v3":"./v3/index.js"}}',
+    'node_modules/zod/index.js': "export * from './v3/index.js';\nexport { default } from './v3/index.js';\n",
+  }, root);
+}
+
 export function git(root: string, ...args: string[]): void {
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'init.defaultBranch=main', '-c', 'commit.gpgsign=false', ...args], { cwd: root, stdio: 'pipe' });
 }
@@ -60,6 +69,7 @@ export interface Json {
   notCompared: number;
   ignored: number;
   notChecked: string[];
+  zod: Record<'older' | 'newer', { version: string; installed: boolean }[]>;
 }
 
 export function json(cwd: string, ...args: string[]): Json {
