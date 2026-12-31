@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import type { Tree } from './bundle.ts';
-import { candidates, check, type Report, type Request } from './check.ts';
+import { candidates, check, type Files, type Report, type Request } from './check.ts';
 import type { Failure } from './child.ts';
 import { changedConstants, type Constants } from './constants.ts';
 import { Repository } from './git.ts';
@@ -97,8 +97,12 @@ async function plan(work: string): Promise<Plan> {
     const [older, newer] = (await Promise.all(roots.map(async (path) => treeOf(await realpath(path))))) as [Tree, Tree];
     if (kinds[0] === 'directory') share(older, newer);
     const [before, after] = [entriesOf(older), entriesOf(newer)];
-    if (before && after) return { ...plain, title, older, newer, files: { older: { sources: before }, newer: { sources: after } }, packaged: true };
-    return { title, older, newer, files: { older: await candidates(older, looking), newer: await candidates(newer, looking) }, renamed: {}, constants: await differing(older, newer) };
+    const isPackage = before !== undefined && after !== undefined;
+    if (isPackage && kinds[0] === 'package') return { ...plain, title, older, newer, files: { older: { sources: before }, newer: { sources: after } }, packaged: true };
+    const files = { older: await candidates(older, looking), newer: await candidates(newer, looking) };
+    // A directory with a package.json is not always a built package. It can be a project, with more than its entry leads to, or with a build that is older than the source.
+    if (isPackage) Object.assign(files, { older: joining(before, files.older), newer: joining(after, files.newer) });
+    return { title, older, newer, files, renamed: {}, constants: await differing(older, newer), packaged: isPackage };
   }
 
   const repository = await Repository.open(process.cwd());
@@ -131,6 +135,11 @@ async function plan(work: string): Promise<Plan> {
 function share(older: Tree, newer: Tree): void {
   older.lender = newer;
   newer.lender = older;
+}
+
+/** The entries of a package, and the other files in its directory that may hold schemas. */
+function joining(entries: string[], { sources, tests = [], ...rest }: Files): Files {
+  return { ...rest, sources: [...new Set([...entries, ...sources])], tests: tests.filter((file) => !entries.includes(file)) };
 }
 
 const looking = { withTests: options.tests };
@@ -234,7 +243,7 @@ function isUnknown(report: Report, { newer, packaged, constants, changed = new S
   // Whatever was in a file that is gone, nothing takes its place. In a package, that may well have another name.
   const isGone = ({ file, now = file, older }: Failure) => !!older && !packaged && !newer.files.includes(now);
   const failed = report.failed.filter((one) => !isGone(one) && [one.file, one.now ?? one.file].some((name) => isAsked(options.only, name)));
-  if (report.stuck.length || report.foreign.some(({ onesided }) => onesided) || failed.some(({ file, now = file }) => changed.has(now))) return true;
+  if (report.stuck.length || report.foreign.some(({ onesided }) => onesided) || report.checked.some(({ onesided }) => onesided.length) || failed.some(({ file, now = file }) => changed.has(now))) return true;
   if (report.checked.some(isCompared)) return false;
   // There was something to compare, or something that may be the same schema under another name.
   if (missed(report) || failed.length || (report.gone.length && report.added.length) || twoFiles) return true;

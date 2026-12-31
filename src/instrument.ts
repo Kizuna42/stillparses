@@ -135,8 +135,9 @@ function find(program: Node, code: string, sourceOf: (node: Node) => string): { 
     schemas.push({ name, likely: /schema/i.test(name) || isSchema, own: true, node, text });
   };
   for (const statement of program.body as Node[]) {
-    // An export like this without a name is copied below if it is a schema as it stands.
-    if (statement.type === 'ExportDefaultDeclaration' && !chainOf(statement.declaration, roots)) add('default', statement.declaration, statement.declaration.type === 'Identifier' ? statement.declaration.name : ITSELF + '.default');
+    // An export like this without a name is copied below if it is a schema as it stands. If it is only a name, the variable
+    // can get another value later, but the export stays the same.
+    if (statement.type === 'ExportDefaultDeclaration' && !chainOf(statement.declaration, roots)) add('default', statement.declaration, ITSELF + '.default');
     const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
     if (declaration?.type !== 'VariableDeclaration') continue;
     for (const { id, init } of declaration.declarations) {
