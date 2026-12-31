@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'n
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { forgiving } from './forgiving.ts';
 import { instrument, loaderFor } from './instrument.ts';
 
@@ -61,6 +61,14 @@ const SOURCE = /\.[cm]?[jt]sx?$/;
 const NATIVE = /\.(?:node|wasm)$/;
 const HERE = dirname(fileURLToPath(import.meta.url));
 
+/**
+ * Where each file believes to be. Both versions are told the same place, and not the one where the compiled code is. It has
+ * some folders above it, so that "../data" does not lead to the same place as "data". The child process may not look there:
+ * a file that is missing here may well be there in the project.
+ */
+const FILE = (process.platform === 'win32' ? 'C:' : '') + ['', 'path', 'to', 'the', 'project', 'packages', 'app', 'src', 'index.js'].join(sep);
+const META = { url: pathToFileURL(FILE).href, dirname: dirname(FILE), filename: FILE };
+
 const OPTIONS = {
   bundle: true,
   format: 'esm',
@@ -74,8 +82,14 @@ const OPTIONS = {
   logLevel: 'silent',
   outExtension: { '.js': '.mjs' },
   // Where a file of a package is, only matters once somebody reads it, and that is not possible.
-  banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url), __resolve = require.resolve; require.resolve = Object.assign((path, options) => (path[0] === '.' ? path : __resolve(path, options)), __resolve);" },
-  define: { 'import.meta.env': '{}', 'import.meta.glob': 'globalThis.__standIn', __dirname: '"/"', __filename: '"/index.js"' },
+  banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url), __resolve = require.resolve; require.resolve = Object.assign((path, options) => (path[0] === '.' ? path : __resolve(path, options)), __resolve);"
+    // Most code asks for one of these by its name, which "define" takes care of. This is for the rest, such as const { url } = import.meta.
+    + ' { const { resolve } = import.meta; Object.assign(import.meta, ' + JSON.stringify(META) + ", { resolve: (path) => (/^(?:\\.{0,2}\\/|\\.\\.?$)/.test(path) ? new URL(path, import.meta.url).href : resolve(path)) }); }" },
+  define: {
+    'import.meta.env': '{}', 'import.meta.glob': 'globalThis.__standIn',
+    'import.meta.url': JSON.stringify(META.url), 'import.meta.dirname': JSON.stringify(META.dirname), 'import.meta.filename': JSON.stringify(META.filename),
+    __dirname: JSON.stringify(META.dirname), __filename: JSON.stringify(META.filename),
+  },
 } as const satisfies BuildOptions;
 
 /**
@@ -296,6 +310,8 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     const usable = { ...installed, errors: [] };
     // Generated code is often not under version control, and only there in the working tree. Both versions use that.
     const generated = own({ ...tree, root: tree.installed }, installed.path);
+    // If not even the tsconfig.json is under version control, only the working tree knows the aliases. The file is still that of this version.
+    if (generated && files.has(generated)) return special(importer, generated) ?? (source(generated) ? { path: join(tree.root, generated) } : standIn(path));
     if (result.unfit.has(installed.path)) result.refused.set(generated ?? name, result.unfit.get(installed.path)!);
     if (generated) return !source(installed.path) ? standIn(path) : isUsable(installed.path) ? usable : standIn(generated);
     return isUsable(installed.path) && (real.has(name) || BUILDERS.test(path)) ? usable : unused();
@@ -394,7 +410,7 @@ function foreignName({ installed }: Tree, path: string): string {
 
 const MODULES = /[\\/]node_modules[\\/]/;
 
-function isFile(path: string): boolean {
+export function isFile(path: string): boolean {
   return existsSync(path) && statSync(path).isFile();
 }
 
@@ -472,6 +488,11 @@ class Workspace {
     }
     // Examples and stubs can have the name of a package of the workspace, but they do not take its place.
     for (const one of others) if (!this.#packages.has(one.manifest.name!)) this.#packages.set(one.manifest.name!, one);
+  }
+
+  /** Where each package is, relative to the root. */
+  places(): Map<string, string> {
+    return new Map([...this.#packages].map(([name, { directory }]) => [name, relative(this.#root, directory).split(sep).join('/')]));
   }
 
   /** Which directories belong to the workspace, as npm, Yarn, Bun and pnpm write it. */
@@ -660,14 +681,11 @@ class Workspace {
     return isFile(path) ? new RegExp('^' + heading + ':.*(?:\\n(?:[ \\t#-].*)?)*', 'm').exec(readFileSync(path, 'utf8'))?.[0] : undefined;
   }
 
-  /** Reads a JSON file, which can have comments and commas where TypeScript allows them. */
   #read<T = Manifest>(path: string): T | undefined {
     if (!this.#known.has(path)) {
       let content: unknown;
       try {
-        // Some editors put a byte order mark at the start, which trim() removes.
-        const text = readFileSync(path, 'utf8').trim().replace(/("(?:[^"\\]|\\.)*")|\/\/.*|\/\*[^]*?\*\//g, '$1');
-        content = JSON.parse(text.replace(/("(?:[^"\\]|\\.)*")|,(?=\s*[}\]])/g, '$1'));
+        content = parse(readFileSync(path, 'utf8'));
       } catch {
         // It is not there, or it is not JSON.
       }
@@ -675,6 +693,18 @@ class Workspace {
     }
     return this.#known.get(path) as T | undefined;
   }
+}
+
+/** The packages of a project itself by name, and where they are. */
+export function packagesOf(tree: Tree): Map<string, string> {
+  return new Workspace(tree).places();
+}
+
+/** Reads JSON, which can have comments and commas where TypeScript allows them. */
+export function parse(json: string): unknown {
+  // Some editors put a byte order mark at the start, which trim() removes.
+  const text = json.trim().replace(/("(?:[^"\\]|\\.)*")|\/\/.*|\/\*[^]*?\*\//g, '$1');
+  return JSON.parse(text.replace(/("(?:[^"\\]|\\.)*")|,(?=\s*[}\]])/g, '$1'));
 }
 
 /** The versions of Zod that each package of a project asks for, or an empty string. */
