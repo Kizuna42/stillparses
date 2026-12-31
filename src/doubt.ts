@@ -300,10 +300,11 @@ export function forgive(schema: Definition): void {
   } else {
     const parse = schema._parse;
     schema._parse = (input: { data: unknown; path: PropertyKey[]; parent?: { common?: { issues: Issue[] } } }, ...more: unknown[]) => {
-      const { data, path, parent } = input;
-      const { common } = parent ?? {};
+      const common = input.parent?.common;
       // Versions before 3.14.1 keep their issues elsewhere, and the first ones are given the value on its own.
       if (!common?.issues) return parse.call(schema, input, ...more);
+      // The path is a getter of a class, so a copy of the input would not have it.
+      const { data, path, parent } = input;
       // Others may add theirs to the same list while this one waits.
       const issues: Issue[] = [];
       const settle = (result: unknown) => {
@@ -311,7 +312,7 @@ export function forgive(schema: Definition): void {
         common.issues.push(...issues);
         return label === undefined ? result : { status: 'valid', value: standIn(label) };
       };
-      const result = parse.call(schema, { ...input, parent: { ...parent, common: { ...common, issues } } });
+      const result = parse.call(schema, { data, path, parent: { ...parent, common: { ...common, issues } } });
       return result instanceof Promise ? result.then(settle) : settle(result);
     };
   }
