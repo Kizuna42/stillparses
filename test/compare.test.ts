@@ -32,6 +32,18 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     assert.deepEqual(await run(schema(), schema()), { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [] });
   });
 
+  test(version + ': recorded payloads for the same definition', async () => {
+    const schema = () => z.object({ name: z.string().max(5) });
+    const recorded = [{ name: 'Ann' }, { name: 'Ann' }, { name: 'Bob', id: 7 }, { name: 'Alexander' }, { total: 1 }];
+    const count = async (options: Options) => {
+      const { same, recorded, stopped } = await run(schema(), schema(), options);
+      return { same, recorded, stopped };
+    };
+    assert.deepEqual(await count({ recorded }), { same: true, recorded: 2, stopped: false });
+    // A long file is no reason to give up on the schema, but it says that not all of it was tried.
+    assert.deepEqual(await count({ recorded, time: -1 }), { same: true, recorded: 0, stopped: true });
+  });
+
   test(version + ': a new optional field is no trouble', () => expect(z.object({ a: z.string() }), z.object({ a: z.string(), b: z.string().optional() })));
 
   test(version + ': a field with the name of a stand-in', async () => {

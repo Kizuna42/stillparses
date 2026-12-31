@@ -329,6 +329,33 @@ test('recorded payloads and data for the old version', () => {
   assert.match(json(root, '--base', 'main', '--payloads', 'log.jsonl').notChecked.join(), /The recorded payloads, as/);
   put({ 'log.jsonl': '{"kind":"zebra","n":1}\nnot json\n' }, root);
   assert.match(run(root, '--base', 'main', '--payloads', 'log.jsonl').err, /log\.jsonl:2 is not JSON/);
+  put({ 'log.jsonl': '{"kind":"zebra","n":1}\n\n\r\n{"kind":"horse","n":2}\nnot json\n' }, root);
+  const { code, err } = run(root, '--base', 'main', '--payloads', 'log.jsonl');
+  assert.equal(code, 2);
+  assert.match(err, /log\.jsonl:5 is not JSON/);
+});
+
+test('recorded payloads for a schema that did not change', () => {
+  const file = (most: string, more = '') => "import { z } from 'zod';\n" + more + 'export const User = z.object({ name: z.string() });\nexport const Order = z.object({ total: z.number()' + most + ' });\n';
+  const other = (name: string) => "import { z } from 'zod';\nexport const " + name + ' = z.object({ ' + name.toLowerCase() + ': z.string() });\n';
+  const root = repository({ 'a.ts': file(''), 'b.ts': other('Team') }, { 'a.ts': file('.max(100)'), 'log.jsonl': '{"name":"Ann"}\n' });
+  const all = () => run(root, '--base', 'main', '--payloads', 'log.jsonl').out;
+  const one = all();
+  assert.match(one, /\nOf the 1 recorded payload, the old version accepts 1 as User\.\n/);
+  assert.match(one, / for 1 schema, 1 more is defined the same way\./);
+  assert.doesNotMatch(one, /The recorded payloads/);
+  // Some editors begin a file with a mark that nobody can see.
+  put({ 'log.jsonl': '\uFEFF{"name":"Ann"}\r\n{"name":"Bob"}\r\n{"total":1}\r\n' }, root);
+  assert.match(all(), /\nOf the 3 recorded payloads, the old version accepts 2 as User, 1 as Order\.\n/);
+  // The schema that this one is for is in a file that did not change, so nobody asked it.
+  put({ 'log.jsonl': '{"team":"red"}\n' }, root);
+  assert.match(all(), /\n {2}The recorded payloads, as no schema that was compared accepts any of them in the old version\n/);
+  put({ 'a.ts': file('', '// Only this is new.\n'), 'log.jsonl': '{"name":"Ann"}\n' }, root);
+  const same = all();
+  assert.match(same, /No difference found in 2 schemas/);
+  assert.match(same, /\nOf the 1 recorded payload, the old version accepts 1 as User\.\n/);
+  assert.match(same, /Both versions define them the same way\./);
+  assert.doesNotMatch(same, /Not checked/);
 });
 
 test('being stopped halfway', { skip: process.platform === 'win32' && 'there are no signals' }, async (context) => {

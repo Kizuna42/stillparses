@@ -1,7 +1,7 @@
 import { clock, misses } from './ask.ts';
 import { forget } from './doubt.ts';
 import { isRandom, isSame, look, THREW, type Kind, type Note } from './look.ts';
-import { Reader, type Schema } from './model.ts';
+import { Reader, type Model, type Schema } from './model.ts';
 import { isNew, isSimpler, Payloads, SAME_CODE, type Hints, type Limits } from './payloads.ts';
 import { equal, fingerprint } from './same.ts';
 import { show, showPath, showShort, visible } from './show.ts';
@@ -27,7 +27,7 @@ export interface Finding {
 }
 
 export interface Comparison {
-  /** The definitions are the same and hold no code, so there was nothing to try. */
+  /** The definitions are the same and hold no code, so there was nothing to try but the payloads that were given. */
   same: boolean;
   /** Payloads tried on the schema or on a part of it. A part that several schemas share counts for the first one. */
   payloads: number;
@@ -73,7 +73,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
   forget();
   const readers = zod.map((version) => new Reader(version)) as [Reader, Reader];
   const versions = [readers[0].read(older), readers[1].read(newer)] as const;
-  if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [] };
+  if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, ...(await counted(versions, recorded, time)), findings: [], missing: [], hollow: false, rejected: [], beyond: [] };
   // Reading a definition sets a watch on its rules, so all of it comes before the first payload.
   versions.forEach((model) => fingerprint(model));
   touched.clear();
@@ -146,6 +146,17 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     rejected,
     beyond: [...payloads.beyond],
   };
+}
+
+/** How many recorded payloads a schema accepts that is the same in both versions. There is nothing else to find out about it. */
+async function counted(versions: readonly [Model, Model], payloads: unknown[], time: number): Promise<Pick<Comparison, 'recorded' | 'stopped'>> {
+  const [seen, until, missed] = [new Set<string>(), clock() + time, misses()];
+  let recorded = 0;
+  for (const payload of payloads) {
+    if (clock() > until) return { recorded, stopped: true };
+    if (isNew(seen, show(payload)) && (await look(...versions, payload, { recorded: true })).accepted) recorded++;
+  }
+  return { recorded, stopped: misses() !== missed };
 }
 
 /** Makes a payload smaller for as long as it still shows the same. */
