@@ -113,6 +113,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
 
   let findings: Finding[] = [];
   const until = clock() + 3_000;
+  const budget = { left: 1_000 };
   for (const [signature, known] of found) {
     const { values, recorded } = known;
     const shows = async (payload: unknown) => (await look(...versions, payload, { recorded })).notes.get(signature);
@@ -122,7 +123,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
       const { late, notes } = await look(...versions, payload, { seed, recorded });
       return !late && !notes.has(signature);
     };
-    if ((await isGone(1)) || (await isGone(2)) || (await isRandom(versions[0], payload, note))) continue;
+    if ((await isGone(1)) || (await isGone(2)) || (await isRandom(...versions, payload, note, budget))) continue;
     findings.push({
       kind: note.kind,
       path: visible(showPath(note.path)),
