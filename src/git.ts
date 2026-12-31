@@ -3,7 +3,7 @@ import { copyFile, mkdir, stat, utimes } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Tree } from './bundle.ts';
 import { addConfigs } from './configs.ts';
-import { constantsOfLines } from './constants.ts';
+import { constantsOfLines, type Constants } from './constants.ts';
 import { tracked } from './processes.ts';
 
 export interface Changes {
@@ -12,7 +12,7 @@ export interface Changes {
   /** New name to old name. */
   renamed: Record<string, string>;
   /** Constants on the lines that were added or removed, by new file name. */
-  constants: Record<string, unknown[]>;
+  constants: Record<string, Constants>;
   /** Submodules at another commit, or with changes in them. */
   submodules: string[];
 }
@@ -98,7 +98,7 @@ export class Repository {
     }
 
     const lines = await this.#diff(env, '--no-color', '-U0', ...range, '--', '*.ts', '*.tsx', '*.mts', '*.cts', '*.js', '*.jsx', '*.mjs', '*.cjs');
-    const constants: Record<string, unknown[]> = {};
+    const constants: Record<string, Constants> = {};
     for (const part of lines.split(/^diff --git /m).slice(1)) {
       // After a name with a space in it, git writes a tab.
       const name = /^\+\+\+ "?b\/(.*?)"?\t?$/m.exec(part)?.[1];

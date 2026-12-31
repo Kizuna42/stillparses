@@ -130,7 +130,7 @@ If the upgrade is already in your working tree, name both versions, as in `--zod
 2. esbuild compiles both versions, together with the Zod that is installed. In place of the other packages there are stand-ins: objects that can be called and read in any way, and that do nothing. So no server starts, and nothing connects to a database. Only packages that a schema depends on are loaded for real, if they are installed.
 3. Child processes load the modules and collect the schemas, exported or not. `validator('json', z.object({ … }))` in the middle of a route counts as well.
 4. Schemas are paired by file and name. Files that were renamed are followed. A schema that went from one file to another counts as the same one if no other that came or went has its name, and if its source is the same or at least a third of all the fields in either version are in both. The fields are those of the object, of the items of a list, or of all options of a union. For `z.enum()`, the choices count instead. If neither version has fields or choices, as with `z.string()`, the name is enough.
-5. The definitions of both versions tell which payloads are worth a try: the smallest and the fullest that the old version accepts, and then one change after another. A field is missing or null, every choice is taken, limits are tried from both sides. If a function sees a list, the list is also tried with items that all differ. For a `refine`, the constants in its code are used, so one that compares with 30 gets 29, 30 and 31.
+5. The definitions of both versions tell which payloads are worth a try: the smallest and the fullest that the old version accepts, and then one change after another. A field is missing or null, every choice is taken, limits are tried from both sides. If a function sees a list, the list is also tried with items that all differ. For a `refine`, the constants in its code are used, so one that compares with 30 gets 29, 30 and 31. So are those on the lines that changed, in case the limit is in another function.
 6. Both versions parse each payload, with a clock that stands at the start of today and random numbers that repeat. When they disagree, fields and items are left out of the payload and values made simpler, for as long as the versions still disagree. This stops after three seconds for a schema, so in a very large one a payload may keep more than it needs.
 
 ## What it cannot see
@@ -149,6 +149,7 @@ This is a search and not a proof. "No difference found" means that none of the p
 - Generated code that git ignores, such as a Prisma client, is taken from the working tree for both versions. A change in it goes unnoticed.
 - Schemas in `.vue`, `.svelte` and `.astro` files are not read, and neither are those of other libraries than Zod 3 and 4. That includes a Zod under another name, such as `next/dist/compiled/zod`.
 - A submodule is a repository of its own. If it changed, it is listed but not looked at.
+- Of the values that changed in the files that a module imports, at most 100 are tried, and of a list that a rule uses, the first 50 items. The schemas are listed if a value was left out that only one version has.
 
 Every run ends with a list of what was not checked.
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { constants } from '../src/constants.ts';
+import { constants, together, toTry } from '../src/constants.ts';
 import { matching, nearly } from '../src/regex.ts';
 import { ANY, EACH, remade, show, showPath, showShort, visible } from '../src/show.ts';
 import { smaller } from '../src/shrink.ts';
@@ -32,11 +32,30 @@ test('strings that miss a regular expression by a little', () => {
 });
 
 test('constants in the source of a function', () => {
-  const found = constants(`(value) => value.length <= 280 && value !== 'none' && value !== "it's" && !/^tmp-\\d+$/.test(value) && value.size / 2 < 1_000 && big > 9n`);
+  const found = toTry(constants(`(value) => value.length <= 280 && value !== 'none' && value !== "it's" && !/^tmp-\\d+$/.test(value) && value.size / 2 < 1_000 && big > 9n`));
   for (const expected of [280, 281, 279, 'none', "it's", 'tmp-1', 2, 1000, 9n]) assert.ok(found.includes(expected), String(expected));
-  assert.ok(!constants('a1 + b2').length, 'a digit in a name is no number');
-  const sums = constants('(value) => value > -273.15 && value < 5 * 1024 * 1024 && value !== 2 ** 20 && value !== 0xff && value < 1.5e3');
+  assert.ok(!constants('a1 + b2').values.length, 'a digit in a name is no number');
+  const sums = toTry(constants('(value) => value > -273.15 && value < 5 * 1024 * 1024 && value !== 2 ** 20 && value !== 0xff && value < 1.5e3'));
   for (const expected of [-273.15, 5_242_880, 1_048_576, 255, 1500]) assert.ok(sums.includes(expected), String(expected));
+});
+
+test('constants of several files, if there are too many of them', () => {
+  const prices = constants('[' + Array.from({ length: 300 }, (_, index) => index * 10) + ']');
+  assert.deepEqual([prices.values.length, prices.cut, prices.values.slice(0, 3)], [200, true, [0, 10, 20]]);
+  const limits = constants('text.length <= 5 * 1024 && text !== "none"');
+  assert.deepEqual(limits, { values: [5120, 5, 1024, 'none'], near: [5121, 5119, 6, 4, 1025, 1023], cut: false });
+  // The files take turns, and what is next to a number only gets the room that is left.
+  const all = together(undefined, [prices, limits]);
+  assert.deepEqual([all.values.length, limits.values.filter((value) => !all.values.includes(value)), all.cut], [100, [], true]);
+  const some = together(undefined, [constants('[' + Array.from({ length: 90 }, (_, index) => index * 10) + ']'), limits]);
+  assert.deepEqual([some.values.length, some.cut], [100, false]);
+  // Among very many files, the module itself is still the most important, and then what it imports first.
+  const many = Array.from({ length: 300 }, (_, index) => constants('"text ' + index + '"'));
+  const nearby = constants("['one', 'two', 'three', 'four']");
+  const { values } = together(limits, [nearby, ...many]);
+  assert.deepEqual([...toTry(limits), ...nearby.values].filter((value) => !values.includes(value)), []);
+  // A sentence or a comment is nothing to try, so it does not count.
+  assert.equal(constants('/* ' + Array(300).fill('9') + ' */' + Array.from({ length: 300 }, (_, index) => '"this is number ' + index + ' of many messages"')).cut, false);
 });
 
 test('values are written as they would be typed', () => {
