@@ -139,6 +139,36 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await differ(() => new Map([['a', undefined]]), () => new Map([['a', 1]]));
   });
 
+  test(version + ': a new default in a key, an option of a union and a class with more than its fields', async () => {
+    const count = async (older: unknown, newer: unknown) => (await run(older, newer)).findings.length;
+    const [before, after] = [z.string().optional(), z.string().default('user')];
+    const row = (role: unknown) => z.object({ id: z.string(), role });
+    assert.equal(await count(z.map(row(before), z.number()), z.map(row(after), z.number())), 1);
+    const event = (y: unknown) => z.union([z.object({ type: z.literal('a'), data: z.object({ x: z.string() }) }), z.object({ type: z.literal('b'), data: z.object({ y }) })]);
+    assert.equal(await count(z.set(event(before)), z.set(event(after))), 1);
+    assert.equal(await count(z.map(z.date(), event(before)), z.map(z.date(), event(after))), 1);
+    class Day extends Date { zone = 'UTC'; }
+    class Names extends Map<string, number> { title = 'names'; }
+    class Tags extends Set<string> { title = 'tags'; }
+    const made = (make: () => unknown) => z.string().transform(make);
+    assert.equal(await count(made(() => new Day(0)), made(() => new Day(86_400_000))), 1);
+    assert.equal(await count(made(() => new Names([['a', 1]])), made(() => new Names([['a', 1], ['b', 2]]))), 1);
+    assert.equal(await count(made(() => new Tags(['a'])), made(() => new Tags(['a', 'b']))), 1);
+  });
+
+  test(version + ': a change in a Map that a function makes is one finding', async () => {
+    const byId = (name: any, check: (list: any) => any = (list) => list) => check(z.array(z.object({ id: z.string(), name }))).transform((all: any[]) => new Map(all.map((one) => [one.id, one])));
+    const upper = z.string().transform((text: string) => text.toUpperCase());
+    const recorded = Array.from({ length: 50 }, (_, index) => [{ id: 'id' + index, name: 'a' }]);
+    const { findings } = await run(byId(z.string()), byId(upper), { recorded });
+    assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['changed', '']]);
+    // Nothing is known about it if a rule for the list was left out.
+    const rule: any = standIn('rules');
+    const checked = (list: any) => list.refine((all: unknown) => rule.check(all) === true);
+    const { findings: none, missing } = await run(byId(z.string(), checked), byId(upper, checked));
+    assert.deepEqual([none, missing], [[], ['rules']]);
+  });
+
   test(version + ': JSON in a text', async () => {
     const parsed = (value: unknown) => (typeof value === 'string' ? JSON.parse(value) : value);
     const form = (size: unknown) => z.object({ data: z.preprocess(parsed, z.object({ size })) });

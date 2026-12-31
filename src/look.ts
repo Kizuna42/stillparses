@@ -72,7 +72,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
   if ([before, after].some((one) => !one.ok && one.late)) return { accepted: false, notes, late: true };
   if (!before.ok && !after.ok) return { accepted: false, notes, rejected: true };
   if (before.ok && after.ok) {
-    const found = [...differences(before.value, after.value)].filter((one) => isChange(one, older, payload));
+    const found = [...differences(before.value, after.value)].flatMap((one) => apart(one, older, payload)).filter((one) => isChange(one, older, payload));
     if (!found.length || !(recorded || declares(older, payload))) return { accepted: true, notes };
     for (const difference of found) {
       const steps = along(older, difference.path, payload);
@@ -259,7 +259,7 @@ export async function isRandom(version: Model, payload: unknown, note: Note): Pr
   if (!one.ok || !two.ok) return one.ok !== two.ok;
   // If the value is gone now, it makes no difference that it was another one each time.
   const isGone = note.reason.startsWith('was ') || note.reason === 'is now dropped';
-  return [...differences(one.value, two.value)].some(({ path, ...sides }) => !(isGone && 'before' in sides && 'after' in sides) && showPath(general(path, along(version, path, payload), payload)) === showPath(note.path));
+  return [...differences(one.value, two.value)].flatMap((difference) => apart(difference, version, payload)).some(({ path, ...sides }) => !(isGone && 'before' in sides && 'after' in sides) && showPath(general(path, along(version, path, payload), payload)) === showPath(note.path));
 }
 
 /** Whether a payload could have been written with this version in mind: every key in it is one that the version knows. */
@@ -368,16 +368,48 @@ interface Difference {
   path: PropertyKey[];
   before?: unknown;
   after?: unknown;
-  /** What differs in the two, if they can only be shown as a whole. */
-  within?: Difference[];
+  /** What differs in a Map, a Set or an instance of a class. These are shown as a whole. */
+  within?: Part[];
+}
+
+/** One key or item of a Map or a Set, or all fields of an instance. The paths of the differences begin there. */
+interface Part {
+  place: 'key' | 'item' | 'fields';
+  index: number;
+  differences: Difference[];
 }
 
 /** A key that is new in the result is an addition, not a change. */
-function isChange({ path, within, ...sides }: Difference, older: Model, payload: unknown): boolean {
-  if (within) return within.some((one) => isChange(one, older, payload));
-  if ('before' in sides) return true;
-  const steps = along(older, path, payload);
-  return general(path, steps).includes(STRANGER) || steps.every(({ outer, inner }) => inner && outer?.kind !== 'anything');
+function isChange({ path, within, ...sides }: Difference, model: Model | undefined, payload: unknown): boolean {
+  if (!within && 'before' in sides) return true;
+  const steps = model ? along(model, path, payload) : [];
+  if (!within) return !!model && (general(path, steps).includes(STRANGER) || steps.every(({ outer, inner }) => inner && outer?.kind !== 'anything'));
+  const inner = path.length ? steps.at(-1)?.inner : model;
+  const there = at(payload, path);
+  return within.some(({ place, index, differences }) => {
+    if (place === 'fields') return differences.some((one) => isChange(one, inner, there));
+    const step = inner && along(inner, [index], there)[0];
+    const outer = step?.outer;
+    const next = place === 'item' ? step?.inner : outer?.kind === 'map' || outer?.kind === 'record' ? outer.key() : undefined;
+    const items = there instanceof Map ? [...(place === 'key' ? there.keys() : there.values())] : there instanceof Set || Array.isArray(there) ? [...there] : [];
+    return differences.some((one) => isChange(one, next, items[index]));
+  });
+}
+
+/**
+ * Takes a Map apart if the payload has the same keys and the schema treats them alike, so that a path says where the change is.
+ * If a function made the keys, each of them would be a finding of its own.
+ */
+function apart(difference: Difference, model: Model, payload: unknown): Difference[] {
+  const { path, before, within } = difference;
+  if (!(before instanceof Map) || !within) return [difference];
+  const keys = [...before.keys()] as PropertyKey[];
+  const isKnown = ({ place, index }: Part) => {
+    const inner = [...path, keys[index]!];
+    return place === 'item' && /^(?:string|number)$/.test(typeof keys[index]) && at(payload, inner) !== undefined && /^(?:map|record)$/.test(along(model, inner, payload).at(-1)!.outer?.kind ?? '');
+  };
+  if (!within.every(isKnown)) return [difference];
+  return within.flatMap(({ index, differences }) => differences.flatMap((one) => apart({ ...one, path: [...path, keys[index]!, ...one.path] }, model, payload)));
 }
 
 /** Where two results differ. A key that holds undefined counts as missing. */
@@ -392,35 +424,32 @@ export function* differences(before: unknown, after: unknown, path: PropertyKey[
   } else if (isPlain(before) && isPlain(after)) {
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) yield* differences(own(before, key), own(after, key), [...path, key]);
   } else if (before instanceof Map && after instanceof Map && before.size === after.size) {
-    const [keys, others] = [[...before.keys()], [...after.keys()]];
-    const items = [...members([...before.values()], [...after.values()], keys.map((key) => [...path, key as PropertyKey]))];
-    // A path can only lead to a key that is a text or a number.
-    if (keys.every((key, index) => key === others[index] && /^(?:string|number)$/.test(typeof key))) yield* items;
-    else yield* whole(before, after, path, [...members(keys, others, keys.map((_, index) => [...path, index])), ...items]);
+    yield* whole(before, after, path, [...parts('key', [...before.keys()], [...after.keys()]), ...parts('item', [...before.values()], [...after.values()])]);
   } else if (before instanceof Set && after instanceof Set && before.size === after.size) {
-    yield* whole(before, after, path, [...members([...before], [...after], [...before].map((_, index) => [...path, index]))]);
+    yield* whole(before, after, path, parts('item', [...before], [...after]));
   } else if (isInstance(before) && isInstance(after) && nameOf(before) === nameOf(after)) {
-    yield* whole(before, after, path, [...differences({ ...before }, { ...after }, path)]);
+    yield* whole(before, after, path, [{ place: 'fields', index: 0, differences: [...differences({ ...before }, { ...after })] }]);
   } else if (typeof before === 'function' && typeof after === 'function') return;
   else if (show(before, false, false) !== show(after, false, false)) yield { path, before, after };
 }
 
-/** The same for what a Map or a Set holds, where undefined is an item like any other. */
-function* members(before: unknown[], after: unknown[], paths: PropertyKey[][]): Generator<Difference> {
-  for (const [index, path] of paths.entries()) {
-    const [one, two] = [before[index], after[index]];
-    if ((one === undefined) !== (two === undefined)) yield { path, before: one, after: two };
-    else yield* differences(one, two, path);
-  }
-}
-
-function* whole(before: unknown, after: unknown, path: PropertyKey[], within: Difference[]): Generator<Difference> {
+function* whole(before: unknown, after: unknown, path: PropertyKey[], all: Part[]): Generator<Difference> {
+  const within = all.filter((part) => part.differences.length);
   if (within.length) yield { path, before, after, within };
 }
 
-/** Whether the fields of an object say what it is. A URL has none, and those of a buffer are its bytes. */
+/** In a Map or a Set, undefined is an item like any other. */
+function parts(place: Part['place'], before: unknown[], after: unknown[]): Part[] {
+  return before.map((one, index) => {
+    const two = after[index];
+    return { place, index, differences: (one === undefined) !== (two === undefined) ? [{ path: [], before: one, after: two }] : [...differences(one, two)] };
+  });
+}
+
+/** Whether the fields of an object say what it is. A URL has none, those of a buffer are its bytes, and a kind of Date also has a time. */
 function isInstance(value: unknown): value is object {
-  return typeof value === 'object' && value !== null && !isPlain(value) && !Array.isArray(value) && !ArrayBuffer.isView(value) && Object.keys(value).length > 0;
+  if (typeof value !== 'object' || value === null || isPlain(value) || Array.isArray(value) || ArrayBuffer.isView(value)) return false;
+  return ![Date, Map, Set, RegExp].some((one) => value instanceof one) && Object.keys(value).length > 0;
 }
 
 /** The name of its class, without the number that show() leaves out as well. */
