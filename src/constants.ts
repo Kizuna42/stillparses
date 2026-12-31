@@ -60,11 +60,25 @@ export function constantsIn(fn: Function): Constants {
   return known.get(fn) ?? known.set(fn, constants(Function.prototype.toString.call(fn))).get(fn)!;
 }
 
-/** Puts together the constants of several files. They take turns, so that a long list in one does not hide a limit in the next. */
-export function together(files: Constants[]): Constants {
-  const found = limited(takeTurns(files.map(({ values }) => values.values())), MOST_CHANGED);
-  const near = limited(takeTurns(files.map(({ near }) => near.values())), MOST_CHANGED - found.values.length);
-  return { values: found.values, near: near.values, cut: found.cut || files.some(({ cut }) => cut) };
+/**
+ * Puts together what changed in a module and in the files that it imports, the nearest first. Half of the room goes to
+ * what is near. For the other half the files take turns, so that a long list in one does not hide a limit in the next.
+ */
+export function together(own: Constants | undefined, others: Constants[]): Constants {
+  const files = own ? [own, ...others] : others;
+  const { values } = limited(inTurns(own, others, files), MOST_CHANGED);
+  const tried = new Set(values);
+  return { values, near: [], cut: files.some(({ values, cut }) => cut || values.some((value) => !tried.has(value))) };
+}
+
+/** One at a time, as with thousands of files only the first few are needed. */
+function* inTurns(own: Constants | undefined, others: Constants[], files: Constants[]): Generator<unknown> {
+  const nearest = function* () {
+    if (own) yield* toTry(own);
+    for (const { values } of others) yield* values;
+  };
+  yield* takeTurns<unknown>([nearest(), takeTurns(files.map(({ values }) => values.values()))]);
+  yield* takeTurns(files.map(({ near }) => near.values()));
 }
 
 function limited<T>(all: Iterable<T>, most: number): { values: T[]; cut: boolean } {

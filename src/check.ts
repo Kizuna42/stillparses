@@ -178,7 +178,7 @@ export async function check(request: Request): Promise<Report> {
   const tool = join(dirname(fileURLToPath(import.meta.url)), '..');
   const readable = await Promise.all([request.work, tool].map((path) => realpath(path)));
   const resources = { ...(await room([first, second], some.length)), readable };
-  const nearby = Object.fromEntries(some.map((file) => [file, together([...reach.get(file)!].flatMap((one) => request.constants[one] ?? []))]));
+  const nearby = Object.fromEntries(some.map((file) => [file, together(request.constants[file], [...reach.get(file)!].flatMap((one) => (one !== file && request.constants[one]) || []))]));
   const hopeless: string[] = [];
   const pass = (one: Bundle, two: Bundle, wanted?: Record<string, string[]>) =>
     run(

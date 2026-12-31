@@ -45,11 +45,15 @@ test('constants of several files, if there are too many of them', () => {
   const limits = constants('text.length <= 5 * 1024 && text !== "none"');
   assert.deepEqual(limits, { values: [5120, 5, 1024, 'none'], near: [5121, 5119, 6, 4, 1025, 1023], cut: false });
   // The files take turns, and what is next to a number only gets the room that is left.
-  const all = together([prices, limits]);
-  assert.deepEqual([all.values.slice(0, 8), all.values.length, all.near, all.cut], [[0, 5120, 10, 5, 20, 1024, 30, 'none'], 100, [], true]);
-  const some = together([constants('[' + Array.from({ length: 90 }, (_, index) => index * 10) + ']'), limits]);
-  assert.deepEqual([toTry(some).length, some.cut], [100, false]);
-  assert.deepEqual(together([limits, limits]), limits);
+  const all = together(undefined, [prices, limits]);
+  assert.deepEqual([all.values.length, limits.values.filter((value) => !all.values.includes(value)), all.cut], [100, [], true]);
+  const some = together(undefined, [constants('[' + Array.from({ length: 90 }, (_, index) => index * 10) + ']'), limits]);
+  assert.deepEqual([some.values.length, some.cut], [100, false]);
+  // Among very many files, the module itself is still the most important, and then what it imports first.
+  const many = Array.from({ length: 300 }, (_, index) => constants('"text ' + index + '"'));
+  const nearby = constants("['one', 'two', 'three', 'four']");
+  const { values } = together(limits, [nearby, ...many]);
+  assert.deepEqual([...toTry(limits), ...nearby.values].filter((value) => !values.includes(value)), []);
   // A sentence or a comment is nothing to try, so it does not count.
   assert.equal(constants('/* ' + Array(300).fill('9') + ' */' + Array.from({ length: 300 }, (_, index) => '"this is number ' + index + ' of many messages"')).cut, false);
 });
