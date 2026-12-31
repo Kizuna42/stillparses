@@ -77,7 +77,9 @@ export const upper = z.object({ event: z.literal(\`\${prefix}_x\`.toUpperCase())
     const root = repository({ 'a.js': source(zod, 9) }, { 'a.js': source(zod, 5) });
     const missing = json(root, '--base', 'main');
     assert.deepEqual(missing.findings.map(({ schema, code, missing }) => [schema, code, missing]), [['User', '{"name":"aaaaaa"}', []], ['upper', '{"event":"a","name":"aaaaaa"}', ['choice-kit']]]);
-    assert.equal(missing.notChecked[0], 'Schemas from choice-kit, which is not installed: forms, chosen, derived and 5 more');
+    assert.equal(missing.notChecked[0], 'Schemas from choice-kit, which is not installed: forms, chosen, derived and 4 more');
+    // Only the limit of this one is up to the package.
+    assert.deepEqual(json(root, '--base', 'main', '--only', 'filtered').notChecked[0], 'Rules that use choice-kit, which is not installed: filtered');
     // An object like this counts as one, whatever is in it.
     assert.deepEqual(json(root, '--base', 'main', '--only', 'chosen.User').notChecked[0], 'Schemas from choice-kit, which is not installed: chosen');
 
@@ -115,7 +117,7 @@ export const pattern = z.string().regex(new RegExp(\`^v\${base}$\`));
     const root = repository({ 'a.js': source(zod, 9) }, { 'a.js': source(zod, 5) });
     const missing = json(root, '--base', 'main');
     assert.deepEqual([missing.findings, notesOf(missing)], [[], [
-      'Schemas from choice-kit, which is not installed: Team, first, others and 5 more', 'Rules that use choice-kit, which is not installed: file, tag, pattern',
+      'Schemas from choice-kit, which is not installed: Team, first, others and 4 more', 'Rules that use choice-kit, which is not installed: sum, file, tag and 1 more',
     ]]);
     put({ 'node_modules/choice-kit/index.js': 'exports.flags = { on: true };\n' }, root);
     const there = json(root, '--base', 'main');
@@ -154,6 +156,102 @@ export const keys = z.array(z.string()).max(Object.keys(stored.enum).length);
     const { findings, notChecked } = json(root, '--base', 'main');
     assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [[...names.map((name) => name + ' "c"'), 'few ["a","a","a"]', 'keys ["a","a","a"]'], []]);
   }
+});
+
+test('what a package decides in a getter, in a function, in a generator, after an await and with an error', () => {
+  const source = (zod: string, most: number) => `import { z } from '${zod}';
+import { flags } from 'flag-kit';
+const limits = { get most() { return flags.wide ? 100 : ${most}; } };
+export const getter = z.string().max(limits.most);
+export const shape = z.object({ get a() { return z.string().max(flags.wide ? 100 : ${most}); } });
+let changed = 100;
+const narrow = () => { if (!flags.wide) changed = ${most}; };
+narrow();
+export const variable = z.string().max(changed);
+let skipped = 100;
+const skip = () => { skipped = ${most}; }, skipAll = () => skip();
+if (!flags.wide) skipAll();
+export const uncalled = z.string().max(skipped);
+const state = { most: 100 }, reduce = () => { if (!flags.wide) state.most = ${most}; };
+reduce();
+export const field = z.string().max(state.most);
+function* sizes() { yield 'a'; if (!flags.wide) yield 'b${most}'; }
+export const generator = z.enum([...sizes()]);
+const waiting = sizes();
+export const later = z.enum([...waiting]);
+${zod === 'zod' ? `function* numbers() { yield 1; if (!flags.wide) yield ${most}; }\nexport const literal = z.literal([...numbers()]);` : ''}
+const isWide = async () => flags.wide;
+export const awaited = z.string().max((await isWide()) ? 100 : ${most});
+const mostOf = async () => { await null; return flags.wide ? 100 : ${most}; }, promise = mostOf();
+export const promised = z.string().max(await promise);
+let least = 100;
+try { flags.check('wide'); } catch { least = ${most}; }
+export const caught = z.string().max(least);
+const check = () => flags.check('wide'), attempt = () => { try { check(); return 100; } catch { return ${most}; } };
+export const attempted = z.string().max(attempt());
+let choices = 0;
+for (const one of z.enum(['a', ...(flags.wide ? ['b'] : [])]).options) choices++;
+export const counted = z.string().max(choices + ${most});
+`;
+  for (const zod of ['zod', 'zod/v3']) {
+    const root = repository({ 'a.js': source(zod, 9) }, { 'a.js': source(zod, 5) });
+    const missing = json(root, '--base', 'main');
+    const names = ['getter', 'shape', 'variable', 'uncalled', 'field', 'generator', 'later', ...(zod === 'zod' ? ['literal'] : []), 'awaited', 'promised', 'caught', 'attempted', 'counted'];
+    // The list of choices that the loop goes over is one more. It has no name, and it is the same in both versions.
+    assert.deepEqual([missing.findings, missing.notChecked], [[], ['Rules that use flag-kit, which is not installed: getter, shape, variable and ' + (names.length + 1 - 3) + ' more']]);
+    put({ 'node_modules/flag-kit/index.js': "exports.flags = { wide: false, check(name) { throw new Error(name + ' is off'); } };\n" }, root);
+    const { findings, notChecked } = json(root, '--base', 'main');
+    const payloads: Record<string, string> = { shape: '{"a":"aaaaaa"}', generator: '"b9"', later: '"b9"', literal: '9', counted: '"aaaaaaa"' };
+    assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [names.map((name) => name + ' ' + (payloads[name] ?? '"aaaaaa"')), []]);
+  }
+});
+
+test('what functions do to a variable of the module when a package has a say in it', () => {
+  const kit = "exports.flags = { wide: false, check(name) { throw new Error(name + ' is off'); } };\n";
+  const narrow = (most: number) => `let most = 100;\nconst narrow = () => { if (!flags.wide) most = ${most}; return 1; }, set = (value) => { most = value; };\n`;
+  const cases: Record<string, (most: number) => string> = {
+    kept: (most) => narrow(most) + 'export const done = narrow();',
+    inside: (most) => narrow(most) + 'export const done = [narrow()];',
+    inSchema: (most) => narrow(most) + 'export const other = z.number().max(narrow());',
+    given: (most) => narrow(most) + `set(flags.wide ? 100 : ${most});`,
+    chosen: (most) => narrow(most) + `export const done = flags.wide ? 1 : set(${most});`,
+    written: (most) => `let most = 100;\nexport const done = flags.wide ? 1 : (most = ${most});`,
+    merged: (most) => `const limits = { most: 100 };\nexport const done = flags.wide ? 1 : Object.assign(limits, { most: ${most} });\nconst most = limits.most;`,
+    alias: (most) => narrow(most) + 'const other = narrow;\nother();',
+    instance: (most) => `let most = 100;\nclass Limits { narrow() { if (!flags.wide) most = ${most}; } }\nconst limits = new Limits();\nlimits.narrow();`,
+    awaited: (most) => `const isWide = async () => { await null; return flags.wide; }, one = isWide(), two = isWide();\nconst [isOne] = await Promise.all([one]), most = await two.then((value) => value || isOne ? 100 : ${most});`,
+    rejected: (most) => `let most = 100;\nconst check = async () => { await null; flags.check('wide'); };\ntry { await check(); } catch { most = ${most}; }`,
+  };
+  const files = (most: number) => Object.fromEntries(Object.entries(cases).map(([name, make]) => [name + '.js', `import { z } from 'zod';\nimport { flags } from 'flag-kit';\n${make(most)}\nexport const ${name} = z.string().max(most);\n`]));
+  const root = repository(files(9), files(5));
+  const missing = json(root, '--base', 'main');
+  assert.deepEqual([missing.findings, missing.notChecked.length], [[], 1]);
+  assert.match(missing.notChecked[0]!, /^Rules that use flag-kit, which is not installed: \w+, \w+, \w+ and 9 more$/);
+  put({ 'node_modules/flag-kit/index.js': kit }, root);
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code).sort(), notChecked], [Object.keys(cases).map((name) => name + ' "aaaaaa"').sort(), []]);
+});
+
+test('schemas that a package only seems to have a say in', () => {
+  const cases: Record<string, (most: number) => string> = {
+    empty: (most) => `const get = () => { try { /* later */ } catch {} return ${most}; };\nexport const S = z.string().max(get());`,
+    log: (most) => `const log = (text) => { try { flags.info(text); } catch {} }, field = (name, schema) => { log(name); return schema; };\nexport const S = field('a', z.string().max(${most}));`,
+    text: (most) => `const t = (key) => { try { return flags.t(key); } catch { return key; } }, text = (error) => z.string({ error });\nexport const S = text(t('name')).max(${most});`,
+    again: (most) => `const make = () => { try { const one = z.string().max(${most}); flags.register(one); return one; } catch (cause) { throw new Error('no', { cause }); } };\nexport const S = make();`,
+    seen: (most) => `const seen = new Set(), define = (name, schema) => { if (seen.has(name)) throw new Error('twice'); seen.add(name); return schema; };\nexport const other = define('a', z.string().max(flags.wide ? 1 : 2));\nexport const S = define('b', z.string().max(${most}));`,
+    read: (most) => `const forms = { S: z.string().max(${most}) };\nexport const names = Object.entries(forms).map(([name]) => (flags.wide ? name : 1));\nexport const S = forms.S.min(0);`,
+    handed: (most) => `const forms = { S: z.string().max(${most}) }, list = (all) => Object.keys(all).filter(() => flags.wide);\nexport const names = list(forms);\nexport const S = forms.S.min(0);`,
+    once: (most) => `let reads = 0;\nconst limits = [];\nObject.defineProperty(limits, 0, { get: () => ++reads });\nexport const S = z.string().max(limits.reduce((sum, one) => sum + one, ${most} - 1));`,
+    onceEach: (most) => `let reads = 0;\nconst limits = [];\nObject.defineProperty(limits, 0, { get: () => Promise.resolve(++reads) });\nexport const S = z.string().max((await Promise.all(limits))[0] + ${most} - 1);`,
+    own: (most) => `const waiting = Promise.resolve(${most});\nwaiting.then = () => Promise.resolve(100);\nexport const S = z.string().max(await waiting);`,
+    chained: (most) => `const waiting = Promise.resolve(100);\nwaiting.then = () => ${most};\nexport const S = z.string().max(waiting.then((most) => most));`,
+    failing: (most) => `const limits = [];\nObject.defineProperty(limits, 0, { get: () => { throw new Error('no'); } });\nlet least = 100;\ntry { least = await Promise.all(limits).catch(() => ${most}); } catch {}\nexport const S = z.string().max(least);`,
+    promise: (most) => `const start = () => Object.assign(Promise.resolve(1), { most: ${most} }), started = start();\nexport const S = z.string().max(started.most);`,
+    rule: (most) => `const limits = { get most() { return Promise.resolve(${most}); } };\nexport const other = z.string().refine((text) => !flags.wide || text !== 'x');\nexport const S = z.string().refine(async (text) => text.length <= await limits.most);`,
+  };
+  const files = (most: number) => Object.fromEntries(Object.entries(cases).map(([name, make]) => [name + '.js', `import { z } from 'zod';\nimport { flags } from 'flag-kit';\n${make(most)}\n`]));
+  const { findings } = json(repository(files(9), files(5)), '--base', 'main', '--only', 'S');
+  assert.deepEqual(findings.filter(({ schema }) => schema === 'S').map(({ file, code, missing }) => [file, code, ...missing].join(' ')).sort(), Object.keys(cases).map((name) => name + '.js "aaaaaa"').sort());
 });
 
 test('a list of choices that Zod can only do with once a package is loaded', () => {
@@ -546,6 +644,53 @@ test('modules that wait for an answer until they get one, or that do not come to
     'Schemas from server.ts, where something failed (it did not finish loading): afterSchema',
     'Rules that use prompt-sync, which is not installed: b',
   ]);
+});
+
+test('modules that end their process on an error that nobody caught', () => {
+  const files = (most: number): Files => ({
+    'log.ts': `import { createWriteStream } from 'node:fs';
+import { z } from 'zod';
+const file = createWriteStream('app.log', { flags: 'a' });
+process.on('uncaughtException', (error) => {
+  file.write(String(error));
+  process.exit(1);
+});
+export const line = z.string().max(${most});
+`,
+    'server.ts': `import { readFile } from 'node:fs/promises';
+import { z } from 'zod';
+process.once('unhandledRejection', () => process.exit(1));
+export const port = z.number().max(${most});
+async function main() {
+  await readFile('settings.json');
+}
+void main();
+await new Promise((resolve) => setTimeout(resolve, 50));
+`,
+    'capture.ts': `import { z } from 'zod';
+process.setUncaughtExceptionCaptureCallback(() => process.exit(1));
+export const capture = z.number().max(${most});
+setTimeout(() => { throw new Error('late'); });
+await new Promise((resolve) => setTimeout(resolve, 50));
+`,
+  });
+  const found = json(repository(files(9), files(5)), '--base', 'main');
+  assert.deepEqual([brief(found), found.notChecked], [['rejected capture capture.ts:3  6', 'rejected line log.ts:8  "aaaaaa"', 'rejected port server.ts:4  6'], []]);
+  // Packages that make stack traces readable do this, and only if nobody listens.
+  const alone = (most: number): Files => ({
+    'trace.ts': `import { z } from 'zod';
+const { emit } = process;
+process.emit = function (this: NodeJS.Process, ...input: any[]) {
+  if (input[0] === 'uncaughtException' && !this.listeners('uncaughtException').length) process.exit(1);
+  return Reflect.apply(emit, this, input);
+} as typeof process.emit;
+export const trace = z.number().max(${most});
+setTimeout(() => { throw new Error('late'); });
+await new Promise((resolve) => setTimeout(resolve, 50));
+`,
+  });
+  const traced = json(repository(alone(9), alone(5)), '--base', 'main');
+  assert.deepEqual([brief(traced), traced.notChecked], [['rejected trace trace.ts:7  6'], []]);
 });
 
 test('modules that fail in part, for want of an environment or for another reason', () => {
