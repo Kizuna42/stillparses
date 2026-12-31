@@ -68,7 +68,7 @@ export class Repository {
     const names = entries.filter(([, mode, file]) => mode === LINK || NEEDED.test(file!)).map(([, , file]) => file!);
     const env = { GIT_INDEX_FILE: join(directory, '.stillparses-index'), GIT_LFS_SKIP_SMUDGE: '1' };
     await git(this.root, ['read-tree', commit], { env });
-    await git(this.root, ['checkout-index', '-z', '--stdin', '--force', '--prefix=' + directory + '/'], { env, input: names.join('\0') + '\0' });
+    await git(this.root, ['checkout-index', '-z', '--stdin', '--force', '--prefix=' + directory + '/'], { env, input: names.map((name) => name + '\0').join('') });
     const tree = { root: directory, files: names, installed: this.root };
     addConfigs(tree);
     return tree;
