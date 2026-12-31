@@ -16,6 +16,8 @@ export interface Finding {
   reason: string;
   /** The values that are not one of the choices, or the types that are wrong. The first is the one in the payload. */
   values: string[];
+  /** Which rule rejects it. Undefined if that is not known, as for a function. See ruleOf() in look.ts. Empty if the result changed. */
+  rule?: string | undefined;
   /** What the payload has in that place. */
   there: string;
   /** The smallest payload that shows it. */
@@ -29,7 +31,7 @@ export interface Finding {
 }
 
 export interface Comparison {
-  /** The definitions are the same and hold no code, so there was nothing to try. */
+  /** The definitions are the same and hold no code, so there was nothing to try. The payloads that were given are left to count(). */
   same: boolean;
   /** Payloads tried on the schema or on a part of it. A part that several schemas share counts for the first one. */
   payloads: number;
@@ -75,7 +77,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
   forget();
   const readers = zod.map((version) => new Reader(version)) as [Reader, Reader];
   const versions = [readers[0].read(older), readers[1].read(newer)] as const;
-  if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [] };
+  if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: recorded.length > 0, hollow: false, rejected: [], beyond: [] };
   // Reading a definition sets a watch on its rules, so all of it comes before the first payload.
   versions.forEach((model) => fingerprint(model));
   touched.clear();
@@ -108,26 +110,28 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
 
   // A payload can have a word in common with a message by chance, which makes that look like another one.
   for (const [signature, one] of found) {
-    if ([...found.values()].some((other) => isSimpler(other.text, one.text) && isSame(one.note, other.note, [one.payload, other.payload]))) found.delete(signature);
+    if ([...found.values()].some((other) => isSame(one.note, other.note, [one.payload, other.payload]) && isSimpler(other.text, one.text))) found.delete(signature);
   }
 
   let findings: Finding[] = [];
   const until = clock() + 3_000;
+  const budget = { left: 1_000 };
   for (const [signature, known] of found) {
     const { values, recorded } = known;
-    const shows = async (payload: unknown) => (await look(...versions, payload, { recorded })).notes.get(signature);
+    const shows = async (payload: unknown) => (await look(...versions, payload, { recorded, most: SHORT })).notes.get(signature);
     const { payload, note } = await shrink(known, shows, until);
     // Both versions have confirmed this. That one of them takes too long now is no reason to drop it.
     const isGone = async (seed: number) => {
       const { late, notes } = await look(...versions, payload, { seed, recorded });
       return !late && !notes.has(signature);
     };
-    if ((await isGone(1)) || (await isGone(2)) || (await isRandom(versions[0], payload, note))) continue;
+    if ((await isGone(1)) || (await isGone(2)) || (await isRandom(...versions, payload, note, budget))) continue;
     findings.push({
       kind: note.kind,
       path: visible(showPath(note.path)),
       reason: visible(note.kind === 'changed' ? note.reason : onOneLine(note.reason)),
       values: [...new Set([note.value, ...values])].filter((value) => value !== undefined).map(visible),
+      rule: note.rule ? note.rule() : '',
       there: show(note.there),
       payload: visible(show(payload)),
       short: visible(showShort(payload)),
@@ -151,10 +155,34 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
   };
 }
 
+/**
+ * How many recorded payloads a schema accepts. For one that is the same in both versions, there is nothing else to find out
+ * about them. The end of the time is one of performance.now().
+ */
+export async function count(schema: Schema, payloads: unknown[], until: number, zod = ''): Promise<Pick<Comparison, 'recorded' | 'stopped'>> {
+  forget();
+  const model = new Reader(zod).read(schema);
+  const [seen, missed] = [new Set<string>(), misses()];
+  let [recorded, stopped] = [0, false];
+  for (const payload of payloads) {
+    if (performance.now() > until) return { recorded, stopped: true };
+    try {
+      if (isNew(seen, show(payload)) && (await look(model, model, payload, { recorded: true })).accepted) recorded++;
+    } catch {
+      // One with thousands of lists in each other is too much for the stack.
+      stopped = true;
+    }
+  }
+  return { recorded, stopped: stopped || misses() !== missed };
+}
+
 /** Puts a message on one line. Other spaces stay, as they may be in a value that it quotes. */
 function onOneLine(message: string): string {
   return message.replace(/[ \t\n\v\f\r\u2028\u2029]+/g, (space) => (/[^ ]/.test(space) ? ' ' : space));
 }
+
+/** A text that is cut may no longer match, and there are expressions that take ever longer to say so for each character above about this many. */
+const SHORT = 20;
 
 /** Makes a payload smaller for as long as it still shows the same. */
 async function shrink({ payload, note }: Confirmed, shows: (payload: unknown) => Promise<Note | undefined>, until: number): Promise<Confirmed> {

@@ -1,5 +1,5 @@
 import { parse } from 'acorn';
-import { judgesIn, questions, targets, type Names, type Node } from './questions.ts';
+import { effectsOf, judgesIn, questions, targets, type Names, type Node } from './questions.ts';
 
 /** These cannot fail. */
 const HARMLESS = /^(?:Literal|FunctionExpression|ArrowFunctionExpression|FunctionDeclaration|ClassDeclaration|EmptyStatement|ReturnStatement)$/;
@@ -81,6 +81,8 @@ export function forgiving(code: string, labelOf: (path: string) => string | unde
 interface Module {
   /** The name of the function that runs it. */
   id: string;
+  /** Whether it uses require(). Then nobody else knows its variables. */
+  isCommon: boolean;
   /** Whether it is one of Node.js, which is always there. */
   isNative: boolean;
   label: string | undefined;
@@ -90,7 +92,6 @@ interface Module {
   variables: string[];
   /** Where it says what it exports, for those who ask by name while the program runs. */
   exported: Node | undefined;
-  isCommon: boolean;
 }
 
 const NOBODY: ReadonlyMap<string, string> = new Map();
@@ -108,7 +109,7 @@ function modulesIn(program: Node, labelOf: (path: string) => string | undefined)
     if (!init) variables.push(...statement.declarations.map((one: Node) => one.id.name));
     if (init?.type !== 'CallExpression' || !/^__(?:esm|commonJS)\d*$/.test(init.callee.name)) continue;
     const module: Node | undefined = init.arguments[0]?.properties?.[0];
-    if (module?.key.type === 'Literal') found.set(init, { id: id.name, isNative: module.key.value.startsWith('builtin:'), label: labelOf(module.key.value), statements: module.value.body.body, functions, variables, exported, isCommon: init.callee.name.startsWith('__common') });
+    if (module?.key.type === 'Literal') found.set(init, { id: id.name, isCommon: init.callee.name.startsWith('__commonJS'), isNative: module.key.value.startsWith('builtin:'), label: labelOf(module.key.value), statements: module.value.body.body, functions, variables, exported });
     [functions, variables, exported] = [[], [], undefined];
   }
   return found;
@@ -159,7 +160,9 @@ function namesOf(modules: Map<Node, Module>, code: string): (module: Module) => 
   const native = new Set([...modules.values()].filter(({ isNative }) => isNative).map(({ id }) => id));
   const variables = new Set(own.flatMap(({ variables }) => variables));
   const judges = new Set(own.flatMap(({ functions, statements }) => [...functions, ...statements].flatMap(({ start, end }) => judgesIn(code.slice(start, end)))));
-  return ({ statements }) => {
+  const shared = effectsOf(own.filter(({ isCommon }) => !isCommon).flatMap(definitions), variables);
+  return (module) => {
+    const { statements } = module;
     const [packages, natives, imported, inner] = [new Set<string>(), new Set<string>(), new Set<string>(), new Set<string>()];
     for (const { type, expression, declarations } of statements) {
       const defined: [Node, Node | null][] = type === 'VariableDeclaration' ? declarations.map(({ id, init }: Node) => [id, init]) : expression?.type === 'AssignmentExpression' ? [[expression.left, expression.right]] : [];
@@ -171,8 +174,22 @@ function namesOf(modules: Map<Node, Module>, code: string): (module: Module) => 
         }
       }
     }
-    return { packages, natives, judges, variables: { has: (name) => inner.has(name) || (variables.has(name) && !imported.has(name)) } };
+    const known = { has: (name: string) => inner.has(name) || (variables.has(name) && !imported.has(name)) };
+    return { packages, natives, judges, variables: known, effects: module.isCommon ? effectsOf(definitions(module), known) : shared };
   };
+}
+
+/** The names in a module that can stand for a function, or for something with functions in it. */
+function definitions({ functions, statements }: Module): [name: string, node: Node][] {
+  return [...functions, ...statements].flatMap((statement): [string, Node][] => {
+    const { type, id, expression, declarations } = statement;
+    if (type === 'FunctionDeclaration' || type === 'ClassDeclaration') return [[id.name, statement]];
+    const parts: Node[] = type === 'VariableDeclaration' ? declarations : expression?.type === 'SequenceExpression' ? expression.expressions : [expression];
+    return parts.flatMap((part): [string, Node][] => {
+      const [target, value] = part?.type === 'VariableDeclarator' ? [part.id, part.init] : part?.type === 'AssignmentExpression' ? [part.left, part.right] : [];
+      return value ? targets(target).map((name) => [name, value]) : [];
+    });
+  });
 }
 
 /** The name of the function that loads a CommonJS module, if that is all that an expression does: __toESM(require_kit()) */
@@ -213,8 +230,9 @@ function protect(statement: Node, code: string, file: string, names: Names): str
   }
   /** The code of a statement, and what has to follow it. */
   const asked = (node: Node) => {
-    const { source, assigned, changed } = questions(node, code, names);
-    return { source, after: assigned.map((name) => ' ' + name + ' = __made(' + name + ');').join('') + changed.map((name) => ' ' + name + ' = __changed(' + name + ');').join('') };
+    const { source, assigned, changed, later } = questions(node, code, names);
+    const after = (some: Iterable<string>, by: string) => Array.from(some, (name) => ' ' + name + ' = ' + by + '(' + name + ');').join('');
+    return { source, after: after(assigned, '__made') + after(changed, '__changed') + Array.from(later, ([name, { isAssigned, places }]) => ' ' + name + ' = ' + (isAssigned ? '__later(' : '__changedLater(') + name + ',' + [...places] + ');').join('') };
   };
 
   if (statement.type === 'ExpressionStatement') {

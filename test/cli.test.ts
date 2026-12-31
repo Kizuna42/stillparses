@@ -6,7 +6,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { CLI, brief, git, installZod, json, prefixed, put, repository, run, type Files } from './project.ts';
+import { CLI, brief, git, installZod, installZod3, json, prefixed, put, repository, run, type Files } from './project.ts';
 
 test('the working tree against the branch it came from', () => {
   const root = repository(
@@ -76,6 +76,53 @@ test('two files, two directories, and two versions of a package', () => {
   assert.deepEqual(brief(json(packages, 'one', 'two')), ['rejected User dist/chunk.js:2 name {"name":"a"}']);
 });
 
+test('a copy outside of the project runs on the Zod of the project', () => {
+  // Not the version that comes with stillparses, which reads this default in another way.
+  const project = (files: Files, place = '.') => {
+    const root = put(files);
+    installZod3(join(root, place));
+    return root;
+  };
+  const schema = (most: number) => "import { z } from 'zod';\nexport const Settings = z.object({ theme: z.string().max(" + most + ").default('light').optional() });\n";
+  const root = project({ 'package.json': '{}', 'src/user.ts': schema(9) });
+  const copy = put({ 'user.ts': schema(9), 'old/src/user.ts': schema(9), 'changed/user.ts': schema(20) });
+  const same = [['src/user.ts', join(copy, 'user.ts')], ['src', join(copy, 'old/src')]] as const;
+  for (const [here, there] of same) {
+    for (const args of [[there, here], [here, there]]) {
+      const { code, out } = run(root, ...args);
+      assert.equal(code, 0, out);
+      assert.match(out, /Zod 3\.25\.76\./);
+      assert.doesNotMatch(out, /not installed/);
+    }
+  }
+  assert.deepEqual(brief(json(root, join(copy, 'changed/user.ts'), 'src/user.ts')), ['rejected Settings src/user.ts:2 theme {"theme":"aaaaaaaaaa"}']);
+
+  // Only Zod is shared. The file of the project with this name may have changed as well.
+  const limited = "import { z } from 'zod';\nimport { MAX } from './limits';\nexport const Name = z.string().max(MAX);\n";
+  const flat = project({ 'package.json': '{}', 'name.ts': limited, 'limits.ts': 'export const MAX = 5;\n' });
+  assert.match(json(flat, join(put({ 'name.ts': limited }), 'name.ts'), 'name.ts').notChecked.join('\n'), /Rules that use \.\/limits, which was not loaded/);
+
+  // In a monorepo, Zod may only be installed further down.
+  const nested = project({ 'packages/api/user.ts': schema(9) }, 'packages/api');
+  assert.deepEqual(brief(json(nested, put({ 'packages/api/user.ts': schema(9) }), '.')), []);
+  // What this version does not have still comes from the other one, in the copy as in the project.
+  const four = "import { z } from 'zod/v4';\nexport const Name = z.string();\n";
+  const later = project({ 'package.json': '{}', 'name.ts': four });
+  assert.equal(json(later, join(put({ 'name.ts': four }), 'name.ts'), 'name.ts').compared, 1);
+
+  // A file outside of the two directories needs the same Zod as those inside.
+  const split = (most: number): Files => ({ 'src/user.ts': "import { z } from 'zod';\nimport { Theme } from '../lib/theme';\nexport const Settings = z.object({ theme: Theme });\n", 'lib/theme.ts': "import { z } from 'zod';\nexport const Theme = z.string().max(" + most + ');\n' });
+  const shared = project({ 'package.json': '{}', ...split(5) });
+  assert.deepEqual(brief(json(shared, join(put(split(9)), 'src'), 'src')), ['rejected Settings user.ts:3 theme {"theme":"aaaaaa"}']);
+  assert.deepEqual(brief(json(shared, 'src', join(put(split(5)), 'src'))), []);
+
+  // A copy that asks for another version than the project is not the same project any more.
+  const asking = (range: string): Files => ({ 'package.json': JSON.stringify({ dependencies: { zod: range } }), 'user.ts': schema(9) });
+  const upgraded = (from: string, to: string) => brief(json(project(asking(from)), '.', put(asking(to))));
+  assert.deepEqual(upgraded('^3.25.0', '^4.0.0'), ['changed Settings user.ts:2 theme {}']);
+  assert.deepEqual(upgraded('^3.25.0', '^3.20.0 || ^4.0.0'), []);
+});
+
 test('several schemas in one place', () => {
   // These have a name in common, and a line, but each of them is one of its own.
   const args = (most: number, more = '') => "import { z } from 'zod';\nexport const args = [z.object({ id: z.string().max(" + most + ') }), z.object({ ok: z.boolean()' + more + ' })];\n';
@@ -85,6 +132,20 @@ test('several schemas in one place', () => {
   const found = json(root, 'a', 'b');
   assert.deepEqual(brief(found), ['rejected all.name all.ts:3  "aaaaaa"', 'rejected args args.ts:2 id {"id":"aaaaaa"}']);
   assert.equal(found.compared, 4);
+});
+
+test('static schemas of a class with a decorator', () => {
+  const users = (...lines: string[]) => "import { z } from 'zod';\nimport { Controller } from '@nestjs/common';\n\n@Controller('users')\nexport class UsersController {\n" + lines.map((line) => '  static readonly ' + line + ';\n').join('') + '}\n';
+  const [create, update, invite] = ['create = z.object({ email: z.string() })', 'update = z.object({ name: z.string().max(80) })', 'invite = z.object({ token: z.string() })'] as const;
+  const root = installZod(put({ 'a/users.ts': users(create, update), 'b/users.ts': users(create, update.replace('80', '50'), invite), 'c/users.ts': users(invite, update) }));
+  assert.deepEqual(brief(json(root, 'a', 'b')), ['rejected UsersController.update users.ts:7 name {"name":"a".repeat(51)}']);
+  assert.equal(json(root, 'a', 'b', '--only', 'UsersController').findings.length, 1);
+  const { code, out } = run(root, 'a', 'b');
+  assert.equal(code, 1);
+  assert.doesNotMatch(out, /removed or renamed|__publicField/);
+  // One that is gone is not compared with a new one.
+  assert.deepEqual(brief(json(root, 'a', 'c')), []);
+  assert.match(run(root, 'a', 'c').out, /removed or renamed: UsersController\.create\n/);
 });
 
 test('a schema that is used right where it is written', () => {
@@ -156,6 +217,78 @@ test('a payload is given once for everything that is wrong with it', () => {
   assert.deepEqual(entries, [
     ['user  new.ts:2', '{"id":"a"}', 'name: Invalid input: expected string, received undefined', 'the same in team', 'age: Invalid input: expected number, received undefined', 'the same in team'],
   ]);
+});
+
+test('the text only calls two things the same if they are', () => {
+  const source = (zod: string, isNew: boolean) => {
+    const [state, on, text] = [isNew ? '' : ", 'late'", isNew ? '' : ", 'daily'", (rule: string) => 'z.string()' + (isNew ? rule : '')];
+    const [stuck, weekly] = isNew ? ['', ''] : [", 'stuck'", ", 'weekly'"];
+    return `import { z } from '${zod}';
+const State = z.enum(['new', 'done'${state}]);
+export const Task = z.object({ state: State });
+export const Ticket = z.object({ state: z.enum(['new', 'done'${state}${stuck}]), title: z.string() });
+export const Todo = z.object({ state: State.optional(), title: z.string(), text: z.string() });
+export const Prefs = z.object({ mail: z.enum(['on', 'off'${on}]), post: z.enum(['on', 'off'${on}]), push: z.enum(['on', 'off'${on}${weekly}]) });
+export const Post = z.object({ slug: ${text('.refine((s) => s.length >= 3)')} });
+export const Page = z.object({ slug: ${text(".refine((s) => s.startsWith('/'))")}, title: z.string() });
+export const Link = z.object({ url: ${text(".regex(/^\\/\\w/, 'Invalid link')")} });
+export const Anchor = z.object({ url: ${text(".regex(/^#\\w/, 'Invalid link')")}, title: z.string() });
+export const Tag = z.object({ tag: ${text('.regex(/^[a-z]{3}$/)')} });
+export const Label = z.object({ tag: ${text('.regex(/^[A-Z]{3}$/)')}, title: z.string() });
+export const Short = z.object({ code: ${text(".min(3, 'Invalid code')")} });
+export const Long = z.object({ code: ${text(".min(9, 'Invalid code')")}, title: z.string() });
+export const Names = z.object({ first: ${text('.refine((s) => s.length >= 3)')}, last: ${text('.refine((s) => s.length >= 3)')} });
+`;
+  };
+  for (const zod of ['zod', 'zod/v3']) {
+    const root = installZod(put({ 'old.ts': source(zod, false), 'new.ts': source(zod, true) }));
+    const { out } = run(root, 'old.ts', 'new.ts');
+    const entries = out.split('\n\n').slice(1, -1).map((entry) => entry.split('\n').map((line) => line.trim())).map(([name, , , ...more]) => [name!.split(' ')[0]!, ...more]);
+    // Two patterns are different rules. Zod 3 does not say which one it was, and nobody knows what a function does.
+    const patterns = zod === 'zod' ? [['Link'], ['Anchor'], ['Tag'], ['Label']] : [['Link', 'also rejected in Anchor'], ['Tag', 'also rejected in Label']];
+    assert.deepEqual(entries.sort(), [
+      ['State'],
+      ['Task', 'the same in Todo'],
+      ['Ticket', 'also "stuck"'],
+      ['Prefs', 'the same for post'],
+      ['Prefs', 'also "weekly"'],
+      ['Post', 'also rejected in Page'],
+      ['Names', 'also rejected for last'],
+      ['Short'],
+      ['Long'],
+      ...patterns,
+    ].sort(), zod);
+    // With --json, there is one for each place anyway.
+    const found = json(root, 'old.ts', 'new.ts').findings;
+    assert.equal(found.length, 17, zod);
+    assert.deepEqual(Object.keys(found[0]!), ['kind', 'schema', 'file', 'line', 'path', 'reason', 'values', 'payload', 'code', 'through', 'missing']);
+  }
+});
+
+test('what little is known of a rule does not get in the way', () => {
+  const entries = (root: string) => run(root, 'old.ts', 'new.ts').out.split('\n\n').slice(1, -1).map((entry) => entry.split('\n').slice(2).map((line) => line.trim()));
+  for (const zod of ['zod', 'zod/v3']) {
+    const ip = (version: number) => (zod === 'zod' ? `z.jwt({ alg: 'HS${version}56' })` : `z.string().ip({ version: 'v${version}' })`);
+    const source = (isNew: boolean) => `import { z } from '${zod}';
+const text = z.string();
+const Json = ${isNew ? 'z.number()' : 'z.any()'};
+export const One = z.object({ from: ${isNew ? ip(4) : 'text'} });
+export const Other = z.object({ from: ${isNew ? ip(6) : 'text'}, title: text });
+export const Run = z.object({ meta: Json.optional(), extra: z.record(text, Json) });
+export const Odd = z.object({ list: text${isNew ? ".transform((value, context) => { context.addIssue({ code: 'invalid_union', errors: [{ code: 'custom', path: [], message: 'a' }], message: 'Not a list' }); return z.NEVER; })" : ''} });
+`;
+    const found = entries(installZod(put({ 'old.ts': source(false), 'new.ts': source(true) })));
+    assert.deepEqual(found.filter(([reason]) => /^(?:from|list)/.test(reason!)), [[zod === 'zod' ? 'from: Invalid JWT' : 'from: Invalid ip', 'also rejected in Other'], ['list: Not a list']], zod);
+    assert.equal(found.filter(([reason]) => /^(?:meta|extra)/.test(reason!)).length, 1, zod);
+  }
+  // An error is the same for all schemas, whatever the rest of the payload is.
+  const source = (zod: string) => `import { z } from '${zod}';
+const top = (text: string, context: any) => { if (context.path.length === 0) context.addIssue({ code: 'custom', message: 'top' }); };
+export const one = z.object({ name: z.string().superRefine(top) });
+export const other = z.object({ title: z.string().superRefine(top), n: z.string() });
+`;
+  const errors = entries(installZod(put({ 'old.ts': source('zod/v3'), 'new.ts': source('zod') }))).filter(([reason]) => reason!.startsWith('threw TypeError'));
+  assert.deepEqual(errors.map(([, ...more]) => more), [['also rejected in other']]);
 });
 
 test('a payload that would fill the screen is cut in the text', () => {
@@ -359,6 +492,34 @@ test('a file that was moved, whether git has been told or not', () => {
   assert.deepEqual(brief(json(split, '--base', 'main')), ['rejected User models.ts:2  "aaaaaa"']);
 });
 
+test('a schema that is gone, and a new one in another file with the same name', () => {
+  for (const zod of ['zod', 'zod/v3']) {
+    const route = (method: string, schema: string) => `import { z } from '${zod}';\nconst bodySchema = ${schema};\nexport const ${method} = async (request: Request) => bodySchema.parse(await request.json());\n`;
+    const status = (choices: string) => `import { z } from '${zod}';\nexport const statusSchema = z.enum([${choices}]);\nexport const same = z.string();\n`;
+    const root = repository(
+      { 'api/avatar/route.ts': route('DELETE', 'z.object({ email: z.string() })'), 'posts.ts': status("'draft', 'published'") },
+      { 'api/avatar/route.ts': null, 'api/invoices/route.ts': route('POST', 'z.object({ customer: z.string(), amount: z.number() })'), 'posts.ts': `import { z } from '${zod}';\nexport const same = z.string();\n`, 'tickets.ts': status("'open', 'closed'").replace('same', 'other') },
+    );
+    const { code, out } = run(root, '--base', 'main');
+    assert.match(out, /Schemas that were removed or renamed: (?:bodySchema, statusSchema|statusSchema, bodySchema)\n/);
+    assert.deepEqual([code, json(root, '--base', 'main').findings], [0, []]);
+    // The schema is still there, but not under this name. This method returns the same one.
+    const alias = repository({ 'base.ts': status("'a'"), 'old.ts': `import { z } from '${zod}';\nimport { same } from './base';\nexport const bodySchema = same.openapi('Body');\n` }, { 'base.ts': status("'a'") + '\n', 'old.ts': null, 'new.ts': route('POST', 'z.object({ a: z.string() })') });
+    assert.deepEqual(json(alias, '--base', 'main').notChecked, ['Schemas that were removed or renamed: bodySchema']);
+    // One that has moved and changed is still found.
+    const moved = repository({ 'user.ts': route('POST', 'z.object({ a: z.string(), b: z.string() })') }, { 'user.ts': 'export {};\n', 'body.ts': route('POST', 'z.object({ a: z.string(), b: z.string(), c: z.string() })') });
+    assert.deepEqual(brief(json(moved, '--base', 'main')), ['rejected bodySchema body.ts:2 c {"a":"a","b":"a"}']);
+  }
+});
+
+test('a schema in another file that ends the process when it is read', () => {
+  const source = (most: number) => `import { z } from 'zod';\nexport const code = z.string().max(${most}).default(() => (process as any).reallyExit(3));\n`;
+  const more = (most: number) => `import { z } from 'zod';\nexport const more = z.string().max(${most});\n`;
+  const root = repository({ 'old.ts': source(9), 'more.ts': more(9) }, { 'old.ts': null, 'new.ts': source(5), 'more.ts': more(5) });
+  const result = json(root, '--base', 'main');
+  assert.deepEqual([brief(result), result.notChecked], [['rejected more more.ts:2  "aaaaaa"'], ['Schemas that could not be compared, because its process ran out of memory or crashed: code']]);
+});
+
 test('links, submodules, and names with a space', () => {
   const files = (most: number): Files => ({ 'shared/my limits.ts': 'export const MAX = ' + most + ';\n' });
   const schema = (from: string) => "import { z } from 'zod';\nimport { MAX } from '" + from + "/my limits';\nexport const a = z.string().max(MAX);\n";
@@ -475,6 +636,54 @@ test('aliases that a tsconfig.json gets from a package or from a file that git i
   assert.deepEqual(readdirSync(join(linked, 'shared')), ['a.ts']);
 });
 
+test('an alias that names a file that git ignores first', () => {
+  const schema = "import { z } from 'zod';\nimport { most } from '~/limits';\nexport const Name = z.string().max(most);\n";
+  const limit = (most: number) => 'export const most = ' + most + ';\n';
+  const paths = (...targets: string[]) => JSON.stringify({ compilerOptions: { paths: { '~/*': targets } } });
+  const [both, one] = [['${configDir}/.gen/*', '${configDir}/src/*'], ['${configDir}/src/*']];
+  /** A project for each place that can have the paths. */
+  const start = (before: string[], after: string[], newer: Files = {}) => {
+    const configs = (targets: string[]): Files => ({
+      'own/tsconfig.json': paths(...targets), 'base/tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: './src', paths: { '~/*': targets.map((target) => target.replace('${configDir}', '..')) } } }),
+      'local/base.json': paths(...targets), 'referred/tsconfig.app.json': paths(...targets), 'packages/config/base.json': paths(...targets),
+    });
+    const extending = (path: string) => JSON.stringify({ extends: path });
+    const fixed = { 'local/tsconfig.json': extending('./base.json'), 'referred/tsconfig.json': '{"references":[{"path":"./tsconfig.app.json"}]}', 'packaged/tsconfig.json': extending('@acme/config/base.json'), 'packages/config/package.json': '{"name":"@acme/config"}' };
+    const root = repository({ '.gitignore': 'node_modules\n.gen\n', ...fixed, ...configs(before), ...Object.assign({}, ...apps.map((app) => prefixed(app, { 'src/name.ts': schema, 'src/limits.ts': limit(9) }))) }, { ...configs(after), ...newer });
+    mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+    symlinkSync(join(realpathSync.native(root), 'packages/config'), join(root, 'node_modules/@acme/config'), 'junction');
+    return put(Object.fromEntries(apps.flatMap((app) => [[app + '/src/name.ts', schema + '// Changed\n'], [app + '/.gen/limits.ts', limit(5)]])), root);
+  };
+  const apps = ['own', 'base', 'local', 'referred', 'packaged'];
+  const found = (root: string, ...args: string[]) => json(root, ...args).findings.map(({ file, code }) => file + ' ' + code).sort();
+  const every = apps.map((app) => app + '/src/name.ts "aaaaaa"').sort();
+
+  // Nothing has changed, and between two commits it is the same.
+  const same = start(both, both);
+  assert.deepEqual(found(same, '--base', 'main'), []);
+  git(same, 'commit', '-qam', 'two');
+  assert.deepEqual(found(same, 'main..change'), []);
+  // Each version has its own paths.
+  const changed = start(one, both);
+  assert.deepEqual(found(changed, '--base', 'main'), every);
+  git(changed, 'commit', '-qam', 'two');
+  assert.deepEqual(found(changed, 'main..change'), every);
+
+  // These two only exist in the generated file, or in a package that was installed.
+  const outside = repository({ '.gitignore': 'node_modules\n.gen\n', 'generated/tsconfig.json': '{"extends":"./.gen/tsconfig.json"}', 'installed/tsconfig.json': '{"extends":"@corp/tsconfig/base.json"}', ...prefixed('generated', { 'src/name.ts': schema, 'src/limits.ts': limit(9) }), ...prefixed('installed', { 'src/name.ts': schema, 'src/limits.ts': limit(9) }) }, {
+    'generated/.gen/tsconfig.json': paths('./*', '../src/*'), 'node_modules/@corp/tsconfig/package.json': '{"name":"@corp/tsconfig"}', 'node_modules/@corp/tsconfig/base.json': paths(...both),
+    ...Object.fromEntries(['generated', 'installed'].flatMap((app) => [[app + '/src/name.ts', schema + '// Changed\n'], [app + '/.gen/limits.ts', limit(5)]])),
+  });
+  assert.deepEqual(found(outside, '--base', 'main'), []);
+
+  // A file that is new, and that git does not ignore, is a change.
+  const added = repository({ 'tsconfig.json': paths('./first/*', './src/*'), 'src/name.ts': schema, 'src/limits.ts': limit(9) }, { 'src/name.ts': schema + '// Changed\n', 'first/limits.ts': limit(5) });
+  assert.deepEqual(found(added, '--base', 'main'), ['src/name.ts "aaaaaa"']);
+  // For a package of the workspace, its source is used and not what was built from it.
+  const built = repository({ '.gitignore': 'node_modules\ndist\n', 'package.json': '{"workspaces":["packages/*"]}', 'packages/limits/package.json': '{"name":"@acme/limits"}', 'packages/limits/src/index.ts': limit(9), 'tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@acme/*': ['./packages/*/dist', './packages/*/src'] } } }), 'src/name.ts': schema.replace('~/', '@acme/') }, { 'src/name.ts': schema.replace('~/', '@acme/') + '// Changed\n', 'packages/limits/dist/index.js': limit(5) });
+  assert.deepEqual(found(built, '--base', 'main'), []);
+});
+
 test('a package of the workspace that only an installation leads to', () => {
   const schema = (name: string, from: string) => "import { z } from 'zod';\nimport { " + name + " } from '" + from + "';\nexport const Name = z.string().max(" + name + ');\n';
   const source = (most: number) => 'export const most = ' + most + ';\n';
@@ -528,6 +737,41 @@ test('recorded payloads and data for the old version', () => {
   assert.match(json(root, '--base', 'main', '--payloads', 'log.jsonl').notChecked.join(), /The recorded payloads, as/);
   put({ 'log.jsonl': '{"kind":"zebra","n":1}\nnot json\n' }, root);
   assert.match(run(root, '--base', 'main', '--payloads', 'log.jsonl').err, /log\.jsonl:2 is not JSON/);
+  put({ 'log.jsonl': '{"kind":"zebra","n":1}\n\n\r\n{"kind":"horse","n":2}\nnot json\n' }, root);
+  const { code, err } = run(root, '--base', 'main', '--payloads', 'log.jsonl');
+  assert.equal(code, 2);
+  assert.match(err, /log\.jsonl:5 is not JSON/);
+});
+
+test('recorded payloads for a schema that did not change', () => {
+  const file = (most: string, more = '') => "import { z } from 'zod';\n" + more + 'export const User = z.object({ name: z.string() });\nexport const Order = z.object({ total: z.number()' + most + ' });\n';
+  const other = (name: string) => "import { z } from 'zod';\nexport const " + name + ' = z.object({ ' + name.toLowerCase() + ': z.string() });\n';
+  const root = repository({ 'a.ts': file(''), 'b.ts': other('Team') }, { 'a.ts': file('.max(100)'), 'log.jsonl': '{"name":"Ann"}\n' });
+  const all = () => run(root, '--base', 'main', '--payloads', 'log.jsonl').out;
+  const one = all();
+  assert.match(one, /\nOf the 1 recorded payload, the old version accepts 1 as User\.\n/);
+  assert.match(one, / for 1 schema, 1 more is defined the same way\./);
+  assert.doesNotMatch(one, /The recorded payloads/);
+  // Some editors begin a file with a mark that nobody can see.
+  put({ 'log.jsonl': '\uFEFF{"name":"Ann"}\r\n{"name":"Bob"}\r\n{"total":1}\r\n' }, root);
+  assert.match(all(), /\nOf the 3 recorded payloads, the old version accepts 2 as User, 1 as Order\.\n/);
+  // The schema that this one is for is in a file that did not change, so nobody asked it.
+  put({ 'log.jsonl': '{"team":"red"}\n' }, root);
+  assert.match(all(), /\n {2}The recorded payloads, as no schema that was compared accepts any of them in the old version\n/);
+  put({ 'a.ts': file('', '// Only this is new.\n'), 'log.jsonl': '{"name":"Ann"}\n' }, root);
+  const same = all();
+  assert.match(same, /No difference found in 2 schemas/);
+  assert.match(same, /\nOf the 1 recorded payload, the old version accepts 1 as User\.\n/);
+  assert.match(same, /Both versions define them the same way\./);
+  assert.doesNotMatch(same, /Not checked/);
+  // To count them is worth less than the result, which stays as it is if a pattern never comes to an end.
+  const slow = (note: string) => "import { z } from 'zod';\n" + note + 'export const Slug = z.object({ slug: z.string().regex(/^(a+)+$/) });\n';
+  const stuck = repository({ 'a.ts': slow('') }, { 'a.ts': slow('// Only this is new.\n'), 'log.jsonl': JSON.stringify({ slug: 'a'.repeat(60) + '!' }) + '\n' });
+  const { code, out } = run(stuck, '--base', 'main', '--payloads', 'log.jsonl');
+  assert.equal(code, 0);
+  assert.match(out, /No difference found in 1 schema /);
+  assert.match(out, /with one that takes too long: Slug\n/);
+  assert.doesNotMatch(out, /The recorded payloads, as/);
 });
 
 test('being stopped halfway', { skip: process.platform === 'win32' && 'there are no signals' }, async (context) => {

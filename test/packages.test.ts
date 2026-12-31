@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { candidates, check } from '../src/check.ts';
+import { unchecked } from '../src/report.ts';
 import { brief, git, installZod, json, prefixed, put, repository, run, type Files } from './project.ts';
 
 test('a package next to those that it uses, with a file that does not compile', () => {
@@ -173,6 +175,23 @@ export const cart = z.object({ items: z.array(item), slug: z.string().max(${most
     ['cart', 'items[].name', '{"items":[{"name":"aaaaaa","price":"a"}],"slug":"a"}', ['money']],
   ]);
   assert.deepEqual(notChecked, ['Schemas with a part that accepts nothing that was tried: item, cart']);
+});
+
+test('a schema in another file, when only a package knows all of its fields', () => {
+  for (const zod of ['zod', 'zod/v3']) {
+    const source = (schema: string, more = '') => `import { z } from '${zod}';\n${more}export const bodySchema = ${schema};\n`;
+    const compared = (older: string, newer: string) => {
+      const root = repository({ 'old.ts': older }, { 'old.ts': null, 'new.ts': newer });
+      put({ 'node_modules/acme/package.json': '{"type":"module"}', 'node_modules/acme/index.js': `import { z } from '${zod}';\nexport const Meta = z.object({ source: z.string() });\nexport const shape = { a: z.string(), b: z.string(), c: z.string() };\n` }, root);
+      return json(root, '--base', 'main');
+    };
+    // One that is not the same after all, which only shows once the package is loaded.
+    const other = compared(source('z.object({ email: z.string() })'), source('z.object({ customer: z.string(), amount: z.number() }).and(Meta)', "import { Meta } from 'acme';\n"));
+    assert.deepEqual([other.findings, other.notChecked], [[], ['Schemas that were removed or renamed: bodySchema']]);
+    // And one that is.
+    const same = compared(source('z.object({ ...shape, note: z.string() })', "import { shape } from 'acme';\n"), source('z.object({ a: z.string().max(5), b: z.string(), c: z.string(), note: z.string() })'));
+    assert.deepEqual(brief(same), ['rejected bodySchema new.ts:2 a {"a":"aaaaaa","b":"a","c":"a","note":"a"}']);
+  }
 });
 
 test('a rule of a package is left out until the package is there, and then it has the last word', () => {
@@ -450,4 +469,59 @@ test('a project that moves to another version of Zod', () => {
   // Without any other change, there was nothing to compare.
   const alone = repository({ ...packages('^3.23.8'), 'a/a.ts': schema }, packages('^4.1.0'));
   assert.match(json(alone, '--base', 'main').notChecked.join(), /^The upgrade of Zod from \^3\.23\.8 to \^4\.1\.0\. To compare them: --zod 3\.23\.8\.\.4[\d.]+$/);
+});
+
+/** Puts a Zod like 3.24 into a directory, which has no other module than the main one. */
+function installOldZod(root: string): string {
+  const zod = join(root, 'node_modules/zod');
+  installZod(root);
+  const v3 = join(realpathSync(zod), 'v3');
+  rmSync(zod, { recursive: true });
+  cpSync(v3, zod, { recursive: true });
+  return put({ 'node_modules/zod/package.json': '{"name":"zod","version":"3.24.1","type":"module","exports":{".":"./index.js"}}' }, root);
+}
+
+test('an import that one of two versions of Zod does not have', async () => {
+  const settings = "import { z } from 'zod';\nexport const Settings = z.object({ archived: z.boolean().default(false) }).partial();\n";
+  const files: Files = {
+    'package.json': '{"name":"app","type":"module"}',
+    'settings.ts': settings,
+    'legacy.ts': "import { z } from 'zod/v3';\nexport const Legacy = z.string().max(9);\n",
+    'common.cjs': "const { z } = require('zod/v3');\nexports.Common = z.string().max(9);\n",
+    'small.ts': "import * as z from 'zod/mini';\nexport const Small = z.string();\n",
+    'contact.ts': "import { z } from 'zod';\nimport { isShort } from 'zod-kit';\nexport const Contact = z.object({ size: z.number().refine((size) => isShort(size)), kind: z.literal(6).optional() });\n",
+  };
+  const root = installZod(put(files));
+  put({
+    'node_modules/zod-kit/package.json': '{"name":"zod-kit","type":"module","main":"index.js"}',
+    'node_modules/zod-kit/index.js': "import { z } from 'zod/v4';\nconst Short = z.number().max(4);\nexport const isShort = (size) => Short.safeParse(size).success;\n",
+  }, root);
+  const tree = { root, files: Object.keys(files), installed: root };
+  const old = { ...tree, zod: installOldZod(put({})) };
+  const sources = await candidates(tree);
+  const compared = async (older: typeof tree, newer: typeof tree) => {
+    const report = await check({ older, newer, files: { older: sources, newer: sources }, sameCode: true, renamed: {}, constants: {}, only: [], most: 2000, work: realpathSync.native(put({})) });
+    return [report.checked.flatMap(({ schema, comparison }) => comparison.findings.map(({ kind }) => kind + ' ' + schema.name)), unchecked(report).sort()];
+  };
+  const gaps = (where: string) => [
+    'Rules that use zod-kit, where something failed (zod-kit/index.js: Zod has no module called zod/v4): Contact',
+    ...[['common.cjs', 'zod/v3'], ['legacy.ts', 'zod/v3'], ['small.ts', 'zod/mini']].map(([file, path]) => file + ' did not load' + where + ': Zod has no module called ' + path),
+  ];
+  assert.deepEqual(await compared(old, tree), [['changed Settings'], gaps(' in the old version')]);
+  assert.deepEqual(await compared(tree, old), [['changed Settings'], gaps('')]);
+});
+
+test('an import that no version of Zod has, and one that only the installed Zod does not have', () => {
+  const source = (zod: string, most: number) => `import * as z from '${zod}';\nexport const Name = z.object({ name: z.string().check(z.maxLength(${most})) });\n`;
+  const next = "import { z } from 'zod/v5';\nexport const Next = z.string();\n";
+  const root = repository({ 'name.ts': source('zod/mini', 9), 'next.ts': next }, { 'name.ts': source('zod/mini', 5), 'next.ts': next + '// changed\n' });
+  rmSync(join(root, 'node_modules/zod'), { recursive: true });
+  installOldZod(root);
+  const result = json(root, '--base', 'main');
+  assert.deepEqual(brief(result), ['rejected Name name.ts:2 name {"name":"aaaaaa"}']);
+  assert.match(result.notChecked.join('\n'), /^next\.ts did not load: Zod has no module called zod\/v5\nZod is not installed here, so this ran on the copy that comes with stillparses, version 4[\d.]+$/);
+
+  const { code, out, err } = run(repository({ 'next.ts': next }, { 'next.ts': next + '// changed\n' }), '--base', 'main');
+  assert.deepEqual([code, err], [2, '']);
+  assert.match(out, /next\.ts did not load: Zod has no module called zod\/v5/);
 });
