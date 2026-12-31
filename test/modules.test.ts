@@ -663,20 +663,20 @@ export const Four = z.number().max(${most}).refine((value) => isDecimal(value));
 test('a file of a kind that is not read, if only a second configuration file or another commit has it', () => {
   const uses = (most: number, ...from: string[]) => "import { z } from 'zod';\n" + from.map((one, index) => `import a${index} from '${one}';\nexport const S${index} = z.object({ l: a${index}, n: z.number().max(${most}) });\n`).join('');
   // Vite has the aliases in a file that the tsconfig.json refers to.
-  const names = ['query.graphql', '@app/icon.svg', '@app/pics/a.svg', 'decimal.js', '@app/gone.svg'];
+  const names = ['query.graphql', '@app/icon.svg', '@app/pics/a.svg', 'decimal.js', '@app/gone.svg', 'shop-kit'];
   const vite = repository({
-    'tsconfig.json': '{"files":[],"references":[{"path":"./tsconfig.app.json"}]}', 'tsconfig.app.json': '{"compilerOptions":{"baseUrl":".","paths":{"@app/*":["./app/*"]}}}',
-    'query.graphql': 'query { a }\n', 'app/icon.svg': '<svg/>\n', 'app/pics/a.svg': '<svg/>\n', 'uses.ts': uses(9, ...names),
+    'tsconfig.json': '{"files":[],"references":[{"path":"./tsconfig.app.json"}]}', 'tsconfig.app.json': '{"compilerOptions":{"baseUrl":".","paths":{"@app/*":["./app/*"],"shop-kit":["./types/shop-kit.d.ts"]}}}',
+    'types/shop-kit.d.ts': 'export default 1;\n', 'query.graphql': 'query { a }\n', 'app/icon.svg': '<svg/>\n', 'app/pics/a.svg': '<svg/>\n', 'uses.ts': uses(9, ...names),
   }, { 'uses.ts': uses(5, ...names) });
   const expected = [
     ...['query.graphql, which was not loaded: S0', '@app/icon.svg, which was not loaded: S1', '@app/pics, which was not loaded: S2'],
-    ...['decimal.js, which is not installed: S3', '@app/gone.svg, which is not installed: S4'],
+    ...['decimal.js, which is not installed: S3', '@app/gone.svg, which is not installed: S4', 'shop-kit, which is not installed: S5'],
   ].map((rule) => 'Rules that use ' + rule);
   assert.deepEqual(json(vite, '--base', 'main').notChecked, expected);
   // Which commit is checked out makes no difference.
   git(vite, 'commit', '-qam', 'two');
   git(vite, 'switch', '-q', '--orphan', 'empty');
-  assert.deepEqual(json(vite, 'main..change').notChecked.slice(0, 5), expected);
+  assert.deepEqual(json(vite, 'main..change').notChecked.slice(0, 6), expected);
   // One name can be a file here, and a package that is not installed there.
   const both = repository({
     'a/tsconfig.json': '{"compilerOptions":{"paths":{"theme":["./theme.css"]}}}', 'a/theme.css': 'a {}\n', 'a/uses.ts': uses(9, 'theme'), 'b/uses.ts': uses(9, 'theme'),
