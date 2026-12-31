@@ -452,6 +452,12 @@ test('the exit code when a statement that a schema needs fails in one of the ver
   const list = user.replace('words }', 'list }').replace('!words', '!list');
   assert.equal(codeOf({ 'user.ts': user.replace(/import.*words.*\n/, '').replace('words.', "['root']."), 'words.ts': two('page') }, { 'user.ts': list, 'words.ts': two('list') }), 2);
   assert.equal(codeOf({ 'words.ts': two('words') }, { 'user.ts': list, 'words.ts': two('words: list') }), 0);
+  // More than one of them can be in the same place, and only the last one is new.
+  const [first, joins] = [reads.replace('words =', 'page ='), "import { z } from 'zod';\nimport { page, words } from './words.ts';\nconst all = JSON.stringify([page, words]);\nexport const Name = "];
+  for (const rule of ['z.object({ a: z.literal(all), b: z.string() })', 'z.string().regex(new RegExp(all))', 'z.string().refine((name) => !all.includes(name))', 'z.string().refine((name) => ![page, words].includes(name))', 'z.string().refine((name) => !new Set([page, words]).has(name))']) {
+    const both = { 'user.ts': joins + rule + ';\n', 'words.ts': first + plain };
+    assert.deepEqual([codeOf(both, { 'words.ts': first + reads.replace(/import.*\n/, '') }), codeOf({ ...both, 'words.ts': first }, { 'words.ts': first + 'export const more = 1;\n' })], [2, 0], rule);
+  }
   // The label goes through a text and a pattern as well.
   const pattern = user.replace('!words.includes(name)', 'new RegExp(words.join()).test(name)').replace('./words.ts', './src/words.ts');
   // Here Zod gets the pattern itself, and in the source of that a slash is escaped.

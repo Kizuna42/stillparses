@@ -3,7 +3,7 @@ import { fileValues } from './files.ts';
 import { LONGEST, stringValues, type StringRules } from './strings.ts';
 import { numberValues, type NumberRules } from './numbers.ts';
 import { describe } from './same.ts';
-import { standIn, standInLabel } from './stand-in.ts';
+import { standIn, standInLabel, standInLabels } from './stand-in.ts';
 import { isPlain } from './walk.ts';
 
 /** The part of a Zod schema that Zod 3, Zod 4 and Zod Mini have in common. */
@@ -104,8 +104,7 @@ export class Reader {
 
   /** Notes a stand-in that ended up inside a definition. */
   #plain<T>(value: T): T {
-    const label = standInLabel(value);
-    if (label) this.standIns.add(label);
+    for (const label of standInLabels(value)) this.standIns.add(label);
     return value;
   }
 
@@ -118,9 +117,9 @@ export class Reader {
   #isKnown(rule: Def): boolean {
     let known = true;
     for (const [key, value] of Object.entries(rule)) {
-      const label = Number.isNaN(value) ? 'NaN' : key === 'error' || key === 'message' ? undefined : standInLabel(value);
-      if (label === undefined) continue;
-      this.standIns.add(label);
+      const some = Number.isNaN(value) ? ['NaN'] : key === 'error' || key === 'message' ? [] : standInLabels(value);
+      if (!some.length) continue;
+      for (const label of some) this.standIns.add(label);
       known = false;
     }
     return known;

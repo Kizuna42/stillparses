@@ -231,12 +231,22 @@ export function labelIn(text: string): string | undefined {
   return text.length > TEXT.length && text.length < 10_000 && text.includes(TEXT) ? standInLabel(text) : undefined;
 }
 
+/** The same for all of them, as a text or a regular expression can be made from several. */
+export function standInLabels(value: unknown): string[] {
+  const label = standInLabel(value);
+  if (label === undefined) return [];
+  const text = typeof value === 'string' ? value : value instanceof RegExp ? textIn(value) : undefined;
+  return text === undefined ? [label] : Array.from(text.matchAll(new RegExp(IN_TEXT, 'g')), ([, one]) => one!);
+}
+
+/** The source of a pattern has a backslash in front of each slash, and the project may have put more of them there. */
+const textIn = (pattern: RegExp): string => pattern.source.replace(/\\(.)/g, '$1');
+
 /** The package a stand-in replaces, also if it ended up in a text or in a regular expression. Undefined for every other value. */
 export function standInLabel(value: unknown): string | undefined {
   if (typeof value === 'string') return IN_TEXT.exec(value)?.[1];
   if ((typeof value !== 'object' || value === null) && typeof value !== 'function') return undefined;
-  // The source of a pattern has a backslash in front of each slash, and the project may have put more of them there.
-  if (value instanceof RegExp) return IN_TEXT.exec(value.source.replace(/\\(.)/g, '$1'))?.[1];
+  if (value instanceof RegExp) return IN_TEXT.exec(textIn(value))?.[1];
   try {
     const label = (value as Record<PropertyKey, unknown>)[LABEL];
     return typeof label === 'string' ? label : undefined;
