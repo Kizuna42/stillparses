@@ -94,6 +94,8 @@ export interface Failure {
   older?: boolean;
   /** What such a file is called now, if it has been renamed. */
   now?: string;
+  /** What the other version has in a file that did not load, and what is not compared elsewhere. */
+  names?: string[];
 }
 
 export interface Result {
@@ -193,10 +195,19 @@ async function work(job: Job): Promise<void> {
     return false;
   });
   const failures = new Set([...failed.keys()].map(before));
+  // A schema that has moved to a file that does load is compared there, if that one is asked for.
+  const compared = new Set(pairs.filter(([, one]) => asked(one.file, one.name)).flat().map(({ schema }) => schema));
+  const namesIn = ({ schemas, foreign }: typeof older, file: string) => [
+    ...schemas.filter((one) => one.file === file && !compared.has(one.schema)).map(({ name }) => name),
+    ...foreign.filter(({ schema }) => schema.file === file).flatMap(({ schema: { name }, parts = [] }) => [name, ...parts]),
+  ];
   await tell({
     type: 'loaded',
     schemas: some.map(([, one]) => nameOf(one)),
-    failed: [...[...failed].map(([file, reason]) => ({ file, reason })), ...[...failedBefore].filter(([file]) => !failed.has(file)).map(([file, reason]) => ({ file, reason, older: true, now: names.get(file) }))],
+    failed: [
+      ...[...failed].map(([file, reason]) => ({ file, reason, names: namesIn(older, before(file)) })),
+      ...[...failedBefore].filter(([file]) => !failed.has(file)).map(([file, reason]) => ({ file, reason, older: true, now: names.get(file), names: namesIn(newer, names.get(file) ?? file) })),
+    ],
     lost: [...lost.values()],
     gone: gone.filter(({ file, name }) => isAsked(job.only, file, name) && !failures.has(file) && !namesAround(file, name).some((one) => found.has(one))).map(nameOf),
     added: fresh.filter(({ file, name }) => asked(file, name)).map(nameOf),

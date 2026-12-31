@@ -108,6 +108,8 @@ interface Place {
   flipped: boolean;
   /** Whether this is about what a function made of the payload, and not about the payload. */
   made: boolean;
+  /** What comes after everything else, so that nothing is lost for it if the time runs out. */
+  later: Generator<unknown>[];
   /** The outermost schema with a function that sees this value, and an ordinary value for it. */
   judge?: { model: Model; value: unknown };
 }
@@ -198,8 +200,10 @@ export class Payloads {
   }
 
   /** All payloads for one version of a schema. */
-  values(model: Model, other?: Model, flipped = false, mentioned: unknown[] = []): Generator<unknown> {
-    return this.#vary(model, other, start(flipped, mentioned));
+  *values(model: Model, other?: Model, flipped = false, mentioned: unknown[] = []): Generator<unknown> {
+    const place = start(flipped, mentioned);
+    yield* this.#vary(model, other, place);
+    yield* takeTurns(place.later);
   }
 
   /**
@@ -505,7 +509,9 @@ export class Payloads {
         }
         if (isPlain(full)) yield* this.#objects(model, other, full, place);
         // Only the outermost object is worth trying both ways: deeper down the number of payloads would double each time.
-        if (outer.around.length === 0 && isPlain(small)) yield* this.#objects(model, other, small, place);
+        // It can have a rule, a transform, another option or the like around it.
+        const isOutermost = !place.searching && outer.around.every(({ kind }) => ['wrap', 'pipe', 'both', 'union'].includes(kind));
+        if (isOutermost && isPlain(small)) place.later.push(this.#objects(model, other, small, place));
         break;
       }
       case 'array':
@@ -588,7 +594,7 @@ export class Payloads {
       case 'both': {
         const its = other && opposite(model, other);
         for (const side of model.sides) {
-          for (const value of this.#vary(side(), its ?? (other && facing(side(), other)), place)) yield isPlain(value) && isPlain(full) ? joined(full, side(), value) : value;
+          yield* this.#through(side(), its ?? (other && facing(side(), other)), place, (value) => [isPlain(value) && isPlain(full) ? joined(full, side(), value) : value]);
         }
         break;
       }
@@ -604,10 +610,7 @@ export class Payloads {
         // See unwrap(): this is what z.preprocess() makes.
         const isPrepared = model.from().kind === 'anything';
         yield* this.#vary(model.from(), other, { ...place, made: place.made || isPrepared, constants: [...new Set([...place.constants, ...passed])] });
-        for (const value of this.#vary(model.to(), other, { ...place, made: place.made || !isPrepared })) {
-          yield value;
-          yield* asTexts(value);
-        }
+        yield* this.#through(model.to(), other, { ...place, made: place.made || !isPrepared }, (value) => [value, ...asTexts(value)]);
         break;
       }
       case 'anything':
@@ -616,6 +619,16 @@ export class Payloads {
         break;
     }
     yield* WRONG;
+  }
+
+  /** The values of a part, and what to try for each of them. That goes for those that come later, too. */
+  *#through(model: Model, other: Model | undefined, place: Place, make: (value: unknown) => unknown[]): Generator<unknown> {
+    const each = function* (values: Iterable<unknown>) {
+      for (const value of values) yield* make(value);
+    };
+    const later: Generator<unknown>[] = [];
+    yield* each(this.#vary(model, other, { ...place, later }));
+    place.later.push(...later.map(each));
   }
 
   /** The same object with one key changed, or two if a refinement may compare them. */
@@ -771,7 +784,7 @@ function pairOf(older: Model, newer: Model): string {
 }
 
 function start(flipped: boolean, mentioned: unknown[] = []): Place {
-  return { around: [], constants: [], mentioned, refined: false, watched: false, searching: false, flipped, made: false };
+  return { around: [], constants: [], mentioned, refined: false, watched: false, searching: false, flipped, made: false, later: [] };
 }
 
 function isLong(value: unknown): boolean {

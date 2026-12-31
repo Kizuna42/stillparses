@@ -1,9 +1,10 @@
 import { isBuiltin } from 'node:module';
 import { styleText } from 'node:util';
 import type { Checked, Report } from './check.ts';
+import type { Failure } from './child.ts';
 import type { Finding } from './compare.ts';
 import type { Kind } from './look.ts';
-import { isAsked, keyOf, type Name } from './pair.ts';
+import { isAsked, isFileAsked, keyOf, type Name } from './pair.ts';
 import { show, visible } from './show.ts';
 import { STRANGER } from './walk.ts';
 
@@ -229,7 +230,7 @@ export function unchecked(report: Report, recorded = 0): string[] {
   const gaps: string[] = [];
   const { checked, ranges, zod } = report;
   // Whoever asks for some schemas, and gets them, does not want to know what failed elsewhere.
-  const matters = ({ file, now = file }: { file: string; now?: string }) => !checked.length || [file, now].some((one) => isAsked(report.only, one));
+  const matters = (one: Failure) => !checked.length || isFileAsked(report.only, one);
   const names = (some: Checked[]) => list(some.map(({ schema }) => schema.name), 5);
 
   if (ranges) {
