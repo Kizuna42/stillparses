@@ -94,7 +94,7 @@ function lazily(definition: Record<string, () => unknown>): Lazy {
     if (!begun) load();
     else if (!passed) goOn();
     const value = get?.();
-    return get && waits && (value === undefined || value === null) ? globalThis.__lost(path, new Error('a value of it is needed before its top-level await is over')) : value;
+    return get && waits && value === undefined ? globalThis.__lost(path, new Error('a value of it is needed before its top-level await is over')) : value;
   };
   const goOn = () => {
     const before = isEarly;

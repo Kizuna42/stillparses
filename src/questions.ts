@@ -21,10 +21,8 @@ export interface Names {
   variables: Pick<ReadonlySet<string>, 'has'>;
   /** Functions whose answer is a condition somewhere. */
   judges: Pick<ReadonlySet<string>, 'has'>;
-  /** Variables that may be asked for before their module has run, and the name of the function that runs it. See forgiving.ts. */
+  /** For a variable that may be asked for before its module has run, the code that lets the module go on and reads it again. See forgiving.ts. */
   early: Pick<ReadonlyMap<string, string>, 'get'>;
-  /** The same function for the module itself. */
-  own: string;
   /** What the functions behind a name do to variables. */
   effects: Pick<ReadonlyMap<string, Effect>, 'get'>;
 }
@@ -116,7 +114,7 @@ const CHOICES = /^(?:enum|nativeEnum|literal|union|discriminatedUnion)$/;
 const ZOD = /^z(?:od)?\d*$/i;
 
 /** Finds the questions in a statement, in a function or in an expression. In a function, a value is not divided into parts. */
-export function questions(root: Node, code: string, { packages, natives, variables, judges: known, effects, early, own: itself }: Names): Questions {
+export function questions(root: Node, code: string, { packages, natives, variables, judges: known, effects, early }: Names): Questions {
   const all: { node: Node; parent: number }[] = [];
   /** Which function to call with a value: __look() if a stand-in would not show in what comes of it, and otherwise __own(). */
   const asked = new Map<Node, string>();
@@ -383,11 +381,11 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     if (isTypeOf(node) || asked.has(node) || running.has(node) || ((callee ?? tag) && !isForeign(callee ?? tag))) isOpen[index] = true;
     if (parent >= 0 && isOpen[index] && !isPart(index) && !FUNCTION.test(type)) isOpen[parent] = true;
   }
-  /** For a variable that may have no value yet, the module that gives it one. */
-  const moduleOf = (index: number) => {
+  /** For a variable that may have no value yet, how to get it. */
+  const againOf = (index: number) => {
     const { node, parent } = all[index]!;
-    const module = node.type === 'Identifier' ? early.get(node.name) : undefined;
-    return module && parent >= 0 && isRead(node, all[parent]!.node, all[all[parent]!.parent]?.node) ? module : undefined;
+    const again = node.type === 'Identifier' ? early.get(node.name) : undefined;
+    return again && parent >= 0 && isRead(node, all[parent]!.node, all[all[parent]!.parent]?.node) ? again : undefined;
   };
   const isShort = (index: number) => {
     const { node, parent } = all[index]!;
@@ -420,8 +418,8 @@ export function questions(root: Node, code: string, { packages, natives, variabl
   const ends: Edit[] = [];
   for (let index = all.length; index--; ) {
     const { node: { type, end, argument, block }, node } = all[index]!;
-    const module = moduleOf(index);
-    if (module) ends.push({ at: end, text: '??' + (module === itself ? '(' + module + '.early(),' + node.name + ')' : module + '.early(()=>' + node.name + ')') + ')' });
+    const again = againOf(index);
+    if (again) ends.push({ at: end, text: '??' + again + ')' });
     // A variable that does not exist has a type, but it cannot be read.
     if (isTypeOf(node)) ends.push({ at: end, text: ',()=>' + argument.name + ')' });
     if (spread.has(node)) ends.push({ at: end, text: '))' });
@@ -433,7 +431,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
   const starts = all.flatMap(({ node }, index): Edit[] => {
     if (getters.has(node) && isOpen[index]) return [{ at: node.start + 1, text: 'return __got(()=>{' }];
     if (node.type === 'TryStatement' && running.has(node)) return [{ at: node.block.start + 1, text: 'const __tried=__dare();try{' }];
-    const text = (spread.has(node) ? '__items((' : '') + (asked.has(node) ? asked.get(node) + '((' : isPart(index) ? '__part(__open(),(' : '') + (spread.has(node) ? '__all((' : '') + (node.operator === 'typeof' && node.argument.type === 'Identifier' ? '__typeOf(' : '') + (moduleOf(index) ? (isShort(index) ? node.name + ':' : '') + '(' : '');
+    const text = (spread.has(node) ? '__items((' : '') + (asked.has(node) ? asked.get(node) + '((' : isPart(index) ? '__part(__open(),(' : '') + (spread.has(node) ? '__all((' : '') + (node.operator === 'typeof' && node.argument.type === 'Identifier' ? '__typeOf(' : '') + (againOf(index) ? (isShort(index) ? node.name + ':' : '') + '(' : '');
     return text ? [{ at: node.start, text: (/[\w$]/.test(code[node.start - 1] ?? '') ? ' ' : '') + text }] : [];
   });
   // Where one ends and another one begins, the first one comes first. This keeps the order of those at the same place.

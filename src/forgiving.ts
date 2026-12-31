@@ -28,15 +28,26 @@ export function forgiving(code: string, labelOf: (path: string) => string | unde
   const byId = new Map([...modules.values()].map((module) => [module.id, module]));
   // With CommonJS it is no error to ask too early, and what comes of it is what the project gets.
   const isCircular = (module: Module) => circular.has(module) && module.label !== undefined && !module.isCommon;
-  /** Which module of a circle gives a variable its value. */
-  const owners = new Map([...circular.keys()].filter(isCircular).flatMap(({ id, variables }) => variables.map((name) => [name, id])));
+  /** Which module of a circle gives a variable its value, and whether that is only certain once a top-level await is over. */
+  const owners = new Map([...circular.keys()].filter(isCircular).flatMap((module) => {
+    const known = definedAtOnce(module, byId, code);
+    return module.variables.map((name) => [name, { id: module.id, isLate: !known.has(name) }]);
+  }));
+  /** How a module gets at a variable that has no value yet. */
+  const again = (name: string, reader: Module, isInFunction: boolean) => {
+    const { id, isLate } = owners.get(name) ?? {};
+    if (id === undefined || (id === reader.id && !isInFunction)) return undefined;
+    return isLate && id !== reader.id ? id + '.early(()=>' + name + ')' : '(' + id + '.early(),' + name + ')';
+  };
   // One that goes on early cannot wait. So whatever a circle has to wait for, and that is not a part of it, comes before all of it.
   const ahead = new Map<Set<Module>, { name: string; ids: Set<string> }>();
+  let prefix = '__ahead';
+  while (code.includes(prefix)) prefix += '_';
   for (const [{ statements }, circle] of circular) {
     for (const statement of statements) {
       const id = isImport(statement, byId) && statement.expression.type === 'AwaitExpression' ? statement.expression.argument.callee.name : undefined;
       if (id === undefined || circle.has(byId.get(id)!)) continue;
-      if (!ahead.has(circle)) ahead.set(circle, { name: '__ahead' + ahead.size, ids: new Set() });
+      if (!ahead.has(circle)) ahead.set(circle, { name: prefix + ahead.size, ids: new Set() });
       ahead.get(circle)!.ids.add(id);
     }
   }
@@ -44,11 +55,11 @@ export function forgiving(code: string, labelOf: (path: string) => string | unde
     const module = modules.get(init);
     if (module?.label !== undefined) {
       const [file, isEarly] = [JSON.stringify(module.label), isCircular(module)];
-      const known: Names = { ...names(module), early: isEarly ? owners : NOBODY, own: module.id };
+      const known: Names = { ...names(module), early: isEarly ? { get: (name) => again(name, module, true) } : NOBODY };
       if (isEarly && module.exported) replace(module.exported, questions(module.exported, code, known).source(module.exported));
       // The functions are there from the start, so others can call them before the module itself has run.
       for (const one of module.functions) replace(one, questions(one, code, known).source(one));
-      if (isEarly) known.early = { get: (name) => (owners.get(name) === module.id ? undefined : owners.get(name)) };
+      if (isEarly) known.early = { get: (name) => again(name, module, false) };
       let isWaiting = isEarly;
       let first = isEarly && ahead.has(circular.get(module)!) ? 'if (!' + module.id + '.isEarly()) await ' + ahead.get(circular.get(module)!)!.name + '(); ' : '';
       for (const statement of module.statements) {
@@ -154,7 +165,7 @@ function circles(modules: Module[], code: string): Map<Module, Set<Module>> {
 const RUNS = /(?<!\.then\(\(\)=>\()\b((?:init|require)_[\w$]+)\(\)(?!\.then\()/g;
 
 /** Tells what the names in a module of the project stand for. */
-function namesOf(modules: Map<Node, Module>, code: string): (module: Module) => Omit<Names, 'early' | 'own'> {
+function namesOf(modules: Map<Node, Module>, code: string): (module: Module) => Omit<Names, 'early'> {
   const own = [...modules.values()].filter(({ label }) => label !== undefined);
   const local = new Set(own.map(({ id }) => id));
   const native = new Set([...modules.values()].filter(({ isNative }) => isNative).map(({ id }) => id));
@@ -203,6 +214,14 @@ function isImport({ type, expression }: Node, ids: Pick<ReadonlySet<string>, 'ha
   if (type !== 'ExpressionStatement') return false;
   const call = expression.type === 'AwaitExpression' ? expression.argument : expression;
   return ids.has(call.callee?.name) || ids.has(importIn(expression.right ?? null) ?? '') || /^__reExport\d*$/.test(call.callee?.name);
+}
+
+/** The variables that have got their value before a module comes to its first top-level await. */
+function definedAtOnce({ statements, variables }: Module, ids: Pick<ReadonlySet<string>, 'has'>, code: string): Set<string> {
+  const own = statements.filter((statement) => !isImport(statement, ids));
+  const end = own.findIndex(({ start, end }) => /\bawait\b/.test(code.slice(start, end)));
+  if (end < 0) return new Set(variables);
+  return new Set(own.slice(0, end).flatMap(({ expression }) => (expression?.type === 'SequenceExpression' ? expression.expressions : [expression]).flatMap((one?: Node) => (one?.type === 'AssignmentExpression' ? targets(one.left) : []))));
 }
 
 /** What takes the place of functions that esbuild adds to a program. */

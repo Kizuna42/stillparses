@@ -298,14 +298,14 @@ test('the same with a top-level await', async () => {
 
 test('what a module that goes on early has to wait for comes first', async () => {
   const { exports, failures } = await load({
-    'a.ts': "import { b } from 'b.ts';\nimport { c } from 'c.ts';\nimport { most } from 'config.ts';\nexport const one = most + c;\nexport { b };\n",
+    'a.ts': "import { b } from 'b.ts';\nimport { c } from 'c.ts';\nimport { most } from 'config.ts';\nexport const one = most + c, __ahead0 = 1;\nexport { b };\n",
     'b.ts': "import { one } from 'a.ts';\nexport const b = one + 1;\n",
     'c.ts': "import { b } from 'b.ts';\nimport { least } from 'other.ts';\nexport const c = least, later = () => b;\n",
     'config.ts': "import 'other.ts';\nexport const most = await Promise.resolve(9);\n",
     'other.ts': 'export const least = await Promise.resolve(20);\n',
   });
   assert.deepEqual(failures, []);
-  assert.deepEqual(exports, { one: 29, b: 30 });
+  assert.deepEqual(exports, { one: 29, __ahead0: 1, b: 30 });
 });
 
 test('modules with a top-level await that wait for each other', async () => {
@@ -325,6 +325,15 @@ test('a value from behind a top-level await that is needed too early is not know
   });
   assert.deepEqual(failures, ['test:a.ts: a value of it is needed before its top-level await is over'].map((text) => text.replace('test:', '')));
   assert.deepEqual(exports, { one: 1, two: 2, b: [1, 'stand-in'] });
+});
+
+test('a variable that is empty although it has got its value', async () => {
+  const { exports, failures } = await load({
+    'a.ts': "import { use } from 'b.ts';\nexport const none = null, open = undefined;\nawait Promise.resolve();\nexport const late = null;\nexport const used = use();\n",
+    'b.ts': "import { none, open, late } from 'a.ts';\nexport const use = () => [none, open, late];\n",
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(exports.used, [null, undefined, null]);
 });
 
 test('names in such a module that are no variables', async () => {
