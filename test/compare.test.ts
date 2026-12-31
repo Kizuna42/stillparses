@@ -31,7 +31,7 @@ async function expect(older: unknown, newer: unknown, ...expected: Expected[]): 
 for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] as [string, any][]) {
   test(version + ': the same definition is not run at all', async () => {
     const schema = () => z.object({ id: z.string().uuid(), tags: z.array(z.enum(['a', 'b'])).max(5), at: z.coerce.date(), more: z.record(z.string(), z.number()).optional() }).strict();
-    assert.deepEqual(await run(schema(), schema()), { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [] });
+    assert.deepEqual(await run(schema(), schema()), { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [], cut: false });
   });
 
   test(version + ': recorded payloads for the same definition', async () => {
