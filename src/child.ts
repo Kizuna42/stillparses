@@ -94,7 +94,7 @@ export interface Failure {
   older?: boolean;
   /** What such a file is called now, if it has been renamed. */
   now?: string;
-  /** What the other version has in a file that did not load, and what is not compared elsewhere. */
+  /** What the other version has in a file that did not load, and what is not compared elsewhere. Undefined if that did not load either. */
   names?: string[];
 }
 
@@ -205,8 +205,11 @@ async function work(job: Job): Promise<void> {
     type: 'loaded',
     schemas: some.map(([, one]) => nameOf(one)),
     failed: [
-      ...[...failed].map(([file, reason]) => ({ file, reason, names: namesIn(older, before(file)) })),
-      ...[...failedBefore].filter(([file]) => !failed.has(file)).map(([file, reason]) => ({ file, reason, older: true, now: names.get(file), names: namesIn(newer, names.get(file) ?? file) })),
+      ...[...failed].map(([file, reason]) => ({ file, reason, names: failedBefore.has(before(file)) ? undefined : namesIn(older, before(file)) })),
+      ...[...failedBefore].filter(([file]) => !failed.has(file)).map(([file, reason]) => {
+        const now = names.get(file);
+        return { file, reason, older: true, now, names: now !== undefined && failed.has(now) ? undefined : namesIn(newer, now ?? file) };
+      }),
     ],
     lost: [...lost.values()],
     gone: gone.filter(({ file, name }) => isAsked(job.only, file, name) && !failures.has(file) && !namesAround(file, name).some((one) => found.has(one))).map(nameOf),
