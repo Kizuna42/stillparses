@@ -21,6 +21,9 @@ const TELLING = new Set('extend safeExtend merge pick omit partial deepPartial r
 /** Those that a promise, a list, a text or a server has as well. */
 export const VAGUE = /^(?:catch|includes|normalize|register|with)$/;
 
+/** Those that every text has. */
+const IN_TEXT = /^(?:trim|toLowerCase|toUpperCase|startsWith|endsWith|includes|normalize)$/;
+
 /** Packages with methods of the same names, such as semver.gt(), faker.internet.url() and test.describe(). */
 export const OTHERS = /^(?:semver|@?faker(?:-js)?(?:\/.*)?|@playwright\/test)$/;
 
@@ -246,7 +249,9 @@ function find(program: Node, code: string, sourceOf: (node: Node) => string): { 
       visitArguments(after);
       return;
     }
-    for (const child of children(node)) visit(child, [...around, node], within, beside);
+    // What a function does with a schema is not a part of the one that the function is given to, as in User.transform((user) => Name.parse(user.name)).
+    const isCode = FUNCTION.test(node.type);
+    for (const child of children(node)) visit(child, [...around, node], isCode ? [] : within, isCode ? [] : beside);
   };
   for (const statement of program.body as Node[]) visit(statement, []);
   return { schemas, local };
@@ -273,6 +278,16 @@ function isLikely(schema: Node, known: ReadonlySet<string>, imported: ReadonlyMa
     case 'catch':
       // A promise is given a function.
       return /^(?:Literal|TemplateLiteral|ObjectExpression|ArrayExpression)$/.test(given?.type ?? '');
+    case 'pipe':
+      // A stream is given what a function makes for it. Schemas of Zod in there have been found above.
+      return !rest.length && /^(?:Identifier|MemberExpression)$/.test(given?.type ?? '');
+    case 'trim':
+    case 'toLowerCase':
+    case 'toUpperCase':
+    case 'startsWith':
+    case 'endsWith':
+      // Most often this is a text. There has to be something after it that a text does not have.
+      return [...links(schema)].some(({ callee }) => callee && DERIVE.has(callee.property.name) && !IN_TEXT.test(callee.property.name));
     default:
       return isTelling(start) || (!VAGUE.test(start.callee.property.name) && derives(start));
   }
@@ -302,6 +317,8 @@ function derives({ callee, arguments: given }: Node): boolean {
   if (/^(?:and|or|pipe|rest)$/.test(method)) return given.length === 1 && !isText;
   if (/^(?:array|keyof|unwrap)$/.test(method)) return !first;
   if (/^(?:default|prefault|catch|register|with)$/.test(method)) return !!first;
+  // An animation has a duration in milliseconds, and a schema for one in a text only has options.
+  if (/^(?:date|time|datetime|duration)$/.test(method) && typeof first?.value === 'number') return false;
   return given.length < 3 && given.every(({ type }: Node) => !FUNCTION.test(type) && (type !== 'ArrayExpression' || /^(?:extract|exclude)$/.test(method)));
 }
 

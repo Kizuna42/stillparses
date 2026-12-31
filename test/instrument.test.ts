@@ -319,13 +319,16 @@ test('what has to be a schema for a copy to be made, and what must not be one', 
     ['patch("/")', undefined, []],
     ['patch("/")', undefined, []],
   ]);
+  // What a function does with a schema of its own is another matter.
+  const code = "import { z } from 'zod'; import { User } from './user'; app.post('/', User.transform((user) => z.string().max(9).parse(user.name)));";
+  assert.deepEqual((await told(code)).map(({ base, within }) => [base, within]), [['() => (User)', []], [undefined, []]]);
 });
 
 test('variables that look like a schema because of what they are made from', async () => {
   const likely = async (text: string) => (await told("import { z } from 'zod'; import { Email, User, Other, limits } from 'shop-kit'; import * as kit from 'shop-kit'; import _ from 'lodash'; import { gt } from 'semver'; const Local = z.string(); const made = new Limits(); export const it = " + text + ';')).find(({ name }) => name === 'it')?.likely;
-  for (const text of ['Email.optional()', 'Email.nullable()', 'Email.array().max(9)', 'Email.max(9)', 'Email.transform((text) => text.length)', 'Email.max(9).nullish()', 'Email.catch("a")', 'User.partial().refine(isFine)', 'User.extend({ to: Email })', 'User.merge(Other)', 'kit.Email.max(9)', 'Local.max(9)']) assert.equal(await likely(text), true, text);
+  for (const text of ['Email.optional()', 'Email.nullable()', 'Email.array().max(9)', 'Email.max(9)', 'Email.transform((text) => text.length)', 'Email.max(9).nullish()', 'Email.catch("a")', 'Email.trim().max(9)', 'Email.pipe(Other)', 'Email.pipe(z.string())', 'User.partial().refine(isFine)', 'User.extend({ to: Email })', 'User.merge(Other)', 'kit.Email.max(9)', 'Local.max(9)']) assert.equal(await likely(text), true, text);
   // A stand-in takes the place of the package at first, so all that there is to go by is the source.
-  for (const text of ['_.max(list)', '_.merge(one)', '_.pick(one, ["a"])', 'kit.max(9)', 'User.extend({ name: "a", run() {} })', 'Email.optional(Other)', 'made.max(9)', 'limits.get("a").max(9)', 'limits.catch(() => {})', 'limits.includes("a")']) assert.equal(await likely(text), false, text);
+  for (const text of ['_.max(list)', '_.merge(one)', '_.pick(one, ["a"])', 'kit.max(9)', 'User.extend({ name: "a", run() {} })', 'Email.optional(Other)', 'made.max(9)', 'limits.get("a").max(9)', 'limits.catch(() => {})', 'limits.includes("a")', 'limits.trim()', 'limits.name.toLowerCase().startsWith("a")', 'limits.pipe(map(run))', 'limits.duration(150)']) assert.equal(await likely(text), false, text);
 });
 
 test('syntax that a JavaScript parser alone would not take', async () => {
