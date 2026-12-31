@@ -453,6 +453,11 @@ class Workspace {
     for (const one of others) if (!this.#packages.has(one.manifest.name!)) this.#packages.set(one.manifest.name!, one);
   }
 
+  /** Where each package is, relative to the root. */
+  places(): Map<string, string> {
+    return new Map([...this.#packages].map(([name, { directory }]) => [name, relative(this.#root, directory).split(sep).join('/')]));
+  }
+
   /** Which directories belong to the workspace, as npm, Yarn, Bun and pnpm write it. */
   #patterns(): string[] {
     const { workspaces } = this.#read(join(this.#root, 'package.json')) ?? {};
@@ -592,6 +597,11 @@ class Workspace {
     }
     return this.#known.get(path) as T | undefined;
   }
+}
+
+/** The packages of a project itself by name, and where they are. */
+export function packagesOf(tree: Tree): Map<string, string> {
+  return new Workspace(tree).places();
 }
 
 /** Reads JSON, which can have comments and commas where TypeScript allows them. */

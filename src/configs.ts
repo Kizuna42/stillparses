@@ -1,16 +1,23 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { exported, isFile, parse, type Tree } from './bundle.ts';
+import { exported, isFile, packagesOf, parse, type Tree } from './bundle.ts';
 
 /**
  * Adds to the files of a commit what its tsconfig.json files ask for and git does not have: packages, and files that a tool
  * has generated. Without these, nobody knows the aliases in them. What the commit has itself is taken from there.
  */
-export function addConfigs({ root, files, installed }: Tree): void {
+export function addConfigs(tree: Tree): void {
+  const { root, files, installed } = tree;
   let packages: Map<string, string> | undefined;
   // This grows on the way.
   const configs = new Set(files.filter((file) => /(?:^|\/)[jt]sconfig\.json$/.test(file)));
+  const seen = new Set<string>();
   for (const file of configs) {
+    if (!existsSync(join(root, file))) continue;
+    // Links can give a file any number of names.
+    const real = realpathSync(join(root, file));
+    if (seen.has(real)) continue;
+    seen.add(real);
     const config = read<{ extends?: unknown; references?: unknown }>(join(root, file));
     const directory = dirname(file);
     for (const path of texts(config?.extends)) {
@@ -30,7 +37,7 @@ export function addConfigs({ root, files, installed }: Tree): void {
     const names = paths.map((path) => slashed(join(directory, path)));
     const found = names.find((name) => isFile(join(root, name))) ?? names.find((name) => isFile(join(installed, name)));
     if (!found || found.startsWith('../')) return;
-    put(found, (place) => copyFileSync(join(installed, found), place));
+    put(found, (place) => copyFileSync(join(installed, found), place, constants.COPYFILE_EXCL));
     configs.add(found);
   }
 
@@ -41,19 +48,14 @@ export function addConfigs({ root, files, installed }: Tree): void {
     const real = existsSync(source) ? realpathSync(source) : undefined;
     const own = real === undefined ? undefined : slashed(relative(realpathSync(installed), real));
     const isForeign = own !== undefined && /^\.\.(?:\/|$)|(?:^|\/)node_modules\/|^\w:/.test(own);
-    // A package of the workspace can have been somewhere else in this version.
-    const directory = isForeign ? undefined : own !== undefined && manifestOf(own)?.name === name ? own : placeOf(name);
+    // A package of the workspace can have been somewhere else in this version. It can also be linked under another name than its own.
+    const isThere = own !== undefined && existsSync(join(root, own));
+    const directory = isForeign ? undefined : isThere && manifestOf(own)?.name === name ? own : (packages ??= packagesOf(tree)).get(name) ?? (isThere ? own : undefined);
     const target = directory === undefined ? real : join(root, directory);
     if (target !== undefined) put(join(modules, name), (place) => symlinkSync(target, place, 'junction'));
     if (directory === undefined) return;
     const sub = path.slice(name.length + 1);
     for (const one of [sub, ...exported(manifestOf(directory)?.exports, sub ? './' + sub : '.')]) addFile(directory, one, one + '.json', one + '/tsconfig.json');
-  }
-
-  /** Where this version has a package of its own. */
-  function placeOf(name: string): string | undefined {
-    packages ??= new Map(files.filter((file) => /(?:^|\/)package\.json$/.test(file)).reverse().map((file) => [manifestOf(dirname(file))?.name ?? '', dirname(file)]));
-    return packages.get(name);
   }
 
   function manifestOf(directory: string): { name?: string; exports?: unknown } | undefined {
@@ -67,15 +69,15 @@ export function addConfigs({ root, files, installed }: Tree): void {
     return join(here, 'node_modules');
   }
 
-  /** Makes something where nothing is. A link in the commit can lead out of it, and nothing is written there. */
+  /** Makes something where nothing is. A link in the commit can lead out of it, for example into the working tree, and nothing is written there. */
   function put(path: string, make: (place: string) => void): void {
     const place = resolve(root, path);
-    if (existsSync(place)) return;
+    const isFree = (path: string) => !lstatSync(path, { throwIfNoEntry: false });
     let around = dirname(place);
-    while (!existsSync(around)) around = dirname(around);
-    const way = relative(realpathSync(root), realpathSync(around));
-    if (/^\.\.(?:[\\/]|$)/.test(way) || isAbsolute(way)) return;
+    while (isFree(around)) around = dirname(around);
     try {
+      const way = relative(realpathSync(root), realpathSync(around));
+      if (/^\.\.(?:[\\/]|$)/.test(way) || isAbsolute(way) || !isFree(place)) return;
       mkdirSync(dirname(place), { recursive: true });
       make(place);
     } catch {

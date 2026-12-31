@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readdirSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -347,16 +347,30 @@ test('aliases that a tsconfig.json gets from a package or from a file that git i
   assert.ok(['@acme/top', '@corp/tsconfig'].every((name) => existsSync(join(root, 'node_modules', name, 'base.json'))));
 
   // Each version has its own paths, also if the package is somewhere else now, or gone, and whatever the file is called.
-  const others = { changed: extending('@acme/changed/base.json'), commented: extending('@acme/commented/base.jsonc'), gone: extending('@acme/gone/base.json'), moved: extending('@acme/moved/base.json') };
-  const before = { ...shared('changed', paths(here)), ...shared('commented', paths(here), 'base.jsonc'), ...shared('gone', paths(here)), ...shared('moved', paths(here)) };
-  const moving = start(others, before, {}, { 'node_modules/@acme/changed': 'packages/changed', 'node_modules/@acme/commented': 'packages/commented', 'node_modules/@acme/moved': 'tools/moved' });
+  const others = { changed: extending('@acme/changed/base.json'), commented: extending('@acme/commented/base.jsonc'), gone: extending('@acme/gone/base.json'), moved: extending('@acme/moved/base.json'), alias: extending('@acme/alias/base.json') };
+  const before = { ...shared('changed', paths(here)), ...shared('commented', paths(here), 'base.jsonc'), ...shared('gone', paths(here)), ...shared('moved', paths(here)), ...shared('alias', paths(here)), 'packages/alias/package.json': '{"private":true}',
+    // One that only looks like a package of the workspace.
+    'package.json': '{"workspaces":["packages/*"]}', 'examples/gone/package.json': '{"name":"@acme/gone"}', 'examples/gone/base.json': paths(narrow) };
+  const moving = start(others, before, {}, { 'node_modules/@acme/changed': 'packages/changed', 'node_modules/@acme/commented': 'packages/commented', 'node_modules/@acme/moved': 'tools/moved', 'node_modules/@acme/alias': 'packages/alias' });
   put({
     ...Object.fromEntries(Object.keys(others).map((app) => [app + '/src/name.ts', schema + '// Changed\n'])),
-    'packages/changed/base.json': paths(narrow), 'packages/commented/base.jsonc': paths(narrow), 'gone/tsconfig.json': paths(narrow),
+    'packages/changed/base.json': paths(narrow), 'packages/commented/base.jsonc': paths(narrow), 'packages/alias/base.json': paths(narrow), 'gone/tsconfig.json': paths(narrow),
     ...Object.fromEntries(['gone', 'moved'].flatMap((name) => ['package.json', 'base.json'].map((file) => ['packages/' + name + '/' + file, null]))),
     'tools/moved/package.json': '{"name":"@acme/moved"}', 'tools/moved/base.json': paths(narrow),
   }, moving);
   assert.deepEqual(found(moving, '--base', 'main'), every(others));
+
+  // On Windows, git makes files out of links.
+  if (process.platform === 'win32') return;
+  // Nothing is written to where a link in the commit leads, and links that lead in circles come to an end.
+  const linked = repository({ 'src/name.ts': schema, 'src/limits.ts': limit(9), 'shared/a.ts': '', 'tsconfig.json': extending('./base.json'), 'x/tsconfig.json': '{"extends":["./a/b.json","./c/b.json"]}', 'x/b.json': '{"extends":["./a/b.json","./c/b.json"]}' }, {});
+  for (const [name, target] of [['base.json', join(linked, 'shared/base.json')], ['x/a', '.'], ['x/c', '.']] as const) symlinkSync(target, join(linked, name));
+  git(linked, 'add', '-A');
+  git(linked, 'commit', '-qm', 'links');
+  rmSync(join(linked, 'base.json'));
+  put({ 'base.json': paths(here), 'src/name.ts': schema + '// Changed\n' }, linked);
+  run(linked, '--base', 'HEAD');
+  assert.deepEqual(readdirSync(join(linked, 'shared')), ['a.ts']);
 });
 
 test('the result for other programs', () => {
