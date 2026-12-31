@@ -660,7 +660,7 @@ export class Payloads {
     const usual = typeof place.spot?.value === 'string' ? place.spot.value : full;
     const canMake = (length: number) => length > 0 && length <= LONGEST_TEXT;
     // If the rule lets aaaa through, that has been tried with all of these lengths.
-    if (typeof usual === 'string' && /^a+$/.test(usual) && limits.filter(canMake).every((length) => fits('a'.repeat(length)))) return;
+    if (typeof usual === 'string' && /^a+$/.test(usual) && [...(limits.length ? limits : lengths)].filter(canMake).every((length) => fits('a'.repeat(length)))) return;
     const texts: string[] = [];
     for (const text of new Set([usual, full, ...REALISTIC])) if (texts.length < 3 && typeof text === 'string' && text && fits(text)) texts.push(text);
     const inOrder = [...lengths].filter(canMake).sort((a, b) => a - b);

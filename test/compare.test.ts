@@ -1355,6 +1355,10 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(list(500), list(200), ['rejected', 'links[]', '{"links":[' + long + ']}']);
     const both = (most: number) => z.object({ link: text(most) }).and(z.object({ n: z.number().optional() })).refine(({ link }: any) => isLink(link));
     await expect(both(500), both(200), ['rejected', 'link', '{"link":' + long + '}']);
+    // The limit is in the rule, which also has nothing against a short text of any kind.
+    const within = (most: number) => z.object({ link: text(1_000) }).refine(({ link }: any) => /^[a-z]{1,8}$/.test(link) || (link.startsWith('https://') && link.length <= most));
+    const { findings } = await run(within(500), within(200), { constants: ['https://', 500, 501, 499, 200, 201, 199] });
+    assert.deepEqual(findings.map(({ kind, short }) => [kind, short]), [['rejected', '{"link":' + long + '}']]);
   });
 
   test(version + ': a slow rule in code that rejects a text of any other length', async () => {
