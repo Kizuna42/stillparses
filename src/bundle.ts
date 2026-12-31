@@ -12,6 +12,8 @@ export interface Tree {
   root: string;
   /** Its own files, relative to the root. */
   files: string[];
+  /** The other ones of a commit. They are of a kind that is not read, so they are not on the disk. */
+  unread?: ReadonlySet<string>;
   /** The directory whose node_modules to use. Both versions share the installed packages of the working tree. */
   installed: string;
   /** A directory with a node_modules/zod to use instead of the installed one. */
@@ -54,6 +56,8 @@ export interface Bundle {
   available: Set<string>;
   /** What leads to a file of the project of a kind that is not read, such as query.graphql, the way it is imported. */
   present: Set<string>;
+  /** What leads nowhere. In a monorepo, one name can be a file here and a package that is not installed there. */
+  missing: Set<string>;
 }
 
 export interface Zod {
@@ -109,7 +113,7 @@ const OPTIONS = {
  * The entries hand over their schemas when they are loaded, or all files do if "everywhere" is set.
  */
 export async function bundle(tree: Tree, entries: string[], outdir: string, real: ReadonlySet<string>, unfit: Map<string, string>, everywhere = false): Promise<Bundle> {
-  const result: Bundle = { entries: new Set(entries), main: join(outdir, 'main.mjs'), libraries: {}, versions: {}, links: new Map(), imports: new Map(), names: new Map(), broken: new Map(), loose: new Map(), unfit, refused: new Map(), decorated: new Set(), vague: new Set(), zod: new Map(), available: new Set(), present: new Set() };
+  const result: Bundle = { entries: new Set(entries), main: join(outdir, 'main.mjs'), libraries: {}, versions: {}, links: new Map(), imports: new Map(), names: new Map(), broken: new Map(), loose: new Map(), unfit, refused: new Map(), decorated: new Set(), vague: new Set(), zod: new Map(), available: new Set(), present: new Set(), missing: new Set() };
   // One mistake would fail the whole build, so the build is repeated without the file or the import that has it.
   for (;;) {
     const before = { ...result, broken: new Map(result.broken), loose: new Map(result.loose), decorated: new Set(result.decorated), vague: new Set(result.vague) };
@@ -347,7 +351,10 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     if (file && !ignored && !((inside || other) && (OUTPUT.test(file) || !files.has(file)))) return special(importer, file) ?? (!source(file) ? unread() : found.errors.length ? { path: found.path } : undefined);
     if (inside) return special(importer, own(tree, inside)) ?? { path: inside };
     const installed = other ?? ignored ?? (await esbuild.resolve(path, { ...imported, resolveDir: mirrored(resolveDir, !path.startsWith('.')) }));
-    if (!installed.path || installed.external) return standIn(name);
+    if (!installed.path || installed.external) {
+      (workspace.isPresent(path, resolveDir) ? result.present : result.missing).add(name);
+      return standIn(name);
+    }
     const usable = { ...installed, errors: [] };
     // Generated code is often not under version control, and only there in the working tree. Both versions use that.
     const present = own({ ...tree, root: tree.installed }, installed.path);
@@ -652,12 +659,23 @@ class Workspace {
 
   /** Where the tsconfig.json around a directory looks for a name, in this order, and where those that it refers to do. See alias(). */
   aliased(name: string, directory: string): [string[], string[]] {
-    if (!this.#routes.has(directory)) this.#routes.set(directory, this.#routesOf(directory));
-    const { main, others } = this.#routes.get(directory)!;
+    const { main, others } = this.#routesFor(directory);
     const places = main ? [...(main.targets(name)[0] ?? []), ...(main.base ? [join(main.base, name)] : [])] : [];
     // esbuild takes no declarations for code either.
     const isPossible = (path: string) => !/\.d\.[cm]?ts$/.test(path) && this.#has(path);
     return [places.filter(isPossible), others.flatMap(({ targets }) => targets(name).flat()).filter(isPossible)];
+  }
+
+  /** Whether a configuration file leads to a file by a name, also if that is of a kind that is not read. */
+  isPresent(name: string, directory: string): boolean {
+    const { main, others } = this.#routesFor(directory);
+    const places = [main ?? [], others].flat().flatMap(({ base, targets }) => [...targets(name).flat(), ...(base ? [join(base, name)] : [])]);
+    return places.some((path) => isFile(this.#present(path)) || this.#tree.unread?.has(this.#name(path)));
+  }
+
+  #routesFor(directory: string): Routes {
+    if (!this.#routes.has(directory)) this.#routes.set(directory, this.#routesOf(directory));
+    return this.#routes.get(directory)!;
   }
 
   /** The tsconfig.json around a directory, and those that it refers to. */

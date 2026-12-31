@@ -80,7 +80,7 @@ export interface Report {
   submodules: string[];
   /** Packages that are installed. */
   available: Set<string>;
-  /** See Bundle. */
+  /** Files of a kind that is not read, by the names that lead to them, and only to them. */
   present: Set<string>;
   zod: { older: Zod[]; newer: Zod[] };
   /** Set if the project moved to another version of Zod, unless each version of the files that this concerns ran on its own. */
@@ -180,11 +180,13 @@ export async function check(request: Request): Promise<Report> {
   const { tests = [], unread = [], absent = [] } = request.files.newer;
   const say = request.progress ?? (() => {});
   const nothing: ReadonlySet<string> = new Set();
-  const [unfit, available, present] = [new Map<string, string>(), new Set<string>(), new Set<string>()];
+  const [unfit, available, present, missing] = [new Map<string, string>(), new Set<string>(), new Set<string>(), new Set<string>()];
   const compile = async (tree: Tree, some: string[], name: string, real: ReadonlySet<string>) => {
     const compiled = await bundle(tree, some, join(request.work, name), real, unfit, request.packaged);
     for (const name of compiled.available) available.add(name);
-    for (const path of compiled.present) present.add(path);
+    for (const name of compiled.missing) missing.add(name);
+    for (const name of compiled.present) present.add(name);
+    for (const name of missing) present.delete(name);
     return compiled;
   };
 
