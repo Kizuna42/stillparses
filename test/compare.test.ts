@@ -432,6 +432,46 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(z.preprocess((value: unknown) => value, z.object({ name: z.string() })), z.preprocess(trimmed, z.object({ name: z.string() })), ['changed', 'name', '{"name":" "}']);
   });
 
+  test(version + ': a new rule that only fails without the optional fields', async () => {
+    const text = () => z.string().optional();
+    const customer = () => z.object({ type: z.enum(['person', 'company']), vat: text(), taxId: text() });
+    const rule = (c: any) => c.type !== 'company' || c.vat || c.taxId;
+    const lost = async (older: any, newer: any, payload: string) => {
+      const { findings } = await run(older, newer, { constants: ['webhook'] });
+      assert.deepEqual(findings.map(({ kind, path, short }) => [kind, path, short]), [['rejected', '', payload]]);
+    };
+    const company = '{"type":"company"}';
+    await lost(customer(), customer().refine(rule), company);
+    await lost(customer().strict(), customer().strict().refine(rule), company);
+    await lost(customer().optional(), customer().refine(rule).optional(), company);
+    const hook = z.object({ type: z.string(), url: text() });
+    await lost(hook, hook.refine((h: any) => h.type !== 'webhook' || !!h.url), '{"type":"webhook"}');
+    const span = z.object({ allDay: z.boolean(), start: text(), end: text() });
+    await lost(span, span.refine((s: any) => s.allDay || s.start || s.end), '{"allDay":false}');
+    // Something else is around the object, but no other object.
+    const same = (value: unknown) => value;
+    await lost(customer().transform(same), customer().refine(rule).transform(same), company);
+    await lost(z.preprocess(same, customer()), z.preprocess(same, customer().refine(rule)), company);
+    const both = () => customer().and(z.object({ id: z.number() }));
+    await lost(both(), both().refine(rule), '{"id":1,"type":"company"}');
+    await lost(z.union([z.number(), customer()]), z.union([z.number(), customer().refine(rule)]), company);
+    // In a field or a list it is tried on its own.
+    await expect(z.object({ by: customer() }), z.object({ by: customer().refine(rule) }), ['rejected', 'by', `{"by":${company}}`]);
+    await expect(z.array(customer()), z.array(customer().refine(rule)), ['rejected', '[]', `[${company}]`]);
+    await expect(customer().refine(rule), customer().refine((c: any) => rule(c)));
+  });
+
+  test(version + ': an object in a field of another one is not tried both ways as a part of it', async () => {
+    const inner = () => z.object({ a: z.string().optional(), b: z.string().optional(), c: z.string().optional() });
+    const count = async (make: (inner: any) => any) => {
+      const { payloads, findings } = await run(make(inner()), make(inner()).refine((value: any) => value !== 0));
+      assert.deepEqual(findings, []);
+      return payloads;
+    };
+    const [alone, once, twice] = [await count((one) => one), await count((one) => z.object({ one })), await count((one) => z.object({ one: z.object({ one }) }))];
+    assert.ok(once < alone / 2 && twice < alone / 2, [alone, once, twice].join());
+  });
+
   test(version + ': a field that is gone, along with its random default', () =>
     expect(z.object({ id: z.string().default(() => crypto.randomUUID()), n: z.number() }), z.object({ n: z.number() }), ['changed', 'id', '{"n":1}', /^was ".{36}", is now missing$/]));
 

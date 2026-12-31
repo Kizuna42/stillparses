@@ -462,7 +462,9 @@ export class Payloads {
         }
         if (isPlain(full)) yield* this.#objects(model, other, full, place);
         // Only the outermost object is worth trying both ways: deeper down the number of payloads would double each time.
-        if (outer.around.length === 0 && isPlain(small)) yield* this.#objects(model, other, small, place);
+        // It can have a rule, a transform, another option or the like around it. In a search that would only take time.
+        const isOutermost = !place.searching && outer.around.every(({ kind }) => ['wrap', 'pipe', 'both', 'union'].includes(kind));
+        if (isOutermost && isPlain(small)) yield* this.#objects(model, other, small, place);
         break;
       }
       case 'array':
