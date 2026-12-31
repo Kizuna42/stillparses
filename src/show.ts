@@ -28,7 +28,7 @@ export function show(value: unknown, shorten = false, isNumbered = true): string
       if (shorten && inner.length > 20) return '[' + inner.slice(0, 2).map(text).join(',') + ',… ' + inner.length.toLocaleString('en') + ' items]';
       return '[' + inner.map(text).join(',') + ']';
     }
-    if (inner instanceof Date) return Number.isNaN(+inner) ? 'new Date(NaN)' : 'new Date(' + JSON.stringify(inner.toISOString()) + ')';
+    if (inner instanceof Date) return dateOf(inner);
     if (inner instanceof Map) return 'new Map(' + text([...inner]) + ')';
     if (inner instanceof Set) return 'new Set(' + text([...inner]) + ')';
     if (inner instanceof RegExp) return String(inner);
@@ -53,6 +53,19 @@ export function remade(code: string): unknown[] {
   } catch {
     return [];
   }
+}
+
+/** A class that extends Date may have methods of the same name that give something else, or that throw. */
+function dateOf(value: Date): string {
+  const { getTime, toISOString } = Date.prototype;
+  let time: string;
+  try {
+    time = Number.isNaN(getTime.call(value)) ? '' : toISOString.call(value);
+  } catch {
+    // A Proxy around a date, say. Only its own methods work.
+    time = Number.isNaN(+value) ? '' : value.toISOString();
+  }
+  return time ? 'new Date(' + JSON.stringify(time) + ')' : 'new Date(NaN)';
 }
 
 /** What an object says of itself, if that is more than its class. */

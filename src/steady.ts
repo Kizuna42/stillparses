@@ -8,19 +8,19 @@ import { breathe } from './stand-in.ts';
 
 /** When the clock stands still: early today. A rule such as "not in the past" then says the same as it does outside. */
 export const TODAY = Math.floor(Date.now() / 86_400_000) * 86_400_000;
+/** The same for every seed. It stands still, so both versions see the same time, however often they ask for it. */
+const NOW = TODAY + 1;
 let state = 1;
-let now = TODAY;
 let asked = false;
 
-/** Starts the sequence again, at the same time as before. Another seed gives other values, which shows what depends on them. */
+/** Starts the sequence again. Another seed gives other random numbers, which shows what depends on them. */
 export function restart(seed = 1): void {
   state = seed;
-  now = TODAY + seed;
   asked = false;
   breathe();
 }
 
-/** Whether anything has asked for a random number or for the time since then. */
+/** Whether anything has asked for a random number since then. */
 export function isByChance(): boolean {
   return asked;
 }
@@ -43,14 +43,14 @@ function uuid(): crypto.UUID {
 }
 
 function time(): number {
-  asked = true;
-  return now;
+  return NOW;
 }
 
 export function install(): void {
   const Real = Date;
   globalThis.Date = new Proxy(Real, {
-    construct: (target, args) => (args.length ? new target(...(args as [number])) : new target(time())),
+    // The class that was called may be one that extends Date, and it has methods of its own.
+    construct: (target, args, called) => Reflect.construct(target, args.length ? args : [time()], called),
     apply: () => new Real(time()).toString(),
     get: (target, key) => (key === 'now' ? time : Reflect.get(target, key)),
   });

@@ -29,7 +29,7 @@ export interface Finding {
 }
 
 export interface Comparison {
-  /** The definitions are the same and hold no code, so there was nothing to try. */
+  /** The definitions are the same and hold no code, so there was nothing to try. The payloads that were given are left to count(). */
   same: boolean;
   /** Payloads tried on the schema or on a part of it. A part that several schemas share counts for the first one. */
   payloads: number;
@@ -75,7 +75,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
   forget();
   const readers = zod.map((version) => new Reader(version)) as [Reader, Reader];
   const versions = [readers[0].read(older), readers[1].read(newer)] as const;
-  if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [] };
+  if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: recorded.length > 0, hollow: false, rejected: [], beyond: [] };
   // Reading a definition sets a watch on its rules, so all of it comes before the first payload.
   versions.forEach((model) => fingerprint(model));
   touched.clear();
@@ -113,6 +113,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
 
   let findings: Finding[] = [];
   const until = clock() + 3_000;
+  const budget = { left: 1_000 };
   for (const [signature, known] of found) {
     const { values, recorded } = known;
     const shows = async (payload: unknown) => (await look(...versions, payload, { recorded })).notes.get(signature);
@@ -122,7 +123,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
       const { late, notes } = await look(...versions, payload, { seed, recorded });
       return !late && !notes.has(signature);
     };
-    if ((await isGone(1)) || (await isGone(2)) || (await isRandom(versions[0], payload, note))) continue;
+    if ((await isGone(1)) || (await isGone(2)) || (await isRandom(...versions, payload, note, budget))) continue;
     findings.push({
       kind: note.kind,
       path: visible(showPath(note.path)),
@@ -149,6 +150,27 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     rejected,
     beyond: [...payloads.beyond],
   };
+}
+
+/**
+ * How many recorded payloads a schema accepts. For one that is the same in both versions, there is nothing else to find out
+ * about them. The end of the time is one of performance.now().
+ */
+export async function count(schema: Schema, payloads: unknown[], until: number, zod = ''): Promise<Pick<Comparison, 'recorded' | 'stopped'>> {
+  forget();
+  const model = new Reader(zod).read(schema);
+  const [seen, missed] = [new Set<string>(), misses()];
+  let [recorded, stopped] = [0, false];
+  for (const payload of payloads) {
+    if (performance.now() > until) return { recorded, stopped: true };
+    try {
+      if (isNew(seen, show(payload)) && (await look(model, model, payload, { recorded: true })).accepted) recorded++;
+    } catch {
+      // One with thousands of lists in each other is too much for the stack.
+      stopped = true;
+    }
+  }
+  return { recorded, stopped: stopped || misses() !== missed };
 }
 
 /** Puts a message on one line. Other spaces stay, as they may be in a value that it quotes. */
