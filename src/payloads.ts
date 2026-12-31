@@ -10,7 +10,7 @@ import { rowOf, type Row } from './rows.ts';
 import { equal, fingerprint } from './same.ts';
 import { EACH, isJson, made, show } from './show.ts';
 import { touched } from './stand-in.ts';
-import { HUGE, LONGEST, REALISTIC, resized } from './strings.ts';
+import { HUGE, LONGEST, plainText, REALISTIC, resized } from './strings.ts';
 import { takeTurns } from './turns.ts';
 import { accepts, along, at, complaints, facing, ignores, inside, isPlain, keeps, like, opposite, prune, set, STRANGER, unwrap } from './walk.ts';
 
@@ -113,6 +113,10 @@ interface Place {
   made: boolean;
   /** What comes after everything else, so that nothing is lost for it if the time runs out. */
   later: Generator<unknown>[];
+  /** What is around this value: an ordinary value for each schema, and the keys on the way. */
+  trail: unknown[];
+  /** Huge texts and lists that were tried, along with their trails. The other version often has the same numbers and values. */
+  tried: Set<string>;
   /** The outermost schema with a function that sees this value, and an ordinary value for it. */
   judge?: { model: Model; value: unknown };
 }
@@ -194,7 +198,8 @@ export class Payloads {
     for (const { value } of part.telling.values()) yield value;
     if (!part.waits) return;
     let left = this.#most;
-    for (const value of takeTurns([this.values(older, newer), this.values(newer, older, true)])) {
+    const tried = new Set<string>();
+    for (const value of takeTurns([this.values(older, newer, false, [], tried), this.values(newer, older, true, [], tried)])) {
       if (left-- <= 0 || clock() > this.#until) {
         this.stopped = true;
         return;
@@ -205,8 +210,8 @@ export class Payloads {
   }
 
   /** All payloads for one version of a schema. */
-  *values(model: Model, other?: Model, flipped = false, mentioned: unknown[] = []): Generator<unknown> {
-    const place = start(flipped, mentioned);
+  *values(model: Model, other?: Model, flipped = false, mentioned: unknown[] = [], tried?: Set<string>): Generator<unknown> {
+    const place = start(flipped, mentioned, tried);
     yield* this.#vary(model, other, place);
     yield* takeTurns(place.later);
   }
@@ -278,7 +283,8 @@ export class Payloads {
     touched.clear();
     const seen = new Set<string>();
     const pair = pairOf(older, newer);
-    for (const value of takeTurns([this.values(older, newer, false, mentioned), this.values(newer, older, true, mentioned)])) {
+    const tried = new Set<string>();
+    for (const value of takeTurns([this.values(older, newer, false, mentioned, tried), this.values(newer, older, true, mentioned, tried)])) {
       if (this.tried >= part.most || clock() > part.until) {
         part.stopped = true;
         break;
@@ -501,6 +507,7 @@ export class Payloads {
     const full = this.ordinary(model, other, 'full', outer);
     if (other && !place.searching && !place.made && !accepts(model, full) && isNews(model, other)) this.hollow = true;
     if (model.functions.length) place.judge ??= { model, value: full };
+    place.trail = [...place.trail, full];
     yield full;
     if (!outer.watched && this.#settled(model, other)) return;
 
@@ -541,7 +548,7 @@ export class Payloads {
         const its = inside(other, EACH, like(model));
         const item = this.ordinary(model.item(), its, 'full', place);
         const lengths = [0, 1, 2, ...model.sizes.flatMap((limit) => [limit - 1, limit, limit + 1]), ...counts(place, MANY)];
-        const more = this.#more(place, item);
+        const more = this.#more(model, other, place, item);
         let longest = 0;
         for (const length of lengths) {
           if (length < 0 || !isPossible(length, item)) continue;
@@ -582,7 +589,7 @@ export class Payloads {
         yield full.slice(0, -1);
         yield [...full, 'a'];
         for (const [index, inner] of model.items.entries()) {
-          if (index < full.length) for (const value of this.#explore(inner(), inside(other, index, like(model)), place)) yield full.with(index, value);
+          if (index < full.length) for (const value of this.#explore(inner(), inside(other, index, like(model)), { ...place, trail: [...place.trail, index] })) yield full.with(index, value);
         }
         if (model.rest) {
           const its = inside(other, model.items.length, like(model));
@@ -611,7 +618,7 @@ export class Payloads {
         for (const key of this.#vary(model.key(), undefined, place)) {
           if (isKey(key) || kind === 'map') yield collect(kind, [[key, item]]);
         }
-        for (const length of this.#more(place, item)) yield withKeys(length);
+        for (const length of this.#more(model, other, place, item)) yield withKeys(length);
         break;
       }
       case 'union':
@@ -654,17 +661,26 @@ export class Payloads {
   /** Texts that are only that long because some code mentions the number. They come last, as most numbers are no length. */
   *#huge(model: Model, other: Model | undefined, place: Place): Generator<string> {
     const huge = place.searching ? [] : between(place, HUGE, LONGEST);
-    const fits = (length: number) => this.#fitting(['a'.repeat(length)], model, other).length > 0;
+    const fits = (length: number) => this.#fitting([plainText(length)], model, other).length > 0;
     // Each of these takes its time, so shorter ones tell whether there is any use in it.
     if (!huge.length || ![PROBE, ...(model.kind === 'leaf' ? model.lengths ?? [] : []), ...counts(place, HUGE)].some((length) => length <= HUGE && fits(length))) return;
-    for (const { length, limit } of huge) if (fits(length) && this.#hasRoom(length, limit)) yield 'a'.repeat(length);
+    const isNews = this.#isFirst(model, other, place);
+    for (const { length, limit } of huge) if (fits(length) && isNews(length) && this.#hasRoom(length, limit)) yield plainText(length);
   }
 
   /** The same for the number of items in a list. */
-  #more(place: Place, item: unknown): number[] {
-    if (place.searching) return [];
-    const size = show(item).length + ITEM;
-    return between(place, MANY, MOST_ITEMS).filter(({ length, limit }) => this.#hasRoom(isPossible(length, item) ? length * size : Infinity, limit)).map(({ length }) => length);
+  #more(model: Model, other: Model | undefined, place: Place, item: unknown): number[] {
+    const more = place.searching ? [] : between(place, MANY, MOST_ITEMS);
+    if (!more.length) return [];
+    const isNews = this.#isFirst(model, other, place);
+    const size = show(item).length * 40 + ITEM;
+    return more.filter(({ length, limit }) => isNews(length) && this.#hasRoom(isPossible(length, item) ? length * size : Infinity, limit)).map(({ length }) => length);
+  }
+
+  /** Whether a length is tried for the first time in some place. */
+  #isFirst(model: Model, other: Model | undefined, { trail, tried }: Place): (length: number) => boolean {
+    const print = hash('sha1', [...[model, other].map((one) => (one ? fingerprint(one) : '')).sort(), ...trail.map((value) => show(value, true))].join('\n'));
+    return (length) => tried.size < tried.add(print + length).size;
   }
 
   /** Whether there is still room for something with so many characters. If not, the number is listed. */
@@ -687,7 +703,7 @@ export class Payloads {
     // A rule that takes its time may reject all of these, and then nobody else gets to look at the clock.
     const isLate = () => clock() > (outer?.until ?? this.#until) && ((outer ?? this).stopped = true);
     const fits = (text: string) => !isLate() && this.#fitting([text], model, other).length > 0;
-    const canMake = (length: number) => length > 0 && length <= (place.searching ? HUGE : LONGEST);
+    const canMake = (length: number) => length > 0 && (length <= (place.searching ? HUGE : LONGEST) || huge.has(length));
     // If the rule lets aaaa through, that has been tried with all of these lengths.
     if (typeof full === 'string' && /^a+$/.test(full) && inner.lengths.filter(canMake).every((length) => fits('a'.repeat(length)))) return;
     const texts: string[] = [];
@@ -733,7 +749,7 @@ export class Payloads {
     const fields = all.filter((field) => place.watched || !this.#settled(field.model, field.other)).sort((a, b) => +same(a) - +same(b));
     for (const { key } of fields) yield replace(base, key, undefined);
 
-    const values = fields.map((field) => this.#field(field, base, other, place));
+    const values = fields.map((field) => this.#field(field, base, model, other, place));
     if (!place.refined) {
       yield* takeTurns(values);
       if (other) yield* this.#gone(fields.filter((field) => !field.other && ignores(other, field.key) && keeps(other, field.key)), base, place);
@@ -816,17 +832,19 @@ export class Payloads {
     }
   }
 
-  *#field(field: Field, base: Record<string, unknown>, other: Model | undefined, place: Place): Generator<unknown> {
+  *#field(field: Field, base: Record<string, unknown>, outer: Model, other: Model | undefined, place: Place): Generator<unknown> {
     const { key, few } = field;
+    const here = { ...place, trail: [...place.trail, base, key] };
     // A rule may ask for the same value twice, say for a new password.
     const twins = place.refined && typeof base[key] === 'string' ? Object.keys(base).filter((one) => one !== key && base[one] === base[key]) : [];
     // If the other version drops or rejects the key anyway, one value is enough. For one that keeps it, see #gone().
     const pointless = !place.watched && !field.other && ignores(other, key);
-    for (const value of pointless ? [this.ordinary(field.model, undefined, 'full', place)] : this.#explore(field.model, field.other, place)) {
+    for (const value of pointless ? [this.ordinary(field.model, undefined, 'full', place)] : this.#explore(field.model, field.other, here)) {
       yield replace(base, key, value);
-      if (typeof value === 'string' && value.length > HUGE) continue;
-      if (twins.length) yield [key, ...twins].reduce((copy, one) => replace(copy, one, value), base);
-      if (place.refined && few.length < 6 && accepts(field.model, value) && !few.some((one) => show(one) === show(value))) few.push(value);
+      const isHuge = typeof value === 'string' && value.length > HUGE;
+      // With a huge text in all of these fields a payload takes its time, and is only needed if one alone will not do.
+      if (twins.length && !(isHuge && this.#fitting([replace(base, key, value)], outer, other).length)) yield [key, ...twins].reduce((copy, one) => replace(copy, one, value), base);
+      if (place.refined && !isHuge && few.length < 6 && accepts(field.model, value) && !few.some((one) => show(one) === show(value))) few.push(value);
     }
   }
 
@@ -893,12 +911,13 @@ export class Payloads {
   /** Some values that all differ, as the items of a set and the keys of a record have to. */
   #distinct(model: Model, first: unknown[], length: number, place: Place, isFit = (_: unknown): boolean => true): unknown[] {
     const values = new Map(first.map((value) => [show(value), value]));
+    const most = Math.max(LONG, ...first.map(longest));
     const numbered = Array.from({ length: values.size < length ? length : 0 }, (_, index) => ['a' + index, index]).flat();
     for (const some of [this.#vary(model, undefined, place), numbered]) {
       for (const value of some) {
         if (values.size >= length) break;
-        // One that is huge would be in every payload from here on.
-        if (longest(value) <= HUGE && isFit(value) && accepts(model, value)) values.set(show(value), value);
+        // A payload with a long text only gets so much time, and one like that would be in all of them. So it has to be necessary.
+        if (longest(value) <= most && isFit(value) && accepts(model, value)) values.set(show(value), value);
       }
     }
     if (values.size < length && first.length && length * (show(first[0]).length + 100) <= LATE) {
@@ -924,8 +943,8 @@ function* chained<T>(generators: Generator<T>[]): Generator<T> {
   for (const generator of generators) yield* generator;
 }
 
-function start(flipped: boolean, mentioned: unknown[] = []): Place {
-  return { around: [], constants: [], mentioned, refined: false, watched: false, searching: false, flipped, made: false, later: [] };
+function start(flipped: boolean, mentioned: unknown[] = [], tried = new Set<string>()): Place {
+  return { around: [], constants: [], mentioned, refined: false, watched: false, searching: false, flipped, made: false, later: [], trail: [], tried };
 }
 
 function isLong(value: unknown): boolean {
@@ -1016,8 +1035,10 @@ function written(place: Place): string[] {
  */
 function between(place: Place, least: number, most: number): { length: number; limit: number }[] {
   const all = new Set(counts(place, most + 1));
-  const some = [...all].filter((one) => one > least && !(all.has(one + 1) && all.has(one + 2)));
-  return some.map((length) => ({ length, limit: all.has(length - 1) && all.has(length - 2) ? length - 1 : length }));
+  // With 2,000,002 next to them there is another limit, and then each of them counts.
+  const isMiddle = (one: number) => [-1, 0, 1].every((step) => all.has(one + step)) && ![-2, 2].some((step) => all.has(one + step));
+  const some = [...all].filter((one) => one > least && !isMiddle(one + 1));
+  return some.map((length) => ({ length, limit: isMiddle(length - 1) ? length - 1 : length }));
 }
 
 /** The longest text and the longest list to make for every number in some code, and the longest list to make for a few. */
@@ -1028,7 +1049,7 @@ const MOST_ITEMS = 10_000;
 /** See #room. This many take about two seconds. */
 const ROOM = 1_000_000_000;
 
-/** An item of a list takes as long as this many characters, and what is in it comes on top. */
+/** An item of a list takes as long as this many characters of a text, and each character in it as long as forty. */
 const ITEM = 300;
 
 /** A length that many rules let through, also if they ask for a multiple of something. */

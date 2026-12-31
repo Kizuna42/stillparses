@@ -92,10 +92,12 @@ export function stringValues(rules: StringRules): unknown[] {
   const [head, tail] = [[...rules.starts, ...rules.parts].join(''), rules.ends.join('')];
   const parts = head + tail;
   if (parts) values.push(parts, `${parts}a`, `a${parts}`, `a${parts}a`, parts.toUpperCase());
-  const lengths = [...limits].flatMap((limit) => [limit, limit + 1, limit - 1]).filter((length) => length >= 0 && length <= LONGEST);
+  // Some of these formats only have texts of four characters, and of eight, and so on.
+  const next = (limit: number) => (rules.formats.some((format) => format.startsWith('base64')) ? [limit + 4 - (limit % 4)] : []);
+  const lengths = [...limits].flatMap((limit) => [limit, limit + 1, limit - 1, ...next(limit)]).filter((length) => length >= 0 && length <= LONGEST);
   const { resize, one } = resizing(patterns, valid, lengths.filter((length) => length > 0));
   for (const length of lengths) {
-    if (length <= HUGE) values.push('a'.repeat(length));
+    values.push(plainText(length));
     if (parts && length > parts.length) values.push(parts + 'a'.repeat(length - parts.length), 'a'.repeat(length - parts.length) + parts);
     if (head && tail && length > parts.length) values.push(head + 'a'.repeat(length - parts.length) + tail);
     values.push(...(length <= HUGE ? resize(length) : one(length)));
@@ -169,9 +171,12 @@ interface Ways {
 /** The same field is in many schemas, and an expression that is too slow should be so only once. */
 const known = new Map<string, Ways>();
 
+/** Formats for which Zod 3 has no pattern to try, and an example that can be made longer at its end. The first example does for the others. */
+const GROWING = new Set(['03:04:05.678', '\u{2764}\u{fe0f}']);
+
 /**
- * Resizes all texts to one of the lengths. Without an answer in time, their ends are repeated or cut off. "one" makes as few
- * texts as it can, which are aaaa or the first of the others that fits. If that is not known, it makes one of each.
+ * Resizes all texts to one of the lengths. Without an answer in time, their ends are repeated or cut off. "one" only makes
+ * the first that fits, and none if aaaa does, as that is tried anyway.
  */
 function resizing(patterns: RegExp[], texts: string[], lengths: number[]): { resize: (length: number) => string[]; one: (length: number) => string[] } {
   const key = JSON.stringify([patterns.map(String), texts, lengths]);
@@ -186,21 +191,43 @@ function resizing(patterns: RegExp[], texts: string[], lengths: number[]): { res
           const way = wayFor(text, length, fits);
           ways.set(length + ' ' + text, way);
           if (length <= HUGE || picks.has(length)) continue;
-          const at = [...plain(text, trialOf(text, length)), ...way(text, trialOf(text, length))].findIndex(fits);
-          if (at >= 0) picks.set(length, (_, length) => [...plain(text, length), ...way(text, length)].slice(at, at + 1));
+          const trial = trialOf(text, length);
+          const at = way(text, trial).findIndex(fits);
+          if (fits('a'.repeat(trial))) picks.set(length, () => []);
+          else if (at >= 0) picks.set(length, (_, length) => way(text, length).slice(at, at + 1));
         }
       }
     });
   }
   const { ways, picks } = found;
-  const each = (length: number) => (lengths.includes(length) ? texts.map((text) => (ways.get(length + ' ' + text) ?? atEnds)(text, length)) : []);
+  const resize = (text: string, length: number) => (ways.get(length + ' ' + text) ?? atEnds)(text, length);
+  const growing = texts.find((text) => GROWING.has(text)) ?? texts[0];
   return {
-    resize: (length) => each(length).flat(),
-    one: (length) => picks.get(length)?.('', length) ?? ['a'.repeat(length), ...(each(length)[0] ?? []).slice(0, 1)],
+    resize: (length) => (lengths.includes(length) ? texts.flatMap((text) => resize(text, length)) : []),
+    one: (length) => picks.get(length)?.('', length) ?? (growing === undefined ? [] : resize(growing, length).slice(0, 1)),
   };
 }
 
-const plain: Way = (_, length) => ['a'.repeat(length)];
+/** The ones that were asked for last. Many fields have the same limit, and with a text of its own for each the memory fills up. */
+const plainTexts = new Map<number, string>();
+
+export function plainText(length: number): string {
+  if (length <= HUGE) return 'a'.repeat(length);
+  const text = plainTexts.get(length) ?? 'a'.repeat(length);
+  plainTexts.delete(length);
+  plainTexts.set(length, text);
+  let size = 0;
+  for (const kept of plainTexts.keys()) size += kept;
+  for (const kept of plainTexts.keys()) {
+    if (size <= KEPT) break;
+    plainTexts.delete(kept);
+    size -= kept;
+  }
+  return text;
+}
+
+/** Characters in all of these. */
+const KEPT = 50_000_000;
 
 /** What a text ends or begins with is repeated, as that is most likely to be allowed. */
 const atEnds: Way = (text, length) => {

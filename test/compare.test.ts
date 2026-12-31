@@ -320,6 +320,17 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
       const { findings } = await run(limited(z.string().max(5_000_000)), limited(z.string().max(2_000_000)), { constants: ['data:'] });
       assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['rejected', '']]);
     }
+    for (const limited of [(text: any) => text.base64(), (text: any) => text.base64url(), (text: any) => text.emoji(), (text: any) => text.time?.() ?? text]) {
+      const { findings } = await run(limited(z.string().max(5_000_000)), limited(z.string().max(2_000_000)));
+      assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['rejected', '']]);
+    }
+    // Here it has to be aaaa, although the pattern does not allow that.
+    const prefixed = (most: number) => z.string().transform((text: string) => 'data:' + text).pipe(z.string().regex(/^data:[a-z]*$/).max(most));
+    await expect(prefixed(5_000_000), prefixed(2_000_000), ['rejected', '', '"a".repeat(1999996)']);
+    // Neither field can have the text without the other one.
+    const signUp = (most: number) => z.object({ password: z.string().max(most), repeated: z.string().max(most) }).refine((user: any) => user.password === user.repeated);
+    const twice = await run(signUp(5_000_000), signUp(2_000_000));
+    assert.deepEqual(twice.findings.map(({ kind, path }) => [kind, path]), [['rejected', 'password'], ['rejected', 'repeated']]);
     const { findings: [longer] } = await run(png.min(2_000_000), png.min(5_000_000));
     assert.equal(longer?.kind, 'rejected');
     const { findings, beyond } = await run(png.max(50_000_000), png.max(30_000_000));
@@ -341,6 +352,9 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await rejected(list.refine((ids: string[]) => ids.length <= 5_000), list.refine((ids: string[]) => ids.length <= 2_000), items, 'Array(2001).fill("a")');
     await rejected(list, list.refine((ids: string[]) => ids.length <= 5_000), [5_000], 'Array(5001).fill("a")');
     await rejected(list, list.refine((ids: string[]) => ids.length <= 1_000), [1_000], 'Array(1001).fill("a")');
+    // Two limits next to each other.
+    await rejected(text.refine((text: string) => text.length < 2_000_001), text.refine((text: string) => text.length < 2_000_000), [2_000_001, 2_000_000], '"a".repeat(2000000)');
+    await rejected(list.refine((ids: string[]) => ids.length < 2_001), list.refine((ids: string[]) => ids.length < 2_000), [2_001, 2_000], 'Array(2000).fill("a")');
     const post = z.object({ name: text, body: text, tags: list });
     await rejected(post.refine((post: any) => post.body.length <= 5_000_000), post.refine((post: any) => post.body.length <= 2_000_000), texts, '{"name":"a","body":"a".repeat(2000001),"tags":[]}');
     const few = (post: any, context: any) => void (post.tags.length > 2_000 && context.addIssue({ code: 'custom', path: ['tags'], message: 'Too many' }));
