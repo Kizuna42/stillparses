@@ -28,7 +28,7 @@ export function show(value: unknown, shorten = false, isNumbered = true): string
       if (shorten && inner.length > 20) return '[' + inner.slice(0, 2).map(text).join(',') + ',… ' + inner.length.toLocaleString('en') + ' items]';
       return '[' + inner.map(text).join(',') + ']';
     }
-    if (inner instanceof Date) return Number.isNaN(+inner) ? 'new Date(NaN)' : 'new Date(' + JSON.stringify(inner.toISOString()) + ')';
+    if (inner instanceof Date) return dateOf(inner);
     if (inner instanceof Map) return 'new Map(' + text([...inner]) + ')';
     if (inner instanceof Set) return 'new Set(' + text([...inner]) + ')';
     if (inner instanceof RegExp) return String(inner);
@@ -55,6 +55,19 @@ export function remade(code: string): unknown[] {
   }
 }
 
+/** A class that extends Date may have methods of the same name that give something else, or that throw. */
+function dateOf(value: Date): string {
+  const { getTime, toISOString } = Date.prototype;
+  let time: string;
+  try {
+    time = Number.isNaN(getTime.call(value)) ? '' : toISOString.call(value);
+  } catch {
+    // A Proxy around a date, say. Only its own methods work.
+    time = Number.isNaN(+value) ? '' : value.toISOString();
+  }
+  return time ? 'new Date(' + JSON.stringify(time) + ')' : 'new Date(NaN)';
+}
+
 /** What an object says of itself, if that is more than its class. */
 function textOf(value: object): string | undefined {
   try {
@@ -73,7 +86,7 @@ export function visible(text: string): string {
 const UNSEEN = /[\0-\x1f\x7f-\xa0\xad\u{61c}\u{180e}\u{2000}-\u{200f}\u{2028}-\u{202f}\u{205f}-\u{206f}\u{3000}\u{feff}\u{fff0}-\u{ffff}]/gu;
 
 /** Whether JSON.stringify() keeps all of a value. It is much faster than the function above. */
-function isJson(value: unknown): boolean {
+export function isJson(value: unknown): boolean {
   if (typeof value === 'string' || typeof value === 'boolean' || value === null) return true;
   if (typeof value === 'number') return Number.isFinite(value) && !Object.is(value, -0);
   if (typeof value !== 'object') return false;

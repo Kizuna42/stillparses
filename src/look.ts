@@ -24,6 +24,8 @@ export interface Note {
   reason: string;
   /** The value, if it was one of the choices and is not any more. The type of the value, if that is wrong. */
   value: string | undefined;
+  /** For a rejection, which rule it comes from. See ruleOf(). */
+  rule?: () => string | undefined;
   /** What a function says, which can quote the payload, and the signature without that. */
   said?: { message: string; by: string } | undefined;
   /** The old version asked for a random number, so another look may show something else. */
@@ -129,12 +131,48 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
         there,
         reason: explained(issue.message),
         value: CHOICE.test(code) ? (isListed(written.length ? written.at(-1)!.inner : writer) ? show(there, true) : undefined) : code === 'invalid_type' && isPlace ? typeOf(there) : undefined,
+        rule: () => ruleOf(issue),
         open: isOpen([writer, written]) || (isAboutKey(place.at(-1), at(payload, place), steps.at(-1)) && doubtsOf(keysOf(written.at(-1))).some(isRaised)),
         said: isSaid ? { message: issue.message, by } : undefined,
       });
     }
   }
   return { accepted: before.ok, notes };
+}
+
+/** What an issue has that depends on the payload, or that is given elsewhere. */
+const NOT_RULE = new Set('path message input received keys there fatal unionErrors errors issues'.split(' '));
+
+/** Issues of Zod 3 that do not have everything the rule goes by, such as the pattern or the version of an address. */
+const VAGUE = /^(?:regex|ip|cidr|datetime|time|jwt)$/;
+
+/**
+ * Describes the rule behind an issue, so that two of them can be told apart even if their messages are the same. There is
+ * no description if the issue does not say everything about the rule, or if only a function knows what it wants.
+ */
+function ruleOf(issue: Issue): string | undefined {
+  try {
+    return described(issue);
+  } catch {
+    // A transform can add an issue of any shape.
+    return undefined;
+  }
+}
+
+function described(issue: Issue): string | undefined {
+  const { code, path, rule, validation, unionErrors, errors, issues } = issue;
+  if (rule !== undefined || code === 'custom' || code === 'threw' || VAGUE.test(String(validation))) return undefined;
+  // Zod 4 says which format it is, but only a pattern, a prefix or a suffix says all about it.
+  if (code === 'invalid_format' && (issue.includes !== undefined || !(issue.pattern ?? issue.prefix ?? issue.suffix))) return undefined;
+  // What the options of a union say, or the key of a record. In Zod 3, their paths begin at the payload.
+  const nested = [
+    ...((unionErrors as { issues: Issue[] }[] | undefined)?.map((one) => one.issues.map((inner) => ({ ...inner, path: inner.path.slice(path.length) }))) ?? []),
+    ...((errors as Issue[][] | undefined) ?? []),
+    ...(issues ? [issues as Issue[]] : []),
+  ].map((some) => some.map((one) => [one.path.map(String), described(one)] as const));
+  if ((code === 'invalid_union' && !nested.length) || nested.flat().some(([, one]) => one === undefined)) return undefined;
+  const own = Object.entries(issue).filter(([key, value]) => !NOT_RULE.has(key) && value !== undefined).sort(([a], [b]) => (a < b ? -1 : 1));
+  return show([Object.fromEntries(own), nested]);
 }
 
 /** Whether a schema gives all the values that it accepts. */
