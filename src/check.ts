@@ -91,7 +91,7 @@ export const TEST = new RegExp([
 ].join('|'));
 
 /** An import of Zod, something that is called on it, and methods that hardly anything else has. */
-const LIKELY = /from\s*['"](?:zod|@zod\/mini|@hono\/zod-openapi|zod-openapi|drizzle-zod)['"/]|require\(\s*['"]zod|\b[zZ](?:od)?\s*\.\s*(?:(?:coerce|iso)\s*\.\s*)?\w+\s*\(|\.(?:extend|safeExtend|merge|pick|omit|partial|deepPartial|superRefine|safeParse|strictObject)\s*\(/;
+const LIKELY = /from\s*['"](?:zod|@zod\/mini|@hono\/zod-openapi|zod-openapi|drizzle-zod)['"/]|require\(\s*['"]zod|\b[zZ](?:od)?\s*\.\s*(?:(?:coerce|iso)\s*\.\s*)?\w+(?:<[^]{0,2000}?(?<!=)>)?\s*\(|\.(?:extend|safeExtend|merge|pick|omit|partial|deepPartial|superRefine|safeParse|strictObject)\s*\(/;
 
 /**
  * Other methods that make a schema out of the one that they are called on. Anything may have methods of these names, so they
@@ -103,7 +103,7 @@ const DERIVED = new RegExp('\\.\\s*(?:' + DERIVING + '|catch|includes|normalize)
 // The limits keep a file with a very long line from taking forever.
 const [NAME, DOT, FIELD] = ['(?<![\\w$.])([A-Za-z_$][\\w$]*)', '[\\s!?]*\\.\\s*', '\\s*(?:\\?\\.\\s*)?\\[[^\\]]{0,200}\\]'];
 const ROOTS = [
-  new RegExp(NAME + '(?:' + DOT + '[\\w$]+(?:\\(\\s*\\))?|' + FIELD + ')*?' + DOT + '(?:(?:' + DERIVING + ')\\s*(?:<[^()]{0,300}>\\s*)?\\(|(?:includes|normalize)\\s*\\(\\s*[\'"`)])', 'g'),
+  new RegExp(NAME + '(?:' + DOT + '[\\w$]+(?:\\(\\s*\\))?|' + FIELD + ')*?' + DOT + '(?:(?:' + DERIVING + ')(?:<[^]{0,2000}?(?<!=)>)?\\s*\\(|(?:includes|normalize)\\s*\\(\\s*[\'"`)])', 'g'),
   new RegExp(NAME + '(?:' + DOT + '[\\w$]+|' + FIELD + ')*?' + DOT + 'catch\\s*\\(', 'g'),
 ];
 const IMPORTED = /\bimport\b([^'"();]*?)\bfrom\b(?:\s*['"]([^'"\n]*))?|\b(?:const|let|var)\b([^=;]*?)=\s*(?:await\s+import|require)\s*\((?:\s*['"]([^'"\n]*))?/g;

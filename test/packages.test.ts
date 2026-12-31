@@ -44,6 +44,8 @@ export const User = z.object({ name: z.string(), age: z.number() });
     line: ["import { User } from './base';\nexport const Page = User\n  // Same rule as in the user's form\n  .refine((user) => user.age >= _);", '18', '21'],
     block: ["import { User /* it's a person */ } from './base';\nexport const Page = User /* 'as is' */ .refine((user) => user.age >= _);", '18', '21'],
     typed: ["import { User } from './base';\nexport const Page = User.transform<string>((user) => user.name + _);", "'a'", "'b'"],
+    returns: ["import { User } from './base';\nexport const Page = User.transform<{ name: string; age: () => number }>((user) => ({ name: user.name + _, age: () => user.age }));", "'a'", "'b'"],
+    coerced: ["import { z } from './base';\nexport const Page = z.coerce.number<string>().max(_);", '9', '5'],
     brackets: ["import * as all from './base';\nexport const Page = all['Name'].max(_);", '80', '50'],
     coerce: ["import { z } from './base';\nexport const Page = z.coerce.number()_;", '.int()', '.positive()'],
     limit: ["import { Count } from './base';\nimport { most } from './most';\nexport const Page = Count.multipleOf(most);", '', ''],
