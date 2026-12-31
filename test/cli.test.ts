@@ -258,6 +258,23 @@ test('a file that was moved, whether git has been told or not', () => {
   assert.deepEqual(brief(json(split, '--base', 'main')), ['rejected User models.ts:2  "aaaaaa"']);
 });
 
+test('a schema that is gone, and a new one in another file with the same name', () => {
+  for (const zod of ['zod', 'zod/v3']) {
+    const route = (method: string, schema: string) => `import { z } from '${zod}';\nconst bodySchema = ${schema};\nexport const ${method} = async (request: Request) => bodySchema.parse(await request.json());\n`;
+    const status = (choices: string) => `import { z } from '${zod}';\nexport const statusSchema = z.enum([${choices}]);\nexport const same = z.string();\n`;
+    const root = repository(
+      { 'api/avatar/route.ts': route('DELETE', 'z.object({ email: z.string() })'), 'posts.ts': status("'draft', 'published'") },
+      { 'api/avatar/route.ts': null, 'api/invoices/route.ts': route('POST', 'z.object({ customer: z.string(), amount: z.number() })'), 'posts.ts': `import { z } from '${zod}';\nexport const same = z.string();\n`, 'tickets.ts': status("'open', 'closed'").replace('same', 'other') },
+    );
+    const { code, out } = run(root, '--base', 'main');
+    assert.match(out, /Schemas that were removed or renamed: (?:bodySchema, statusSchema|statusSchema, bodySchema)\n/);
+    assert.deepEqual([code, json(root, '--base', 'main').findings], [0, []]);
+    // One that has moved and changed is still found.
+    const moved = repository({ 'user.ts': route('POST', 'z.object({ a: z.string(), b: z.string() })') }, { 'user.ts': 'export {};\n', 'body.ts': route('POST', 'z.object({ a: z.string(), b: z.string(), c: z.string() })') });
+    assert.deepEqual(brief(json(moved, '--base', 'main')), ['rejected bodySchema body.ts:2 c {"a":"a","b":"a"}']);
+  }
+});
+
 test('links, submodules, and names with a space', () => {
   const files = (most: number): Files => ({ 'shared/my limits.ts': 'export const MAX = ' + most + ';\n' });
   const schema = (from: string) => "import { z } from 'zod';\nimport { MAX } from '" + from + "/my limits';\nexport const a = z.string().max(MAX);\n";

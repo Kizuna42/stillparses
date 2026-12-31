@@ -1,4 +1,5 @@
-import type { Schema } from './model.ts';
+import { Reader, type Schema } from './model.ts';
+import { isAlike } from './same.ts';
 
 export interface Name {
   file: string;
@@ -64,11 +65,11 @@ export function pair(older: Named[], newer: Named[], renamed: Record<string, str
   }
 
   // A schema that moved to another file, if there can be no doubt about it. A name such as router.route.body only says where
-  // a schema stands, so that one has to be the same schema.
+  // a schema stands, so that one has to be the same schema. Any other name can be one that many files use, such as bodySchema.
   const [away, arrived] = left.map((some) => groups(some, ({ name, hash }) => (name.includes('.') ? name + ' ' + hash : name))) as [Map<string, Named[]>, Map<string, Named[]>];
   for (const [name, ones] of away) {
     const twos = arrived.get(name) ?? [];
-    if (ones.length === 1 && twos.length === 1) pairs.push([ones[0]!, twos[0]!]);
+    if (ones.length === 1 && twos.length === 1 && isSuccessor(ones[0]!, twos[0]!)) pairs.push([ones[0]!, twos[0]!]);
   }
 
   // One schema can have several names.
@@ -83,6 +84,17 @@ export function pair(older: Named[], newer: Named[], renamed: Record<string, str
   const taken = new Set(pairs.map(([, two]) => two.schema));
   const [gone, added] = [[...left[0], ...alone[0]].filter(({ schema }) => !known.has(schema)), [...left[1], ...alone[1]].filter(({ schema }) => !taken.has(schema))].map((some) => [...new Map(some.map((one) => [one.schema, one])).values()]) as [Named[], Named[]];
   return { pairs: unique, gone, added };
+}
+
+/** Whether a schema can be what became of one with the same name in another file. */
+function isSuccessor(one: Named, two: Named): boolean {
+  if (one.hash === two.hash) return true;
+  try {
+    return isAlike(new Reader().read(one.schema), new Reader().read(two.schema));
+  } catch {
+    // One of them does not say what is in it. To compare them tells why.
+    return true;
+  }
 }
 
 function groups<T>(items: T[], keyOf: (item: T) => string): Map<string, T[]> {
