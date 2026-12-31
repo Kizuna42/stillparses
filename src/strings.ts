@@ -188,13 +188,9 @@ const within = (at: number): Way => (text, length) => [text.slice(0, at) + text[
 
 const repeated: Way = (text, length) => [text.repeat(Math.ceil(length / text.length)).slice(0, length)];
 
-/** The same text with another length, in the first of a few ways that a rule in code lets through. */
-export function resized(text: string, length: number, fits: (text: string) => boolean): string | undefined {
-  for (const way of [atEnds, within(text.length >> 1), repeated]) {
-    const found = way(text, length).find(fits);
-    if (found !== undefined) return found;
-  }
-  return undefined;
+/** The same text with another length, in a few ways of which a rule in code may let one through. */
+export function resized(text: string, length: number): string[] {
+  return [atEnds, within(text.length >> 1), repeated].flatMap((way) => way(text, length));
 }
 
 /** The first way that leads to a text that fits. */

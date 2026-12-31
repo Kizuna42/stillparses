@@ -1,7 +1,8 @@
-import { ask } from './ask.ts';
-import type { Issue, Model } from './model.ts';
+import { hash } from 'node:crypto';
+import { ask, askLater, TooSlow } from './ask.ts';
+import type { Issue, Model, Schema } from './model.ts';
 import { fingerprint } from './same.ts';
-import { EACH } from './show.ts';
+import { EACH, show } from './show.ts';
 import { standInLabel, standInLabels } from './stand-in.ts';
 
 /** A key that no schema is expected to declare. */
@@ -14,16 +15,64 @@ export function accepts(model: Model, value: unknown): boolean {
 
 /**
  * What a schema has to say against a value. One that cannot answer without waiting is given the benefit of the doubt, as
- * long as none of its parts has something to say. One that takes too long is not, so the value may not be tried any
- * further, but misses() goes up.
+ * long as none of its parts has something to say. Then unanswered() goes up, and learn() gets the answer. One that takes
+ * too long is not, so the value may not be tried any further, but misses() goes up.
  */
 export function complaints(model: Model, value: unknown): Issue[] {
+  const known = answers.get(model.schema);
+  const answer = known?.size ? known.get(idOf(value)) : undefined;
+  if (answer) return answer;
   try {
     const result = ask(model.schema, () => value);
     return result.success ? [] : result.error.issues;
   } catch (error) {
-    return isWaiting(error) ? partial(model, value) : [{ code: 'custom', path: [], message: String(error) }];
+    if (!isWaiting(error)) return [complaint(error)];
+    if (!known) answers.set(model.schema, new Map());
+    const found = partial(model, value);
+    if (!found.length) open++;
+    return found;
   }
+}
+
+function complaint(error: unknown): Issue {
+  return { code: 'custom', path: [], message: String(error) };
+}
+
+/** What the schemas that have to be waited for have said about a value, by a hash of it. */
+const answers = new WeakMap<Schema, Map<string, Issue[]>>();
+
+function idOf(value: unknown): string {
+  return hash('sha1', show(value));
+}
+
+let open = 0;
+
+/** Goes up whenever a schema is given the benefit of the doubt, as it has to be waited for. */
+export function unanswered(): number {
+  return open;
+}
+
+/** Whether a schema has asked to be waited for. */
+export function hasToWait({ schema }: Model): boolean {
+  return answers.has(schema);
+}
+
+/** Waits for what a schema has to say, so that complaints() knows it from now on. Without an answer in time the result is false. */
+export async function learn(model: Model, value: unknown): Promise<boolean> {
+  const before = open;
+  if (complaints(model, value).length || open === before) return true;
+  // The rule may change the value.
+  const id = idOf(value);
+  let issues: Issue[];
+  try {
+    const result = await askLater(model.schema, value);
+    issues = result.success ? [] : result.error.issues;
+  } catch (error) {
+    if (error instanceof TooSlow) return false;
+    issues = [complaint(error)];
+  }
+  answers.get(model.schema)!.set(id, issues);
+  return true;
 }
 
 /** What the parts of a schema have to say against theirs of a value. */
