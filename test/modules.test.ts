@@ -327,6 +327,43 @@ export const found = z.object({ outcomes: z.literal(outcomes.join() || 'none'), 
   assert.equal(calls, 0);
 });
 
+test('what is made out of the folder of the file is the same in both versions', () => {
+  const source = (zod: string, [comment, data, up, common]: string[]) => `import { z } from '${zod}';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { most } from 'careful';
+const here = dirname(fileURLToPath(import.meta.url)), { dirname: folder } = import.meta, meta = import.meta;
+// ${comment}
+export const Config = z.object({ dir: z.string().default(import.meta.dirname) });
+export const fromUrl = z.string().default(here);
+export const worker = z.string().default(new URL('./worker.js', import.meta.url).href);
+export const file = z.string().default(import.meta.filename);
+export const resolved = z.string().transform((path) => resolve(here, path));
+export const outside = z.string().refine((path) => !path.startsWith(here));
+export const taken = z.string().default(folder);
+export const passed = z.string().default(meta.url);
+export const asked = z.string().default(import.meta.resolve('./worker.js'));
+export const next = z.string().default(import.meta.resolve('.'));
+export const limited = z.string().max(most);
+export const data = z.string().default(join(import.meta.dirname, '${data}'));
+export const above = z.string().default(join(here, '${up}'));
+export const common = z.string().default(join(__dirname, '${common}'));
+`;
+  // There is such a file, so what this package does without it is not the answer.
+  const careful = "import { readFileSync } from 'node:fs';\nlet most = 5;\ntry { most = readFileSync(new URL('./most.txt', import.meta.url)).length; } catch (error) { if (error.code !== 'ENOENT') throw error; }\nexport { most };\n";
+  for (const zod of ['zod', 'zod/v3']) {
+    const root = repository({ 'a.ts': source(zod, ['One', 'data', '../data', '../data']) }, { 'a.ts': source(zod, ['Two', 'data', '../data', '../data']) });
+    put({ 'node_modules/careful/package.json': '{"type":"module"}', 'node_modules/careful/index.js': careful, 'node_modules/careful/most.txt': 'a' }, root);
+    const same = json(root, '--base', 'main', '--forward');
+    assert.deepEqual([same.findings, same.notChecked.length], [[], 1]);
+    assert.match(same.notChecked[0]!, /^Rules that use careful, where something failed \(it needs to read .*most\.txt\): limited$/);
+    put({ 'a.ts': source(zod, ['Two', 'files', 'data', 'data']) }, root);
+    const { code, out } = run(root, '--base', 'main');
+    assert.deepEqual([code, /stillparses-/.test(out)], [1, false], out);
+    assert.deepEqual(json(root, '--base', 'main').findings.map(({ schema, kind }) => schema + ' ' + kind).sort(), ['above changed', 'common changed', 'data changed']);
+  }
+});
+
 test('rules that need a file, or something else that is out of reach', () => {
   const rules = {
     reads: "z.string().refine((text) => !readFileSync('blocked.txt', 'utf8').includes(text))",
