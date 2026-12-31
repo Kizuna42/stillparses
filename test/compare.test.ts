@@ -749,6 +749,21 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     assert.deepEqual(findings.map(({ kind, reason }) => [kind, reason.replace(/\D+/, '')]), [['rejected', '12' + (version === 'Zod 3' ? ' character(s)' : ' characters')]]);
   });
 
+  test(version + ': limits on text that can only grow in the middle, or in a pattern that looks ahead', async () => {
+    const image = (most: number) => z.string().startsWith('https://').endsWith('.png').max(most);
+    await expect(image(500), image(200), ['rejected', '', '"https://" + "a".repeat(189) + ".png"']);
+    // The order of the two rules makes no difference.
+    await expect(z.string().endsWith('.png').startsWith('a/').max(30), z.string().endsWith('.png').startsWith('a/').max(20), ['rejected', '', '"a/aaaaaaaaaaaaaaa.png"']);
+    const upload = (most: number) => z.string().regex(/^uploads\/.+\.json$/).max(most);
+    await expect(upload(500), upload(200), ['rejected', '', '"uploads/" + "a".repeat(188) + ".json"']);
+    const least = (length: number) => z.string().startsWith('ab').endsWith('yz').min(length);
+    await expect(least(6), least(9), ['rejected', '', '"abaayz"']);
+    const password = (length: string) => z.string().regex(new RegExp('^(?=.*[A-Z])(?=.*\\d).{' + length + '}$'));
+    await expect(password('6,'), password('8,'), ['rejected', '', '"0.000Z"']);
+    const { findings } = await run(password('8,'), password('8,32'));
+    assert.deepEqual(findings.map(({ kind, payload }) => [kind, JSON.parse(payload).length]), [['rejected', 33]]);
+  });
+
   test(version + ': how many there are, according to a function', async () => {
     const list = (most: number) => z.array(z.string()).refine((items: string[]) => items.length <= most);
     // With Zod 3 these come from the source of the module, as its functions are wrapped.
@@ -901,6 +916,13 @@ test('words that stand for yes and no', () => {
   return expect(flag(['on', 'yes']), flag(['on']), ['rejected', 'on', '{"on":"yes"}']);
 });
 
+test('limits on a hostname', async () => {
+  const text = '"aaa.' + 'aaa.'.repeat(24) + 'a"';
+  await expect(z.hostname().max(253), z.hostname().max(100), ['rejected', '', text]);
+  await expect(z.hostname(), z.hostname().max(100), ['rejected', '', text]);
+  await expect(z.hostname().max(100), z.hostname().max(60), ['rejected', '', '"a".repeat(61)']);
+});
+
 test('files', async () => {
   const upload = (most: number, ...types: z.core.util.MimeTypes[]) => z.object({ file: z.file().max(most).mime(types) });
   await expect(upload(9_000_000, 'image/png', 'image/gif'), upload(5_000_000, 'image/png'),
@@ -979,6 +1001,19 @@ test('a rule that takes ever longer for a longer text', async () => {
   const { findings, stopped } = await run(z.object({ name: text(9) }), z.object({ name: text(5) }), { constants: [9, 5] });
   assert.deepEqual([findings.map(({ path, payload }) => path + ' ' + payload), stopped], [['name {"name":"aaaaaa"}'], true]);
   assert.ok(performance.now() - began < 10_000);
+});
+
+test('a pattern that takes ever longer for a text that it does not match', async () => {
+  const row = (pattern: RegExp, long: number, most: number) => z.object({ text: z.string().regex(pattern).max(long), n: z.number().max(most) });
+  // Where the text is the same in both versions, the pattern does not get in the way of the other field.
+  for (const pattern of [/^\w+([.-]?\w+)*@\w+([.-]?\w+)*(\.\w{2,3})+$/, /(\w+\.?)+\.(png|jpg)$/]) {
+    const { findings } = await run(row(pattern, 254, 9), row(pattern, 254, 5));
+    assert.deepEqual(findings.map(({ kind, path }) => kind + ' ' + path), ['rejected n']);
+  }
+  // Here a payload is found, and every shorter one that is cut from it takes too long.
+  const path = /^\/(\w+\/?)+\.json$/;
+  const { findings } = await run(row(path, 500, 9), row(path, 200, 5));
+  assert.deepEqual(findings.map(({ kind, path }) => kind + ' ' + path).sort(), ['rejected n', 'rejected text']);
 });
 
 test('a rule that does nothing but wait when a text is long', async () => {
