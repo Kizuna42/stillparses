@@ -17,6 +17,26 @@ interface Moment {
   state: number;
 }
 
+/** Where a module is while it loads. */
+interface Place {
+  moment: Moment;
+  version: Version;
+  /** The path of the module, or what it was called before. Undefined outside of all modules. */
+  module?: string;
+}
+
+/** What is known of the random numbers that the modules of one version take while they load. */
+interface Version {
+  /** Old names of files that have been renamed. */
+  renamed: Record<string, string>;
+  /** See beginVersion(). */
+  seed: number | undefined;
+  /** The sequence of each module, if they have their own. */
+  moments: Map<string, Moment>;
+  /** A sum of the numbers that each module has taken. */
+  taken: Map<string, number>;
+}
+
 /**
  * Modules load a while before the first payload comes, and with other random numbers. So a value that is taken once is not
  * the same as one that is taken each time. Nobody adds this very number of milliseconds to the time.
@@ -25,13 +45,47 @@ const LOADING: Moment = { time: TODAY + 1, state: 1_732_050_807 };
 const now: Moment = { time: LOADING.time + 61_803, state: 1 };
 
 /** The moment for a module that loads. What it does after it has waited still belongs there, whatever runs in the meantime. */
-const loading = new AsyncLocalStorage<Moment>();
+const loading = new AsyncLocalStorage<Place>();
+let version: Version = { renamed: {}, seed: undefined, moments: new Map(), taken: new Map() };
 let asked = false;
+
+/**
+ * Says that the modules of another version come next. They share a sequence with those that import them. So a constant can
+ * move from one file to another and stays the same, but one more module that takes a number changes those that come after it.
+ * With a seed each module has a sequence of its own, and then it is the other way round. Returns what they take, by module.
+ */
+export function beginVersion(renamed: Record<string, string>, seed?: number): ReadonlyMap<string, number> {
+  version = { renamed, seed, moments: new Map(), taken: new Map() };
+  return version.taken;
+}
 
 /** Does something that belongs to the loading of modules, with a sequence of its own. */
 export function whileLoading<T>(run: () => T): T {
   breathe();
-  return loading.run({ ...LOADING }, run);
+  return loading.run({ moment: { ...LOADING, state: startOf('', version.seed) }, version }, run);
+}
+
+/** Runs a module. */
+export function within<T>(path: string, run: () => T): T {
+  const place = loading.getStore();
+  if (!place) return run();
+  const { renamed, seed, moments } = place.version;
+  const module = Object.hasOwn(renamed, path) ? renamed[path]! : path;
+  let { moment } = place;
+  if (seed !== undefined) {
+    // One that runs again goes on with its sequence.
+    moment = moments.get(module) ?? { ...LOADING, state: startOf(module, seed) };
+    moments.set(module, moment);
+  }
+  return loading.run({ ...place, moment, module }, run);
+}
+
+/** Where a sequence begins. */
+function startOf(module: string, seed: number | undefined): number {
+  if (seed === undefined) return LOADING.state;
+  let state = Math.imul(seed, 2_164_173_191) ^ LOADING.state;
+  for (let i = 0; i < module.length; i++) state = Math.imul(state ^ module.charCodeAt(i), 16_777_619);
+  return (state ^ (state >>> 15)) >>> 0;
 }
 
 /** Starts the sequence again. Another seed gives other random numbers, which shows what depends on them. */
@@ -48,8 +102,13 @@ export function isByChance(): boolean {
 
 function random(): number {
   asked = true;
-  const moment = loading.getStore() ?? now;
+  const place = loading.getStore();
+  const moment = place?.moment ?? now;
   moment.state = (Math.imul(moment.state, 1664525) + 1013904223) >>> 0;
+  if (place?.module !== undefined) {
+    const { taken } = place.version;
+    taken.set(place.module, Math.imul((taken.get(place.module) ?? 0) ^ moment.state, 16_777_619));
+  }
   return moment.state / 2 ** 32;
 }
 
@@ -65,7 +124,7 @@ function uuid(): crypto.UUID {
 }
 
 function time(): number {
-  return (loading.getStore() ?? now).time;
+  return (loading.getStore()?.moment ?? now).time;
 }
 
 export function install(): void {

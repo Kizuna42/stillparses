@@ -332,7 +332,7 @@ export async function check(request: Request): Promise<Report> {
   const isSteady = (file: string) => !!news && ![first, second].some(({ imports }) => [...closure(imports, file)].some((one) => news.has(one) || causesOf(one).length));
   report.checked = [...results.values()].map((result) => ({ ...result, through: through(result.schema.file), onesided: result.onesided.filter((file) => !isSteady(file)) }));
   // Other files can be compiled along with those of the schemas, and run on versions of Zod that none of these has seen.
-  const pairs = report.checked.map(({ before, schema: { file } }) => [before, file] as const);
+  const pairs = report.checked.map(({ before, schema: { file } }) => [before.file, file] as const);
   report.zod = {
     older: used(second, pairs.length ? pairs.map(([before]) => before) : counterparts),
     newer: used(first, pairs.length ? pairs.map(([, file]) => file) : some),

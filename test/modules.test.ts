@@ -5,7 +5,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { brief, git, installZod, json, prefixed, put, repository, run, type Files, type Json } from './project.ts';
+import { brief, git, installZod, installZod3, json, prefixed, put, repository, run, type Files, type Json } from './project.ts';
 
 test('what a package decides while a module loads', () => {
   const source = (most: number, more = '') => `import { z } from 'zod';
@@ -843,6 +843,87 @@ validator('json', z.object({ at: z.number().default(Date.now()), id: z.string().
   }
 });
 
+test('a random number that is taken once, with other modules that take one before it', () => {
+  const once = (name: string) => `export const ${name} = crypto.randomUUID();\n`;
+  const source = (zod: string, fields: string, before = '') => `import { z } from '${zod}';\n${before}export const A = z.object({ ${fields} });\n`;
+  const [id, salt] = ["import { id } from './ids';\n", "import { salt } from './salt';\n"];
+  const own = 'z.string().default(id)';
+  for (const zod of ['zod', 'zod/v3']) {
+    const changes = (older: Files, newer: Files) => json(repository(older, newer), '--base', 'main').findings.map(({ kind, path, reason }) => [kind, path, reason.replace(/[\da-f]{8}-[-\da-f]{27}/g, '*')].join(' ')).sort();
+    const older = { 'ids.ts': once('id'), 'b.ts': source(zod, `id: ${own}`, id) };
+    // Another import comes first, and the file itself takes a number, too.
+    const more = `const more = salt + Math.random();\n`;
+    assert.deepEqual(changes(older, { 'salt.ts': once('salt'), 'b.ts': source(zod, `id: ${own}, salt: z.string().default(more)`, salt + id + more) }), []);
+    // The same with a file that has another name now, and the other way round.
+    const moved = { 'salt.ts': once('salt'), 'b.ts': source(zod, `id: ${own}`, salt + id.replace('ids', 'names') + more) };
+    assert.deepEqual(changes(older, { ...moved, 'names.ts': once('id'), 'ids.ts': null }), []);
+    assert.deepEqual(changes({ ...moved, 'names.ts': once('id') }, { ...older, 'names.ts': null }), []);
+    // The number is taken in the file of the schema, and in another way.
+    const local = `const id = Math.random().toString(36).slice(2);\n`;
+    assert.deepEqual(changes({ 'b.ts': source(zod, `id: ${own}`, local) }, { 'salt.ts': once('salt'), 'b.ts': source(zod, `id: ${own}`, "import './salt';\n" + local) }), []);
+    // It moves to a file that is new, or to one that was there before and takes one already.
+    const here = { 'b.ts': source(zod, `id: ${own}`, once('id')), 'salt.ts': once('salt') };
+    assert.deepEqual(changes(here, { 'ids.ts': once('id'), 'b.ts': source(zod, `id: ${own}`, id) }), []);
+    assert.deepEqual(changes(here, { 'salt.ts': once('id') + once('salt'), 'b.ts': source(zod, `id: ${own}`, "import { id } from './salt';\n") }), []);
+    // What did change is still shown, and the modules do not get the same numbers.
+    const fields = (most: string, prefix: string, name: string) => `n: z.string().max(${most}), id: z.string().default('${prefix}' + id), name: z.string().default(${name})`;
+    assert.deepEqual(
+      changes({ ...older, 'b.ts': source(zod, fields('9', 'a-', 'id'), id) }, { 'salt.ts': once('salt'), 'b.ts': source(zod, fields('id === salt ? 9 : 5', 'b-', "'none'"), salt + id) }).map((one) => one.replace(/^(rejected n) .*/, '$1')),
+      ['changed id "a-*" is now "b-*"', 'changed name "*" is now "none"', 'rejected n'],
+    );
+  }
+});
+
+test('a change that has to do with a random number is not taken for chance', () => {
+  const start = 'const id = crypto.randomUUID(), coin = Math.random() < 0.5, [text, items] = [z.string(), z.array(z.number())];\n';
+  const source = (zod: string, value: string, before = '') => `import { z } from '${zod}';\n${before}export const A = ${value};\n`;
+  const salt = { 'salt.ts': 'Math.random();\n' };
+  const found = (older: Files, newer: Files) => json(repository(older, newer), '--base', 'main').findings.map(({ kind, path, reason, code }) => [kind, path, reason, code].filter(Boolean).join(' '));
+  for (const zod of ['zod', 'zod/v3']) {
+    const changes = (older: string, newer: string) => found({ 'b.ts': source(zod, older, start) }, { ...salt, 'b.ts': source(zod, newer, "import './salt';\n" + start) });
+    // The key is another one each time.
+    const keyed = (n: number) => `z.object({ m: z.record(z.string(), z.number()).default({ [id]: ${n} }) })`;
+    assert.notDeepEqual(changes(keyed(1), keyed(2)), []);
+    // The value for one of the ways did change, and it can go the other way in the one that is looked at.
+    assert.equal(changes("text.default(coin ? 'a' : 'b')", "text.default(coin ? 'a' : 'c')").length, 1);
+    // Only one of the items is random.
+    assert.ok(changes('items.transform((all) => [...all, id, 1])', 'items.transform((all) => [...all, id, 2])').some((one) => one.includes('1 is now 2')));
+    // The smallest payload shows the default, but it is another one that shows what did change in the same place.
+    assert.deepEqual(changes('z.object({ id: text.default(id) })', 'z.object({ id: text.trim().default(id) })'), ['changed id " " is now "" {"id":" "}']);
+  }
+  const [older, newer] = ['z.string()', 'z.string().trim()'];
+  const trimmed = (value: (text: string) => string) => found({ 'b.ts': source('zod', value(older), start) }, { ...salt, 'b.ts': source('zod', value(newer), "import './salt';\n" + start) });
+  // The same in a record and in a Map, where the place has another name then.
+  assert.deepEqual(trimmed((text) => `z.object({ r: z.record(z.string(), ${text}).default({ main: id }) })`), ['changed r.* " " is now "" {"r":{"a":" "}}']);
+  assert.match(trimmed((text) => `z.object({ m: z.map(z.string().max(3), ${text}).transform((m) => new Map([...m, ['generated', id]])) })`).join(), /^changed m\S* " " is now ""/);
+  // Only one of two options is random, and the other one is still shown once.
+  const options = (prefix: string) => `z.discriminatedUnion('k', [z.object({ k: z.literal('a'), id: text.default(id) }), z.object({ k: z.literal('b'), id: text.default('${prefix}' + id) })])`;
+  const both = found({ 'b.ts': source('zod', options('p-'), start) }, { ...salt, 'b.ts': source('zod', options('q-'), "import './salt';\n" + start) });
+  assert.match(both.join(), /^changed id "p-[^,]* is now "q-[^,]* {"k":"b"}$/);
+  // A file that is not imported can matter for another one.
+  const [reg, use] = ["import { reg } from './reg';\n", (prefix: string) => source('zod', 'z.string()', `import { reg } from './reg';\nreg.set('prefix', '${prefix}');\n`)];
+  const fromReg = "z.object({ id: text.default((reg.get('prefix') ?? '') + id) })";
+  const registered = found({ 'reg.ts': 'export const reg = new Map<string, string>();\n', 'a.ts': use('usr_'), 'b.ts': source('zod', fromReg, reg + start) }, { ...salt, 'a.ts': use('acct_'), 'b.ts': source('zod', fromReg, "import './salt';\n" + reg + start) });
+  assert.match(registered.join(), /^changed id "usr_.* is now "acct_/);
+  // With recorded payloads, a schema that turns out to be the same still counts as checked.
+  const own = `z.object({ id: z.string().default(id) })`;
+  const recorded = repository({ 'b.ts': source('zod', own, start) }, { ...salt, 'b.ts': source('zod', own, "import './salt';\n" + start), 'node_modules/data.jsonl': '{"id":"x"}\n' });
+  const { findings, notChecked } = json(recorded, '--base', 'main', '--only', 'A', '--payloads', join(recorded, 'node_modules/data.jsonl'));
+  assert.deepEqual([findings, notChecked], [[], []]);
+  // What the new version leaves behind in the process is not there for the old one.
+  const ids = { 'ids.ts': "export const id = ((globalThis as any).PREFIX ?? 'usr_') + crypto.randomUUID();\n" };
+  const [read, value] = ["import { id } from './ids';\n", 'z.object({ id: z.string().default(id) })'];
+  const prefixes = found({ ...ids, 'b.ts': source('zod', value, read) }, { 'salt.ts': "(globalThis as any).PREFIX = 'acct_';\nMath.random();\n", 'b.ts': source('zod', value, "import './salt';\n" + read) });
+  assert.match(prefixes.join(), /^changed id "usr_.* is now "acct_/);
+});
+
+test('a statement that never ends is not waited for again to find out about random numbers', () => {
+  const source = "import { z } from 'zod';\nexport const A = z.string().default(crypto.randomUUID());\n";
+  const root = repository({ 'b.ts': source }, { 'salt.ts': 'Math.random();\nlet n = 0;\nwhile (true) n++;\n', 'b.ts': "import './salt';\n" + source });
+  // To wait for it as long as the first time would take too long, and then the default would be shown.
+  assert.deepEqual(json(root, '--base', 'main').findings, []);
+});
+
 test('modules that fail in part, for want of an environment or for another reason', () => {
   const source = (most: number) => `import { z } from 'zod';
 import { createEnv } from '@t3-oss/env-nextjs';
@@ -961,4 +1042,63 @@ test('modules that import each other, and one with a top-level await', () => {
   assert.deepEqual([brief(found), found.notChecked], [['rejected Post post.ts:5 name {"name":"aaaaaa"}'], []]);
   const same = json(repository(files(9, false), files(9)), '--base', 'main');
   assert.deepEqual([same.findings, same.notChecked], [[], []]);
+});
+
+test('a schema that only one of the versions can make is not called removed', () => {
+  const start = `import { z } from 'zod';
+const Signup = z.object({ password: z.string(), confirm: z.string() }).refine((one) => one.password === one.confirm);
+`;
+  const project = (source: string, more: Files = {}) => {
+    const root = put({ '.gitignore': 'node_modules\n', 'package.json': '{"dependencies":{"zod":"3.25.76"}}', 'signup.ts': start + source, ...more });
+    installZod3(root);
+    git(root, 'init', '-q');
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'one');
+    return root;
+  };
+  const missing = (reason: string, names: string) => ['Schemas from signup.ts, where something failed (' + reason + '): ' + names];
+  const gone = 'Signup.innerType is not a function';
+
+  // What the settings are is not known in either version, but it is no schema.
+  const settings = "import { z } from 'zod';\nexport const settings = z.object({ HOST: z.string() }).parse(process.env);\nexport const { HOST } = settings;\n";
+  const one = project('export const Invite = Signup.innerType().extend({ team: z.string() });\n', { 'settings.ts': settings });
+  const all = json(one, '--zod', '4').notChecked;
+  assert.deepEqual(all.slice(0, -1), missing(gone, 'Invite'));
+  assert.match(all.at(-1)!, /^Statements that failed, .*: settings\.ts \(/);
+  assert.deepEqual(json(one, '--zod', '4', '--only', 'Invite').notChecked, missing(gone, 'Invite'));
+  for (const args of [[], ['--only', 'Invite']]) assert.equal(run(one, '--zod', '4', ...args).code, 2);
+
+  const several = project(`export const Password = Signup.innerType().shape.password;
+export const Same = z.object({ name: z.string() }).refine((one) => one.name !== 'root').innerType();
+export const forms = { invite: Signup.innerType().pick({ password: true }) };
+`);
+  assert.deepEqual(json(several, '--zod', '4').notChecked, missing(gone, 'Password, Same, forms.invite'));
+  assert.deepEqual(json(several, '--zod', '4', '--only', 'invite').notChecked, missing(gone, 'forms.invite'));
+
+  const other = project('export const Password = Signup.shape.password;\n');
+  assert.deepEqual(json(other, '--zod', '3.25.76..4').notChecked, missing("Cannot read properties of undefined (reading 'password')", 'Password'));
+  assert.equal(run(other, '--zod', '3.25.76..4').code, 2);
+});
+
+test('a schema that is gone, next to a statement that fails, is still called removed', () => {
+  const source = (more: string, most: number) => `import { z } from 'zod';
+export const Name = z.string();
+${more}
+export const Host = z.object({ HOST: z.string().max(${most}) })`;
+  const root = repository({ 'a.ts': source('export const Old = z.number();', 9) + ';\n' }, { 'a.ts': source('export const old = process.env.OLD.trim();', 9) + ';\n' });
+  const { notChecked } = json(root, '--base', 'main');
+  assert.equal(notChecked.length, 2, notChecked.join('\n'));
+  assert.match(notChecked[0]!, /^Statements that failed, .*: a\.ts \(/);
+  assert.equal(notChecked[1], 'Schemas that were removed: Old');
+  assert.equal(run(root, '--base', 'main').code, 0);
+
+  // What the variable holds now is not known, but the schema in the middle of it is.
+  const used = json(repository({ 'a.ts': source('', 9) + ';\n' }, { 'a.ts': source('', 5) + '.parse(process.env);\n' }), '--base', 'main');
+  assert.deepEqual(brief(used), ['rejected Host a.ts:4 HOST {"HOST":"aaaaaa"}']);
+
+  // The same in an object that fails because of something else in it.
+  const forms = (most: number, more: string) => ({ 'a.ts': `import { z } from 'zod';\nexport const forms = { invite: z.string().max(${most}), ${more} };\n` });
+  const partly = json(repository(forms(9, "age: z.number(), name: 'a'"), forms(5, 'age: Number(process.env.AGE.trim())')), '--base', 'main');
+  assert.deepEqual([brief(partly), partly.notChecked.length], [['rejected forms.invite a.ts:2  "aaaaaa"'], 1]);
+  assert.match(partly.notChecked[0]!, /^Schemas from a\.ts, where something failed \(.*\): forms\.age$/);
 });

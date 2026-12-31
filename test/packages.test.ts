@@ -309,7 +309,8 @@ export const both = z.intersection(z.object({ [PREFIX]: z.string() }), z.object(
     assert.match(missing.notChecked.join('\n'), /^Rules that use constants-kit, which is not installed: /m);
     put({ 'node_modules/constants-kit/index.js': 'module.exports = ' + constants + ';\n' }, root);
     const { findings, notChecked, compared } = json(root, '--base', 'main', '--forward');
-    assert.deepEqual([findings, notChecked, compared], [[], [], 46]);
+    // Two of them, in each file, are what the shape gets later.
+    assert.deepEqual([findings, notChecked, compared], [[], [], 50]);
   }
 });
 
@@ -362,6 +363,49 @@ export const fields = z.object({ [Role.User]: z.string(), name: z.string().max($
       'changed chosen "admin"', 'changed copy "admin"', 'changed inMap "admin"', 'changed inside "admin"', 'changed level "admin"', 'changed nested "admin"', 'changed pairs "admin"', 'changed written "admin"',
       'rejected allowed {"role":"admin","action":"write9"}', 'rejected fields {"user":"a","name":"aaaaaa"}', 'rejected named 6', 'rejected plain "aaaaaa"', 'rejected seats 6',
     ], []]);
+  }
+});
+
+test('a constant of a package as a key in a class, in a pattern, and for functions such as Object.defineProperty()', () => {
+  // Each schema has the name of its file. The limit is behind the key Role.Admin, or it is there if that key is not.
+  const forms: Record<string, string> = {
+    property: 'class Seats { static [Role.Admin] = _; }\nexport const property = z.number().max(Seats.admin);',
+    getter: 'class Seats { static get [Role.Admin]() { return _; } }\nexport const getter = z.number().max(Seats.admin);',
+    expression: 'const Seats = class { static [`${Role.Admin}_seats`] = _; };\nexport const expression = z.number().max(Seats.admin_seats);',
+    pattern: 'const { [Role.Admin]: most = 100 } = { user: 1, admin: _ };\nexport const pattern = z.number().max(most);',
+    inner: 'let most;\n({ levels: { [Role.Admin]: most = 100 } } = { levels: { user: 1, admin: _ } });\nexport const inner = z.number().max(most);',
+    parameter: 'const pick = ({ [Role.Admin]: most = 100 }) => most;\nexport const parameter = z.number().max(pick({ user: 1, admin: _ }));',
+    define: 'const seats = {};\nObject.defineProperty(seats, Role.Admin, { value: _ });\nexport const define = z.number().max(seats.admin);',
+    reflected: 'const seats = Object.create(null);\nReflect.defineProperty(seats, Role.Admin, { value: _ });\nexport const reflected = z.number().max(seats.admin);',
+    set: 'const seats = {};\nReflect.set(seats, Role.Admin, _);\nexport const set = z.number().max(seats.admin);',
+    nested: 'const seats = { levels: {} };\nReflect.set(seats.levels, Role.Admin, _);\nexport const nested = z.number().max(seats.levels.admin);',
+    filled: 'const seats = {};\nfunction fill() { Reflect.set(seats, Role.Admin, _); }\nfill();\nexport const filled = z.number().max(seats.admin);',
+    get: 'const most = Reflect.get({ user: 1, admin: _ }, Role.Admin) ?? 100;\nexport const get = z.number().max(most);',
+    has: 'export const has = z.number().max(Reflect.has({ admin: true }, Role.Admin) ? _ : 100);',
+    descriptor: 'const most = Object.getOwnPropertyDescriptor({ user: 1, admin: _ }, Role.Admin)?.value ?? 100;\nexport const descriptor = z.number().max(most);',
+  };
+  // With the package, these are the same in both versions.
+  const same: Record<string, string> = {
+    fallback: 'const { [Role.Admin]: most = _ } = { user: 1, admin: 100 };\nexport const fallback = z.number().max(most);',
+    others: 'const { [Role.Admin]: admin, ...rest } = { user: 1, admin: _ };\nexport const others = z.enum(["user", "admin"]).transform((one) => rest[one] ?? 0);',
+    unset: 'const seats = { levels: {} };\nReflect.set(seats.levels, Role.Admin, 100);\nexport const unset = z.number().max(seats.levels.admin ?? _);',
+    deleted: 'const seats = { user: 1, admin: _ };\nReflect.deleteProperty(seats, Role.Admin);\nexport const deleted = z.enum(["user", "admin"]).transform((one) => seats[one] ?? 0);',
+  };
+  // The key of a method is mostly there for the package. A class with one, and what is made of it, is still compared without that.
+  const model = 'class Model {\n  static [Role.User](one) { return one; }\n  [Role.Admin]() { return this; }\n  constructor() { this.most = _; }\n}\nexport const model = z.number().max(new Model().most);';
+  // No package has a say in this one.
+  const own = 'class Seats { static ["admin"] = _; static [Symbol.toStringTag] = "Seats"; }\nconst { ["admin"]: most } = Seats;\nexport const own = z.number().max(most);';
+  const all = { ...forms, ...same, own, model };
+  for (const zod of ['zod', 'zod/v3']) {
+    const files = (most: number) => Object.fromEntries(Object.entries(all).map(([name, code]) => [name + '.js', `import { z } from '${zod}';\nimport { Role } from 'shop-kit';\n${code.replaceAll(/(?<!\w)_(?!\w)/g, String(most))}\n`]));
+    const root = repository(files(9), files(5));
+    const missing = json(root, '--base', 'main');
+    assert.deepEqual(missing.findings.map(({ schema }) => schema).sort(), ['model', 'own']);
+    const count = Object.keys({ ...forms, ...same }).length;
+    assert.match(missing.notChecked.join('\n'), new RegExp(`^Rules that use shop-kit, which is not installed: \\w+, \\w+, \\w+ and ${count - 3} more$`));
+    put({ 'node_modules/shop-kit/index.js': "exports.Role = { User: 'user', Admin: 'admin' };\n" }, root);
+    const { findings, notChecked } = json(root, '--base', 'main');
+    assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code).sort(), notChecked], [[...Object.keys(forms), 'own', 'model'].map((name) => name + ' 6').sort(), []]);
   }
 });
 

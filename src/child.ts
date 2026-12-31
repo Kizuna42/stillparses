@@ -2,7 +2,7 @@
  * Runs in a process of its own, without the environment of the parent: it loads the modules of both versions and compares
  * their schemas. See run.ts for the other side.
  */
-import { install, whileLoading } from './steady.ts';
+import { beginVersion, install, whileLoading } from './steady.ts';
 
 install();
 
@@ -12,13 +12,13 @@ import fs from 'node:fs';
 import module, { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
-import type { Comparison } from './compare.ts';
-import { compare, count } from './compare.ts';
+import type { Comparison, Finding, Options } from './compare.ts';
+import { agreeOn, compare, count } from './compare.ts';
 import { constants, toTry, type Constants } from './constants.ts';
 import { actual, apart, decider, end as endLoading, made, undecided } from './decisions.ts';
 import type { Entry, Line } from './instrument.ts';
 import { isSchema, Reader, zodOf, type Issue, type Schema } from './model.ts';
-import { start } from './modules.ts';
+import { start, without, type Endless } from './modules.ts';
 import { isAsked, keyOf, namesAround, onesided, pair, type Loss, type Losses, type Name, type Named } from './pair.ts';
 import { isAlike } from './same.ts';
 import { remade, show, showPath } from './show.ts';
@@ -59,16 +59,37 @@ export interface Job {
   share: [index: number, count: number];
   recorded?: string[];
   most: number;
+  /** Set for a process that does nothing but look at some results again. See settle(). */
+  doubtful?: { pairs: Doubtful[]; slow: Slow };
+}
+
+/** The changed results of a schema, which may only be other random numbers. */
+export interface Doubtful {
+  before: Name;
+  schema: Name;
+  findings: Finding[];
+}
+
+/** What not to wait for again when the modules are loaded once more, for the old version and for the new one. */
+export type Slow = [Reluctant, Reluctant];
+
+interface Reluctant {
+  /** See modules.ts. */
+  endless: Endless;
+  /** Modules that did not finish loading. */
+  unfinished: Set<string>;
 }
 
 export type Message =
   | { type: 'loading'; file: string }
-  | { type: 'loaded'; schemas: Name[]; failed: Failure[]; lost: Failure[]; gone: Name[]; added: Name[]; foreign: Foreign[]; local: string[]; covered: Name[]; unfit: Failure[] }
+  | { type: 'loaded'; schemas: Name[]; failed: Failure[]; lost: Failure[]; gone: Name[]; added: Name[]; foreign: Foreign[]; local: string[]; covered: Name[]; unfit: Failure[]; slow?: Slow }
   | { type: 'start'; schema: Name }
   | ({ type: 'result' } & Result)
   | { type: 'stuck'; schema: Name; reason: string }
   | { type: 'counting' }
   | ({ type: 'counted'; schema: Name } & Pick<Comparison, 'recorded' | 'stopped'>)
+  /** Which of the doubtful results are none, and what the schema has with other random numbers. */
+  | ({ type: 'settled'; schema: Name; gone: number[] } & Pick<Comparison, 'findings' | 'stopped'>)
   | { type: 'done' };
 
 declare global {
@@ -101,8 +122,8 @@ export interface Failure {
 export interface Result {
   schema: Name;
   comparison: Comparison;
-  /** The file that had it before. */
-  before: string;
+  /** What it was before. */
+  before: Name;
   /** It runs on another version of Zod now. */
   upgraded: boolean;
   /** Its source is the same. */
@@ -118,6 +139,8 @@ export interface Foreign {
   from: string;
   /** For an object that a package has decided about, the schemas that are in it now. */
   parts?: string[];
+  /** Nothing about it looks like a schema, so what counts is what the other version has there. */
+  doubtful?: boolean;
   /** Only one version of it does, so the change itself is what cannot be checked. */
   onesided?: boolean;
 }
@@ -127,6 +150,12 @@ const TOTAL = 60_000;
 
 /** The same for counting the recorded payloads that the schemas accept which are the same in both versions. */
 const COUNTING = 8_000;
+
+/** The same for loading the modules with other random numbers, and for comparing the schemas again after that. */
+const SETTLING = { loading: 20_000, comparing: 20_000 };
+
+/** For as many other sequences. If one of two ways leads to a value that did change, it is missed if all of these go the other way. */
+const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8];
 
 const { exit, send } = process;
 const tell = (message: Message) => new Promise<void>((resolve) => send!.call(process, message, () => resolve()));
@@ -149,21 +178,24 @@ let loaded = false;
 
 async function work(job: Job): Promise<void> {
   isolate();
+  if (job.doubtful) return settle(job, job.doubtful);
   const [failedBefore, failed, lost] = [new Map<string, string>(), new Map<string, string>(), new Map<string, Failure>()];
-  const older = await load(job.older, job.avoid, failedBefore, lost);
-  const newer = await load(job.newer, job.avoid, failed, lost);
+  const older = await load(job.older, job.avoid, failedBefore, lost, { renamed: {} });
+  const newer = await load(job.newer, job.avoid, failed, lost, { renamed: job.renamed });
   const losses = onesided(older, newer, job.renamed);
   globalThis.__absent = standIn;
   loaded = true;
   endLoading();
   const unfit = [...[...older.unfit].map(([file, reason]) => ({ file, reason, older: true })), ...[...newer.unfit].map(([file, reason]) => ({ file, reason }))].filter(({ file }) => !job.hopeless.includes(file));
   const before = (file: string) => job.renamed[file] ?? file;
+  const [ones, twos] = [byName(older.schemas), byName(newer.schemas, before)];
+  older.foreign = confirmed(older.foreign, ones, twos);
+  newer.foreign = confirmed(newer.foreign, twos, ones, before);
   const unknown = new Map(older.foreign.map(({ schema: { file, name }, from }) => [file + '#' + name, from]));
   const found = new Set(newer.foreign.map(({ schema: { file, name } }) => before(file) + '#' + name));
   const files = job.files && new Set(job.files);
   const wanted = job.wanted && new Map(Object.entries(job.wanted));
   const asked = (file: string, name?: string) => (!files || files.has(file)) && isAsked(job.only, file, name);
-  const nameOf = ({ file, name, line, id }: Name): Name => ({ file, name, line, id });
   const versions = [older.versionOf, newer.versionOf] as const;
   const { pairs, gone, added } = await pair(older.schemas, newer.schemas, job.renamed, new Set([...unknown.keys(), ...found]), async (one, two) => {
     if (!asked(two.file, two.name) || job.skip.includes(keyOf(two))) return true;
@@ -218,19 +250,14 @@ async function work(job: Job): Promise<void> {
     local: [...newer.local].flatMap(([file, lines]) => (asked(file) ? lines.map((line) => file + ':' + line) : [])),
     covered: newer.covered,
     unfit,
+    // Without a module that took other random numbers than before, there is no doubt.
+    ...([...newer.taken].some(([module, sum]) => (older.taken.get(module) ?? sum) !== sum) && { slow: [older.slow, newer.slow] }),
   });
   // All of this is done again without them.
   if (unfit.length) return;
 
   const recorded = job.recorded?.map((line) => JSON.parse(line) as unknown);
-  const sources = new Map([...older.schemas, ...newer.schemas].filter(({ code }) => code !== null).map((one) => [one.schema, one]));
-  const known = new Map<Named, Mentioned>();
-  const mentioned = (schema: Schema) => {
-    const one = sources.get(schema);
-    return one ? known.get(one) ?? known.set(one, constantsOf(one)).get(one)! : NOTHING;
-  };
-  const mentions = (schema: Schema) => mentioned(schema).values;
-  const untried = (schema: Schema) => mentioned(schema).rest;
+  const options = optionsFor(job, recorded, older, newer);
   const [index, processes] = job.share;
   const end = performance.now() + TOTAL;
   const mine = some.filter((_, at) => at % processes === index);
@@ -239,14 +266,13 @@ async function work(job: Job): Promise<void> {
     const schema = nameOf(newer);
     if (job.skip.includes(keyOf(schema))) continue;
     await tell({ type: 'start', schema });
-    const changed = job.constants[schema.file];
     try {
-      const comparison = await compare(older.schema, newer.schema, { recorded, first: wanted?.get(keyOf(schema))?.flatMap(remade), constants: changed && toTry(changed), cut: changed?.cut, mentions, untried, most: job.most, time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)), zod: [...versions] });
+      const comparison = await compare(older.schema, newer.schema, { ...options(schema.file), first: wanted?.get(keyOf(schema))?.flatMap(remade), time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)) });
       const needed = losses.filter(({ label }) => comparison.missing.includes(label));
       comparison.missing = [...new Set(comparison.missing.map(nameIn))];
       const upgraded = zodOf(older.schema, versions[0](older.schema)) !== zodOf(newer.schema, versions[1](newer.schema));
       if (comparison.same && comparison.stopped) uncounted.add(keyOf(schema));
-      await tell({ type: 'result', schema, before: older.file, comparison, upgraded, untouched: older.hash === newer.hash, onesided: [...new Set(needed.map(({ file }) => file))] });
+      await tell({ type: 'result', schema, before: nameOf(older), comparison, upgraded, untouched: older.hash === newer.hash, onesided: [...new Set(needed.map(({ file }) => file))] });
     } catch (error) {
       await tell({ type: 'stuck', schema, reason: reasonOf(error) });
     }
@@ -259,6 +285,101 @@ async function work(job: Job): Promise<void> {
     const schema = nameOf(newer);
     if (uncounted.has(keyOf(schema))) await tell({ type: 'counted', schema, ...(await count(older.schema, recorded, until, versions[0])) });
   }
+}
+
+const nameOf = ({ file, name, line, id }: Name): Name => ({ file, name, line, id });
+
+/** How to compare the schemas of two versions, by the file that they are in. */
+function optionsFor(job: Job, recorded: unknown[] | undefined, older: Loaded, newer: Loaded): (file: string) => Options {
+  const sources = new Map([...older.schemas, ...newer.schemas].filter(({ code }) => code !== null).map((one) => [one.schema, one]));
+  const known = new Map<Named, Mentioned>();
+  const mentioned = (schema: Schema) => {
+    const one = sources.get(schema);
+    return one ? known.get(one) ?? known.set(one, constantsOf(one)).get(one)! : NOTHING;
+  };
+  const mentions = (schema: Schema) => mentioned(schema).values;
+  const untried = (schema: Schema) => mentioned(schema).rest;
+  return (file) => {
+    const changed = job.constants[file];
+    return { recorded, constants: changed && toTry(changed), cut: changed?.cut, mentions, untried, most: job.most, zod: [older.versionOf, newer.versionOf] };
+  };
+}
+
+/**
+ * Finds the results that only changed because another module took a random number first. Then both versions agree as soon as
+ * each module has numbers of its own, and what they agree on is something else with each seed. If a value comes a second time,
+ * it is a choice between a few, or no choice at all, and what the other ones are may have changed.
+ *
+ * This takes a process of its own. In the one before, the old version would find what the new one has left behind.
+ */
+async function settle(job: Job, { pairs, slow }: NonNullable<Job['doubtful']>): Promise<void> {
+  const start = performance.now();
+  const versions: [Loaded[], Loaded[]] = [[], []];
+  for (const [index, all] of versions.entries()) {
+    for (const seed of SEEDS) {
+      // This takes all of the files. One that is not imported by the others may still have prepared something for them.
+      all.push(await load(index ? job.newer : job.older, job.avoid, new Map(), new Map(), { renamed: index ? job.renamed : {}, seed, slow: slow[index] }));
+      // Without all of them, what is known already counts. The first one tells whether there is time for that.
+      const done = versions[0].length + versions[1].length;
+      if (((performance.now() - start) / done) * 2 * SEEDS.length > SETTLING.loading) return;
+    }
+  }
+  globalThis.__absent = standIn;
+  loaded = true;
+  endLoading();
+
+  const recorded = job.recorded?.map((line) => JSON.parse(line) as unknown);
+  const options = optionsFor(job, recorded, versions[0][0]!, versions[1][0]!);
+  const [before, after] = versions.map((all) => all.map(({ schemas }) => new Map(schemas.map((one) => [keyOf(one), one.schema]))));
+  const end = performance.now() + SETTLING.comparing;
+  for (const { before: was, schema, findings } of pairs) {
+    const left = end - performance.now();
+    if (left < 1_000) return;
+    const gone: number[] = [];
+    const [older, newer] = [before!.map((all) => all.get(keyOf(was))), after!.map((all) => all.get(keyOf(schema)))];
+    if ([...older, ...newer].includes(undefined)) continue;
+    const { zod, ...rest } = options(schema.file);
+    try {
+      for (const [index, finding] of findings.entries()) {
+        const values = new Set<string>();
+        for (const seed of SEEDS.keys()) {
+          const value = await agreeOn(finding, older[seed]!, newer[seed]!, zod!);
+          if (value === undefined || values.has(value)) break;
+          values.add(value);
+        }
+        if (values.size === SEEDS.length) gone.push(index);
+      }
+      if (!gone.length) continue;
+      // There is only one finding for each place, or for all of a Map, and it has the smallest payload. Another payload may show
+      // that something else did change there, and call the place something else.
+      const again = await compare(older[0]!, newer[0]!, { ...rest, zod, time: Math.min(8_000, left) });
+      await tell({ type: 'settled', schema, gone, findings: again.findings.filter(({ kind }) => kind === 'changed'), stopped: again.stopped && !again.same });
+    } catch {
+      // It stays as it was.
+    }
+  }
+}
+
+/** The schemas of one version by their names, as in old.ts#name, and by those of the objects that they are in. */
+function byName(schemas: Named[], before = (file: string) => file): Map<string, Named[]> {
+  const found = new Map<string, Named[]>();
+  for (const one of schemas) for (const name of namesAround(before(one.file), one.name)) (found.get(name) ?? found.set(name, []).get(name)!).push(one);
+  return found;
+}
+
+/**
+ * Puts the schemas that the other version has there in the place of what may be no schema. Without any it is left out. A
+ * schema that stands in the code of only this version, as in z.object({ … }).parse(input), is what the one of the other
+ * version is compared with.
+ */
+function confirmed(foreign: Foreign[], here: Map<string, Named[]>, there: Map<string, Named[]>, before = (file: string) => file): Foreign[] {
+  const copies = (some: Map<string, Named[]>, sign: string, name: string) => (some.get(sign) ?? []).filter((one) => !one.own && one.name === name).length;
+  return foreign.flatMap((one) => {
+    if (!one.doubtful) return [one];
+    const file = before(one.schema.file) + '#';
+    const held = (there.get(file + one.schema.name) ?? []).filter(({ own, name }) => own && copies(here, file + name, name) <= copies(there, file + name, name));
+    return held.map(({ name }) => ({ ...one, schema: { ...one.schema, name } }));
+  });
 }
 
 /** Keeps what the modules do to themselves. The permissions of this process cover files and other programs, but not everything else. */
@@ -358,7 +479,30 @@ function isolate(): void {
   }
 }
 
-async function load({ main, libraries, versions, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; covered: Name[]; unfit: Map<string, string>; versionOf: (schema: Schema) => string } & Losses> {
+interface Loaded extends Losses {
+  schemas: Named[];
+  foreign: Foreign[];
+  local: Map<string, number[]>;
+  covered: Name[];
+  unfit: Map<string, string>;
+  versionOf: (schema: Schema) => string;
+  /** See beginVersion() in steady.ts. */
+  taken: ReadonlyMap<string, number>;
+  slow: Reluctant;
+}
+
+interface Loading {
+  renamed: Job['renamed'];
+  /** Set to load the modules with other random numbers, and more than once. See beginVersion() in steady.ts. */
+  seed?: number;
+  /** What is known from an earlier time. */
+  slow?: Reluctant;
+}
+
+async function load({ main, libraries, versions, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>, { renamed, seed, slow }: Loading): Promise<Loaded> {
+  const taken = beginVersion(renamed, seed);
+  const endless = slow?.endless ?? new Map();
+  without(endless);
   // A module gets here before it has given a value to anything, so its schemas have to wait.
   const found = new Map<string, { place: number; entries: Entry[]; lines: Line[] }>();
   const places = new Map(files.map((file, index) => [file, index]));
@@ -400,7 +544,7 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
     // A language comes as the default export of a module. A CommonJS module, as which it is imported, would be that itself.
     globalThis.__zod[name] = typeof library.default === 'function' ? Object.assign((...args: unknown[]) => library.default(...args), library) : library;
   }
-  const { modules } = (await import(pathToFileURL(main).href)) as { modules: Record<string, () => unknown> };
+  const { modules } = (await import(pathToFileURL(main).href + (seed === undefined ? '' : '?' + seed))) as { modules: Record<string, () => unknown> };
   const declared = new Map(globalThis.__declared.map(([file, names]) => [file, new Set(names)]));
   const late = new Map<string, Promise<void>>();
   for (const file of files) {
@@ -409,7 +553,7 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
       failed.set(file, avoid[file]!);
       continue;
     }
-    void tell({ type: 'loading', file });
+    if (seed === undefined) void tell({ type: 'loading', file });
     const done = whileLoading(() => start(modules[file]!)).then(() => {}, (error) => void failed.set(file, reasonOf(error)));
     // A script that waits for something, say for a server, does not hold up the others.
     if (!(await settles(done, 100))) late.set(file, done);
@@ -417,7 +561,7 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
   const end = performance.now() + 5_000;
   const unfinished = new Set<string>();
   for (const [file, done] of late) {
-    if (await settles(done, end - performance.now())) continue;
+    if (!slow?.unfinished.has(file) && (await settles(done, end - performance.now()))) continue;
     const reason = 'it did not finish loading';
     if (found.has(file)) {
       // One that has begun may well have some of its schemas already.
@@ -451,7 +595,7 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
       const [known, unknown] = whileLoading(() => collect({ file, name, line, hash, own, code }, likely, () => get() ?? (unfinished.has(file) ? standIn(file) : undefined)));
       schemas.push(...known);
       foreign.push(...unknown);
-      for (const one of [...known, ...unknown.map(({ schema }) => schema)]) if (one.name !== name) parts.set(one.name, one);
+      for (const one of [...known, ...unknown.filter(({ doubtful }) => !doubtful).map(({ schema }) => schema)]) if (one.name !== name) parts.set(one.name, one);
     }
     // Only what is a schema for sure has a line here. If a package has to say so, the list is not the place to guess.
     local.set(file, lines.flatMap((one) => {
@@ -464,7 +608,7 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
   for (const some of Map.groupBy(schemas, (one) => keyOf({ ...one, id: one.hash })).values()) some.forEach((one, index) => (one.id = one.hash + (index ? '-' + index : '')));
   // A package can have a copy of Zod in its own code, and nobody knows the version of that.
   const versionOf = (schema: Schema) => classes.find(([{ prototype }]) => Object.prototype.isPrototypeOf.call(prototype, schema))?.[1] ?? '';
-  return { schemas, foreign, local, covered, unfit, versionOf, losses: [...losses.values()], declared };
+  return { schemas, foreign, local, covered, unfit, versionOf, taken: new Map(taken), slow: { endless, unfinished }, losses: [...losses.values()], declared };
 }
 
 /** Whether a copied chain begins with a schema. Undefined if a package has decided about that, or if it is out of reach. */
@@ -481,7 +625,7 @@ function isBegun(base: () => unknown): boolean | undefined {
   });
 }
 
-/** Takes a schema, or those in an object of schemas. What a package has decided about, or something that failed, counts as foreign. */
+/** Takes a schema, or those in an object of schemas. What a package has decided about, or something that failed, counts as foreign, also if it may be no schema. */
 function collect(entry: Omit<Named, 'schema'>, isLikely: boolean, get: () => unknown): [known: Named[], foreign: Foreign[]] {
   const [known, foreign]: [Named[], Foreign[]] = [[], []];
   const { file, line, hash: id } = entry;
@@ -490,7 +634,7 @@ function collect(entry: Omit<Named, 'schema'>, isLikely: boolean, get: () => unk
     if (label === undefined) return isSchema(value) ? !known.push({ ...entry, name, schema: value }) : true;
     const parts: string[] = [];
     explore(actual(value), name, (one, name) => (isSchema(actual(one)) ? !parts.push(name) : true));
-    if (parts.length || (!depth && isLikely)) foreign.push({ schema: { file, name, line, id }, from: nameIn(labelsIn(label)[0]!), parts });
+    foreign.push({ schema: { file, name, line, id }, from: nameIn(labelsIn(label)[0]!), parts, doubtful: !parts.length && (depth > 0 || !isLikely) });
     return false;
   };
   // What stands in the middle of something is only worked out now.

@@ -2,11 +2,11 @@ import { clock, misses } from './ask.ts';
 import { constantsIn } from './constants.ts';
 import { forget } from './doubt.ts';
 import { hiding, type Hidden } from './hidden.ts';
-import { isRandom, isSame, look, THREW, type Kind, type Look, type Note } from './look.ts';
+import { agreed, isRandom, isSame, look, THREW, type Kind, type Look, type Note } from './look.ts';
 import { Reader, type Model, type Schema } from './model.ts';
 import { isNew, isSimpler, Payloads, SAME_CODE, type Hints, type Limits } from './payloads.ts';
 import { children, equal, fingerprint, OF_ZOD } from './same.ts';
-import { show, showPath, showShort, visible } from './show.ts';
+import { remade, show, showPath, showShort, visible } from './show.ts';
 import { smaller } from './shrink.ts';
 import { denied, touched } from './stand-in.ts';
 
@@ -29,6 +29,7 @@ export interface Finding {
   /** Packages that were loaded, but whose rules this one does without. See joined() in check.ts. */
   missing?: string[];
   /** See Note in look.ts. */
+  where?: PropertyKey[] | undefined;
   open?: boolean | undefined;
 }
 
@@ -125,7 +126,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     if (result?.rejected || result?.late) rejected.push(visible(show(payload)));
   }
   const payloads = new Payloads({ ...options, time: equal(...versions, 'same code') ? Math.min(time, SAME_CODE) : time });
-  for (const payload of payloads.all(...versions)) await attempt(payload);
+  for await (const payload of payloads.all(...versions)) await attempt(payload);
 
   // A payload can have a word in common with a message by chance, which makes that look like another one.
   for (const [signature, one] of found) {
@@ -160,6 +161,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
       there: show(note.there),
       payload: visible(show(payload)),
       short: visible(showShort(payload)),
+      ...(note.where && { where: note.where }),
       ...(note.open && { open: true }),
     });
   }
@@ -229,6 +231,17 @@ export async function count(schema: Schema, payloads: unknown[], until: number, 
     }
   }
   return { recorded, stopped: stopped || misses() !== missed };
+}
+
+/**
+ * What both versions have where a finding says that the result changed, for schemas that were made with other random numbers.
+ * Undefined if they still differ there, or if nobody can tell.
+ */
+export async function agreeOn({ path, payload, where }: Finding, older: Schema, newer: Schema, zod: NonNullable<Options['zod']>): Promise<string | undefined> {
+  const [value] = remade(payload);
+  if (value === undefined && payload !== 'undefined') return undefined;
+  forget();
+  return where && (await agreed(new Reader(zod[0]).read(older), new Reader(zod[1]).read(newer), value, path, where));
 }
 
 /** Puts a message on one line. Other spaces stay, as they may be in a value that it quotes. */
