@@ -253,7 +253,7 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(nested({}), nested(cc));
 
     // Everything else is still found, and so is a key that the function makes or reads.
-    await expect(text(row()), text(row(cc, z.string().max(5))), ['rejected', 'to', '"{\\"to\\":\\"2024-01-02\\"}"']);
+    await expect(text(row()), text(row(cc, z.string().max(5))), ['rejected', 'to', '"{\\"to\\":\\"aaaaaa\\"}"']);
     await expect(text(row({}, z.enum(['a', 'b']))), text(row(cc, z.enum(['a']))), ['rejected', 'to', '"{\\"to\\":\\"b\\"}"']);
     await expect(text(row()), text(row(cc, z.number())), ['rejected', 'to', '"{\\"to\\":\\"\\"}"'], ['accepted', 'to', '"{\\"to\\":0}"']);
     await expect(text(row()), text(row({ ...cc, id: z.string() })), ['rejected', 'id', '"{\\"to\\":\\"\\"}"']);
