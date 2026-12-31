@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { types } from 'node:util';
 import { isSchema } from './model.ts';
-import { denied, isGuessed, labelIn, labels, onUse, standIn, textOf, touch } from './stand-in.ts';
+import { denied, isGuessed, labelIn, labels, onUse, standIn, standInLabels, textOf, touch } from './stand-in.ts';
 
 /**
  * Takes note of what the code of the project asks of stand-ins while its modules load. See questions.ts for where these
@@ -52,6 +52,12 @@ export function decider(): string | undefined {
 function note(label: string, isGuess: boolean): void {
   touch(label, isGuess);
   credit(current(), label);
+}
+
+/** The same for all that are in one place. The first one stands for them, but a schema needs the others, too. */
+function noteAll([first, ...others]: Iterable<string>, isGuess: boolean): void {
+  note(first!, isGuess);
+  for (const label of others) touch(label, true);
 }
 
 function credit(statement: Statement, label: string): void {
@@ -155,7 +161,7 @@ function look(value: unknown): unknown {
   if (typeof value !== 'function' && (typeof value !== 'string' || value.length < 10)) return value;
   const label = value === plain ? undefined : labelOf(value);
   const real = actual(value);
-  if (label !== undefined) note(label, real !== value);
+  if (label !== undefined) noteAll(typeof value === 'string' ? standInLabels(value) : [label], real !== value);
   // Another text that is the same takes long to compare, but only once.
   else if (typeof value === 'string') plain = value;
   return real;
@@ -168,7 +174,7 @@ let [list, length]: [unknown, number] = [undefined, 0];
 const labelOf = (value: unknown): string | undefined => (typeof value === 'function' ? labels.get(value) : typeof value === 'string' ? labelIn(value) : undefined);
 
 /** What was in a list, in a set or in the names of a map when it had this size, and how many more of them to look at. */
-const held = new WeakMap<object, { size: number; label: string | undefined; guess: string | undefined; left: number }>();
+const held = new WeakMap<object, { size: number; labels: Set<string>; guesses: Set<string>; left: number }>();
 
 /** To go through all of it takes too long if that is done over and over again, while it grows or shrinks. */
 const MOST = 100_000;
@@ -183,29 +189,31 @@ function lookIn(value: unknown, isCounted = false): unknown {
   const size = sizeOf(value);
   if (size === undefined || (value === list && size === length)) return value;
   let known = held.get(value as object);
-  if (!known) held.set(value as object, (known = { size: -1, label: undefined, guess: undefined, left: MOST }));
+  if (!known) held.set(value as object, (known = { size: -1, labels: new Set(), guesses: new Set(), left: MOST }));
   if (known.size !== size) {
     known.size = size;
     if ((known.left -= size) >= 0) {
-      known.label = known.guess = undefined;
+      [known.labels, known.guesses] = [new Set(), new Set()];
       for (const one of itemsOf(value)) {
         const label = labelOf(one);
-        known.label ??= label;
-        if (label === undefined || (actual(one) === one && !isGuessed(one))) continue;
-        known.guess = label;
-        break;
+        if (label === undefined) continue;
+        const isGuess = actual(one) !== one || isGuessed(one);
+        for (const each of typeof one === 'string' ? standInLabels(one) : [label]) {
+          known.labels.add(each);
+          if (isGuess) known.guesses.add(each);
+        }
       }
     }
   }
-  if (known.label === undefined) {
+  if (!known.labels.size) {
     [list, length] = [value, size];
     return value;
   }
   if (isCounted) {
-    if (known.guess !== undefined) note(known.guess, true);
+    if (known.guesses.size) noteAll(known.guesses, true);
     return value;
   }
-  note(known.label, false);
+  noteAll(known.labels, false);
   // Nothing is found by a guess either.
   return Array.isArray(value) && (known.left -= size) >= 0 ? value.map(actual) : value;
 }

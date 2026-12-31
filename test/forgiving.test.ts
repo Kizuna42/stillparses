@@ -20,7 +20,9 @@ async function load(files: Record<string, string>, labelOf: (path: string) => st
     }],
   });
   const failures: string[] = [];
-  Object.assign(globalThis, { __lost: (file: string, error: Error) => (failures.push(file + ': ' + error.message), 'stand-in') });
+  // It is called for each variable that a statement should have defined.
+  let last: Error | undefined;
+  Object.assign(globalThis, { __lost: (file: string, error: Error) => (error !== last && failures.push(file + ': ' + error.message), (last = error), 'stand-in') });
   // esbuild puts the namespace in front.
   const code = forgiving(outputFiles[0]!.text.replaceAll('"test:', '"'), labelOf);
   const { modules } = (await import('data:text/javascript,' + encodeURIComponent(code + '\n//' + Math.random()))) as { modules: { first: () => unknown } };
