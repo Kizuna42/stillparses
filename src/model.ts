@@ -245,6 +245,7 @@ export class Reader {
         def.options.forEach(forgive);
         return { ...base, kind: 'union', options: def.options.map(child), tag: def.discriminator && tryAll(def) };
       case 'intersection':
+        forgive(schema);
         return { ...base, kind: 'both', sides: [child(def.left), child(def.right)] };
       case 'optional':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined] };

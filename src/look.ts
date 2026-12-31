@@ -84,7 +84,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
   if (!before.ok && !after.ok) return { accepted: false, notes, rejected: true };
   if (before.ok && after.ok) {
     const found = [...differences(before.value, after.value)].flatMap((one) => apart(one, older, payload)).filter((one) => isChange(one, older, payload));
-    if (!found.length || !(recorded || declares(older, payload))) return { accepted: !before.unsure, both: true, notes };
+    if (!found.length || before.unsure || after.unsure || !(recorded || declares(older, payload))) return { accepted: !before.unsure, both: true, notes };
     for (const difference of found) {
       const steps = along(older, difference.path, payload);
       const path = general(difference.path, steps);
@@ -281,7 +281,9 @@ function runNow(schema: Schema, payload: unknown, seed: number, most?: number): 
 function acceptsNow(schema: Schema, make: () => unknown, most?: number): boolean {
   try {
     return strictly(() => ask(schema, make, most)).success;
-  } catch {
+  } catch (error) {
+    // Only another option may have to be waited for.
+    if (isWaiting(error)) throw error;
     return false;
   }
 }

@@ -311,8 +311,17 @@ export function forgive(schema: Definition): void {
         if (label !== undefined) Object.assign(result, { value: standIn(label), aborted: false });
         return result;
       };
-      const result = run(payload, context);
-      return result instanceof Promise ? result.then(settle) : settle(result);
+      // An intersection throws if its two results do not fit together, and that of a side that left something out never does.
+      const recover = (error: unknown) => {
+        if (!/^Unmergable intersection/.test((error as Error)?.message) || !hasStandIn(value)) throw error;
+        return settle({ value, issues: [{ code: 'invalid_intersection_types' }] });
+      };
+      try {
+        const result = run(payload, context);
+        return result instanceof Promise ? result.then(settle, recover) : settle(result);
+      } catch (error) {
+        return recover(error);
+      }
     };
   } else {
     const parse = schema._parse;
