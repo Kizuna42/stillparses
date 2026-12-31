@@ -1338,6 +1338,25 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     assert.equal((await run(endless(50), endless(20), { time: 1_000 })).hollow, true);
   });
 
+  test(version + ': limits on text in an object that has a rule in code', async () => {
+    const isLink = (text: unknown) => typeof text === 'string' && text.startsWith('https://');
+    const text = (most: number) => z.string().max(most);
+    const long = '"https://example.co" + "m".repeat(183)';
+    const post = (most: number) => z.object({ link: text(most) }).refine(({ link }: any) => isLink(link));
+    await expect(post(500), post(200), ['rejected', 'link', '{"link":' + long + '}', /200 character/]);
+    await expect(post(200), post(500), ['accepted', 'link', '{"link":' + long + '}']);
+    await expect(post(500), post(500));
+    const optional = (most: number) => z.object({ link: text(most).optional(), n: z.number() }).refine(({ link }: any) => !link || isLink(link));
+    await expect(optional(500), optional(200), ['rejected', 'link', '{"n":1,"link":' + long + '}']);
+    // The rule may be further out, and what it wants may be in a list or in one side of an intersection.
+    const nested = (most: number) => z.object({ post: z.object({ link: text(most) }) }).refine(({ post }: any) => isLink(post.link));
+    await expect(nested(500), nested(200), ['rejected', 'post.link', '{"post":{"link":' + long + '}}']);
+    const list = (most: number) => z.object({ links: z.array(text(most)).min(1) }).refine(({ links }: any) => links.every(isLink));
+    await expect(list(500), list(200), ['rejected', 'links[]', '{"links":[' + long + ']}']);
+    const both = (most: number) => z.object({ link: text(most) }).and(z.object({ n: z.number().optional() })).refine(({ link }: any) => isLink(link));
+    await expect(both(500), both(200), ['rejected', 'link', '{"link":' + long + '}']);
+  });
+
   test(version + ': a slow rule in code that rejects a text of any other length', async () => {
     const isSlow = (text: string) => {
       if (text.length > 100 && text.startsWith('http')) for (const began = performance.now(); performance.now() - began < 20;);
