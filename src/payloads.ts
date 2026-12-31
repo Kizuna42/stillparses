@@ -726,22 +726,20 @@ export class Payloads {
     yield* WRONG;
     // Where something around this is the same text to a rule, it has been done there.
     const outermost = outer.around.at(-1);
-    if (!(outermost && unwrap(outermost) === unwrap(model))) yield* this.#lengths(model, other, full, place);
+    if (outermost && unwrap(outermost) === unwrap(model)) return;
+    if (isMade(model)) yield* this.#lengths(model, full, spotOf(model, other, full), counts(place, LONGEST_TEXT));
+    // Asking a large object about each of its texts takes the time from what comes after it, so that is only for those that changed.
+    if (outer.spot && !(other && equal(model, other, 'same code'))) yield* this.#lengths(model, full, outer.spot);
   }
 
   /** A rule in code, here or around this, may only let a certain kind of text through. So the limits on its length are tried with texts that it lets through. */
-  *#lengths(model: Model, other: Model | undefined, full: unknown, place: Place): Generator<unknown> {
+  *#lengths(model: Model, full: unknown, { models, value, make }: Spot, more: number[] = []): Generator<unknown> {
     const inner = unwrap(model);
     if (inner.kind !== 'leaf' || !inner.lengths) return;
-    // Asking a large object about each of its texts takes the time from what comes after it, so that is only for those that changed.
-    const spot = other && equal(model, other, 'same code') ? undefined : place.spot;
-    const isOwn = isMade(model);
-    if (!spot && !isOwn) return;
-    const lengths = new Set([...inner.lengths.flatMap((limit) => [limit, limit + 1, limit - 1]), ...(isOwn ? counts(place, LONGEST_TEXT) : [])]);
+    const lengths = new Set([...inner.lengths.flatMap((limit) => [limit, limit + 1, limit - 1]), ...more]);
     const outer = this.#busy.at(-1);
     // A rule that takes its time may reject all of these, and then nobody else gets to look at the clock.
     const isLate = () => clock() > (outer?.until ?? this.#until) && ((outer ?? this).stopped = true);
-    const { models, value, make } = spot ?? spotOf(model, other, full);
     const fits = (text: string) => !isLate() && make(text).some((whole) => models.some((one) => accepts(one, whole)));
     const usual = typeof value === 'string' ? value : full;
     const canMake = (length: number) => length > 0 && length <= LONGEST_TEXT;

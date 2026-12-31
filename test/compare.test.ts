@@ -1357,6 +1357,11 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(both(500), both(200), ['rejected', 'link', '{"link":' + long + '}']);
     const later = (most: number) => z.object({ link: text(most) }).refine(async ({ link }: any) => isLink(link));
     await expect(later(500), later(200), ['rejected', 'link', '{"link":' + long + '}']);
+    // A field with a rule of its own is also tried with texts that the other rule only lets through once they are longer.
+    const isStrong = (text: string) => /[A-Z]/.test(text) && /[0-9]/.test(text);
+    const twice = (most: number) => z.object({ word: text(most).refine(isStrong) }).refine(({ word }: any) => word.length >= 25);
+    const { findings: [grown] } = await run(twice(30), twice(5), { constants: [25, 26, 24] });
+    assert.deepEqual([grown?.kind, grown?.path], ['rejected', 'word']);
     // With many fields that did not change, such texts would take the time from what comes after them.
     let longest = 0;
     const price = (most: number) => z.object({ link: z.string().url(), n: z.number() }).refine(({ link, n }: any) => {
