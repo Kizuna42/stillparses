@@ -260,6 +260,9 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(text(z.object({ id: z.string() }), made), text(z.object({ id: z.string(), extra: z.string().optional() }), made), ['rejected', 'extra', '"a"']);
     const renamed = text(row(), (text) => ({ to: JSON.parse(text).cc }));
     assert.ok((await run(renamed, text(z.object({ cc: z.string().max(5) })))).findings.some(({ kind, path }) => kind === 'rejected' && path === 'cc'));
+    const either = text(row(), (text) => ({ to: JSON.parse(text).cc ?? JSON.parse(text).to }));
+    await expect(either, text(row(cc)), ['changed', 'to', '"{\\"to\\":\\"a\\",\\"cc\\":\\"\\"}"'], ['rejected', 'to', '"{\\"cc\\":\\"a\\"}"']);
+    await expect(text(row().passthrough()), text(row(cc).passthrough()));
     const map = (inner: unknown) => z.map(z.string(), inner);
     await expect(map(row()), map(row(cc, z.string().max(5))), ['rejected', '*.to', 'new Map([["a",{"to":"aaaaaa"}]])']);
     await expect(map(row()), map(row(cc).strict()), ['rejected', '*', 'new Map([["a",{"to":"a","undeclaredKey":1}]])']);

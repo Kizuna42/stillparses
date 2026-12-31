@@ -5,7 +5,7 @@ import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
 import { blame, explained, standInLabel } from './stand-in.ts';
 import { isByChance, restart } from './steady.ts';
-import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, own, ranked, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, own, prune, ranked, set, STRANGER, unwrap } from './walk.ts';
 
 /**
  * rejected: the old version accepts a payload that the new one rejects. Data written before the change is at risk.
@@ -390,9 +390,8 @@ export function declares(model: Model, value: unknown): boolean {
 }
 
 /**
- * The same for a text. If it is JSON, what is in there has to be known to the schema that comes after the function. If that
- * schema does not accept it, the function makes something else of it, and may well read a key that is not declared. "above" is
- * where this has been with the same text, as a schema can contain itself.
+ * The same for a text. If it is JSON, what is in there has to be known to the schema that comes after the function, or else to
+ * the function. "above" is where this has been with the same text, as a schema can contain itself.
  */
 function declaresText(model: Model, text: string, above: Model[] = []): boolean {
   if (above.includes(model)) return true;
@@ -411,11 +410,22 @@ function declaresText(model: Model, text: string, above: Model[] = []): boolean 
       } catch {
         return true;
       }
-      return declares(to, value) || !accepts(to, value);
+      return declares(to, value) || reads(model, to, text, value);
     }
     default:
       return true;
   }
+}
+
+/** Whether a function makes use of a key in some JSON that the schema after it does not declare, as the result is another one without it. */
+function reads(model: Model, to: Model, text: string, value: unknown): boolean {
+  const known = prune(to, value);
+  // Not every kind of schema can be asked to leave a key out. If this one would not even take the value, the function has changed it.
+  if (known === value) return !accepts(to, value);
+  const [all, some] = [text, JSON.stringify(known)].map((one) => runNow(model.schema, one, 1));
+  if (!all?.ok || !some?.ok) return true;
+  // One that keeps every key has them in the result as well.
+  return !differences(prune(to, all.value), some.value).next().done;
 }
 
 /** The options of a union that accept a value, or all of them if none does. */
