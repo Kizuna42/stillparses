@@ -957,6 +957,18 @@ test('a slow function that draws a random number does not hold up the other find
   assert.ok(calls < 75, String(calls));
 });
 
+test('a random number with few values, after a slow function has used up the time', async () => {
+  const slow = z.string().transform((text) => {
+    for (const until = performance.now() + 100; performance.now() < until; );
+    return text + Math.random();
+  });
+  const digit = z.string().default(() => String(Math.floor(Math.random() * 10)));
+  // The old version has another digit for the second seed, and the new one has the same.
+  const post = (count: number, more: object) => z.object({ a: z.number().default(count), b: z.number().default(count), ...more, digit, slow });
+  const { findings } = await run(post(1, { token: z.string().default(() => String(Math.random())) }), post(2, {}), { time: 1, recorded: [{ slow: '' }] });
+  assert.deepEqual(findings.map(({ path }) => path).toSorted(), ['a', 'b', 'token']);
+});
+
 test('one rule is one finding, whatever its message quotes', async () => {
   const id = z.string().superRefine((id, context) => {
     if (!/^[a-z]+$/.test(id)) context.addIssue({ code: 'custom', message: 'The id ' + id + ' can only have letters' });

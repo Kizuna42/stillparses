@@ -280,12 +280,13 @@ const SEEDS = [2, ...Array.from({ length: 8 }, (_, index) => Math.imul(index + 1
 /**
  * Whether a difference comes and goes with the random numbers, in which case it says nothing about the schema. If one of the
  * versions has the same value each time, the difference is there whatever the numbers are. "budget" is the time in
- * milliseconds for more than two of them. Several differences share it, as a function can be slow.
+ * milliseconds for more than two of them. Several differences share it, as a function can be slow. Once the old version is
+ * known to vary, the new one is asked with all of them, since the same value twice would look like one that never changes.
  */
 export async function isRandom(older: Model, newer: Model, payload: unknown, note: Note, budget: { left: number }): Promise<boolean> {
   if (note.kind !== 'changed') return false;
   const before = await varies(older, older, payload, note, budget);
-  const after = before && (await varies(newer, older, payload, note, budget));
+  const after = before && (await varies(newer, older, payload, note));
   return !!after && (before === 'here' || after === 'here');
 }
 
@@ -294,7 +295,7 @@ export async function isRandom(older: Model, newer: Model, payload: unknown, not
  * there in one version, its key may be random, and the other version never has it. All that can be seen there is that another
  * key next to it comes and goes. Places have their names from the old version, like the one in the note.
  */
-async function varies(version: Model, older: Model, payload: unknown, note: Note, budget: { left: number }): Promise<'here' | 'nearby' | undefined> {
+async function varies(version: Model, older: Model, payload: unknown, note: Note, budget = { left: Infinity }): Promise<'here' | 'nearby' | undefined> {
   // Then it makes no difference that it was another one each time.
   const isOneSided = note.reason.startsWith('was ') || note.reason === 'is now dropped';
   const [place, parent] = [showPath(note.path), showPath(note.path.slice(0, -1))];
