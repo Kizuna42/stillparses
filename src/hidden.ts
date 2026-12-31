@@ -1,4 +1,4 @@
-import type { Note } from './look.ts';
+import { declares, type Note } from './look.ts';
 import type { Model } from './model.ts';
 import type { Payloads } from './payloads.ts';
 import { differs } from './same.ts';
@@ -15,9 +15,9 @@ export interface Hidden {
 
 /**
  * Finds the objects of which no old data gets past the rejections. "rejections" has a payload for each set of them, and
- * "reported" the paths of those that became a finding.
+ * "reported" the paths of those that became a finding. "shared" are some payloads that both versions accept.
  */
-export function hiding(older: Model, newer: Model, rejections: { payload: unknown; notes: Note[] }[], reported: Set<string>, payloads: Payloads): Hidden[] {
+export async function hiding(older: Model, newer: Model, rejections: { payload: unknown; notes: Note[] }[], shared: unknown[], reported: Set<string>, payloads: Payloads): Promise<Hidden[]> {
   const found: Hidden[] = [];
   // One that takes more to accept says nothing new about the same object, so the fewest reasons come first.
   for (const { payload, notes } of [...rejections].sort((a, b) => a.notes.length - b.notes.length)) {
@@ -30,7 +30,7 @@ export function hiding(older: Model, newer: Model, rejections: { payload: unknow
     for (const { path, place = [] } of notes) {
       const [before, after] = [older, newer].map((model) => [model, ...along(model, place, payload).map(({ inner }) => inner)]) as [(Model | undefined)[], (Model | undefined)[]];
       // The outermost one speaks for those in it.
-      const isHidden = (one: Model | undefined, index: number): boolean => {
+      const isHidden = async (one: Model | undefined, index: number): Promise<boolean> => {
         const [two, here] = [after[index], place.slice(0, index)];
         const value = at(payload, here);
         if (!one || !two || !isPlain(value)) return false;
@@ -39,13 +39,21 @@ export function hiding(older: Model, newer: Model, rejections: { payload: unknow
         const inner = places.filter((each) => here.every((key, step) => each[step] === key)).map((each) => each.slice(index));
         // A rule for the whole object can be around it, and has no say either while a field is wrong.
         const isAround = inner.every((each) => each.length) && [one, two].some(isRuled);
-        return (isAround || differs(old!, now!, inner)) && !payloads.meet(one, two, old!, now!);
+        if (!isAround && !differs(old!, now!, inner)) return false;
+        const isShared = shared.some((each) => {
+          const there = at(each, here);
+          const model = isPlain(there) && (index ? along(older, here, each).at(-1)!.inner : older);
+          return model && meant(model, there) === old && declares(old!, there);
+        });
+        return !isShared && !(await payloads.meet(one, two, old!, now!));
       };
-      const depth = before.findIndex((one, index) => {
-        const key = showPath(place.slice(0, index));
-        return known.get(key) ?? known.set(key, isHidden(one, index)).get(key)!;
-      });
-      if (depth < 0) continue;
+      let depth = 0;
+      for (; depth < before.length; depth++) {
+        const key = showPath(place.slice(0, depth));
+        if (!known.has(key)) known.set(key, await isHidden(before[depth], depth));
+        if (known.get(key)) break;
+      }
+      if (depth === before.length) continue;
       const where = visible(showPath(path.slice(0, depth)));
       if (!found.some((one) => one.path === where && one.behind.every((each) => reasons.has(each)))) found.push({ path: where, behind });
     }

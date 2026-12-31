@@ -91,15 +91,18 @@ export function differs(one: Model, two: Model, paths: PropertyKey[][], assumed 
   if (paths.every((path) => path.length) && (one.rules !== two.rules || fate(one) !== fate(two) || isCoded(one) || isCoded(two))) return true;
   // Of something inside, nothing is left to say if a path ends there.
   const isMore = (child: () => Model, other: () => Model, further: PropertyKey[][]) => further.every((path) => path.length) && differs(child(), other(), further, assumed, depth + 1);
-  const next = paths.filter((path) => path.length).map((path) => path.slice(1));
+  const inside = paths.filter((path) => path.length);
+  const next = inside.map((path) => path.slice(1));
   const [ones, twos] = [children(one), children(two)];
   if (one.kind !== 'object') {
-    // These pass a value on, and the others have it one step further in.
-    const further = ['wrap', 'pipe', 'union', 'both'].includes(one.kind) ? paths : next;
-    return ones.length !== twos.length || ones.some(([, child], index) => isMore(child, twos[index]![1], further));
+    // These pass a value on, and the others have it one step further in. In a tuple, each item has a place of its own.
+    const isPassed = ['wrap', 'pipe', 'union', 'both'].includes(one.kind);
+    const items = one.kind === 'tuple' ? one.items.length : 0;
+    const under = (index: number) => (isPassed ? paths : items ? next.filter((_, at) => Math.min(Number(inside[at]![0]), items) === index) : next);
+    return ones.length !== twos.length || ones.some(([, child], index) => isMore(child, twos[index]![1], under(index)));
   }
   const [before, after] = [new Map(ones), new Map(twos)];
-  const under = Map.groupBy(paths.filter((path) => path.length), ([first]) => String(first));
+  const under = Map.groupBy(inside, ([first]) => String(first));
   return [...new Set([...before.keys(), ...after.keys()])].some((key) => {
     const further = (under.get(key) ?? []).map((path) => path.slice(1));
     const [child, other] = [before.get(key), after.get(key)];

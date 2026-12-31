@@ -691,6 +691,8 @@ test('other changes behind a finding that is ignored', () => {
     List: [job('jobs: z.array(' + job(three) + ')'), job('jobs: z.array(' + job(team + five) + ')'), 'jobs[].team', 'jobs[]'],
     Optional: [job('job: ' + job(three) + '.optional()'), job('job: ' + job(team + five) + '.optional()'), 'job.team', 'job'],
     Union: [event(three), event(team + five), 'team'],
+    Pair: [job('pair: z.tuple([z.object({}), ' + job('team: z.number().default(3)') + '])'), job('pair: z.tuple([' + job('team: z.string()') + ', ' + job('team: z.number().default(5)') + '])'), 'pair[0].team'],
+    Awaited: [job(three), job('team: z.string().optional(), ' + five) + ".refine(async (job) => !!job.team, { path: ['team'] })", 'team'],
     // Base has the same object without the rule, and is compared before this one.
     Guarded: [job(three), job('team: z.string().optional(), ' + five) + ".refine((job) => job.team, { path: ['team'] })", 'team'],
   };
@@ -699,6 +701,7 @@ test('other changes behind a finding that is ignored', () => {
     Alone: [job('to: z.string().trim(), ' + three), job('to: z.string().trim(), ' + team + three), 'team'],
     Inside: [job('job: ' + job('to: z.string()')), job('job: ' + job('to: z.string(), ' + team)), 'job.team'],
     Nested: ["z.object({ to: z.string(), get jobs() { return z.array(Nested).optional(); } })", 'z.object({ to: z.string(), ' + team + "get jobs() { return z.array(Nested).optional(); } })", 'team'],
+    Asked: [job('to: z.string(), ' + three), job('to: z.string(), ' + five) + ".refine(async (job) => job.to === 'x', { path: ['to'] })", 'to'],
     Shorter: [job('to: z.string().max(10), ' + three), job('to: z.string().max(5), ' + five), 'to'],
     Choice: [job("to: z.enum(['a', 'b']), " + three), job("to: z.enum(['b']), " + five), 'to'],
     Null: [job('to: z.string().nullable(), ' + three), job('to: z.string(), ' + five), 'to'],

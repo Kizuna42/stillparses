@@ -96,6 +96,8 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
   const seen = new Set<string>();
   /** A payload for each set of reasons to reject one. */
   const rejections = new Map<string, { payload: unknown; notes: Note[] }>();
+  /** Some payloads that both versions accept. */
+  const shared: unknown[] = [];
   let accepted = 0;
   const missed = misses();
   const attempt = async (payload: unknown, recorded = false) => {
@@ -103,6 +105,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     if (!isNew(seen, text)) return undefined;
     const result = await look(...versions, payload, { recorded });
     if (result.accepted) accepted++;
+    if (result.both && shared.length < 1_000) shared.push(payload);
     if (result.accepted && !result.both && result.notes.size) {
       const reasons = [...result.notes.keys()].sort().join('\n');
       if (!rejections.has(reasons)) rejections.set(reasons, { payload, notes: [...result.notes.values()] });
@@ -174,7 +177,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     missing,
     stopped,
     hollow: payloads.hollow,
-    hidden: hiding(...versions, [...rejections.values()], known, payloads),
+    hidden: await hiding(...versions, [...rejections.values()], shared, known, payloads),
     rejected,
     beyond: [...payloads.beyond],
     cut,

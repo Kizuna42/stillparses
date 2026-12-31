@@ -3,7 +3,7 @@ import { ask, clock, LONG, miss, misses } from './ask.ts';
 import { constantsIn, toTry } from './constants.ts';
 import { remembered } from './doubt.ts';
 import { fileValues } from './files.ts';
-import { declares, glance } from './look.ts';
+import { declares, glance, look } from './look.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { asTexts } from './numbers.ts';
 import { rowOf, type Row } from './rows.ts';
@@ -210,11 +210,17 @@ export class Payloads {
    * Whether there is old data for an object that both versions accept. "older" and "newer" are all that has a say in this
    * place, such as a union, and "one" and "two" are the objects in there.
    */
-  meet(older: Model, newer: Model, one: Model, two: Model): boolean {
+  async meet(older: Model, newer: Model, one: Model, two: Model): Promise<boolean> {
     // What a union accepts may have been for another option.
     if (unwrap(older) === one && met.has(pairOf(older, newer))) return true;
     const ordinary = (['full', 'small'] as const).flatMap((size) => [this.ordinary(one, two, size, start(false)), this.ordinary(two, one, size, start(true))]);
-    return ordinary.flatMap((value) => [value, prune(one, value)]).some((value) => isPlain(value) && declares(one, value) && accepts(older, value) && accepts(newer, value));
+    for (const value of ordinary.flatMap((value) => [value, prune(one, value)])) {
+      if (!isPlain(value) || !declares(one, value)) continue;
+      const { both, late } = await look(older, newer, value);
+      // Without an answer in time nobody knows, and the report has the schema in another list.
+      if (both || late) return true;
+    }
+    return false;
   }
 
   #part(older: Model, newer: Model, mentioned: unknown[]): Part {
