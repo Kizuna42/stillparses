@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { runInThisContext } from 'node:vm';
 import { z } from 'zod';
 import * as mini from 'zod/mini';
 import { z as z3 } from 'zod/v3';
@@ -462,6 +463,46 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     assert.deepEqual(findings.map(({ path }) => path), ['n']);
   });
 
+  test(version + ': a discriminated union with a tag that was not loaded', async () => {
+    const [{ Kind }, { Other }]: any[] = [standIn('a-package'), standIn('b-package')];
+    const event = (tag: unknown, most = 100) => z.object({ type: z.literal(tag), note: z.string().max(most) });
+    const card = z.object({ type: z.literal('card'), number: z.string() });
+    const known = z.discriminatedUnion('type', [card, event('cash')]);
+    const open = z.discriminatedUnion('type', [card, event(Kind.Cash)]);
+    const all = z.discriminatedUnion('type', [card, event('cash'), event('bank')]);
+    const bank = z.object({ type: z.literal('bank'), iban: z.string().max(100) });
+    const [many, few] = [z.discriminatedUnion('type', [card, z.object({ type: z.literal('cash') }), bank]), z.discriminatedUnion('type', [card, z.object({ type: z.literal(Kind.Cash) })])];
+    // It may well be the same tag as before. If one is gone, it may be that one, but then nobody knows what its option had.
+    for (const [older, newer] of [[known, open], [open, known], [all, open], [open, all], [many, few], [few, many], [z.object({ a: z.array(few) }), z.object({ a: z.array(many) })]]) {
+      const { findings, missing } = await run(older, newer);
+      assert.deepEqual([findings, missing], [[], ['a-package']]);
+    }
+    // What else is in the options is known.
+    await expect(open, z.discriminatedUnion('type', [card, event(Kind.Cash, 9)]), ['rejected', 'note', '{"type":"a","note":"aaaaaaaaaa"}']);
+    const { findings } = await run(open, z.discriminatedUnion('type', [card.extend({ number: z.string().max(5) }), event(Kind.Cash)]));
+    assert.deepEqual(findings.map(({ path, payload }) => [path, payload]), [['number', '{"type":"card","number":"aaaaaa"}']]);
+    // Any of several could be meant.
+    const several = (most: number) => z.discriminatedUnion('type', [card, event('x-' + Kind.Cash), z.object({ type: z.literal(Other.Bank), iban: z.string().max(most) })]);
+    await expect(several(100), several(9), ['rejected', 'iban', '{"type":"a","iban":"aaaaaaaaaa"}']);
+    assert.deepEqual((await run(z.discriminatedUnion('type', [card, event('cash'), bank]), several(100))).findings, []);
+    // A tag that both versions know leads to its own option.
+    const next = (most: number) => z.discriminatedUnion('type', [z.object({ type: z.literal(Kind.Cash) }), bank.extend({ iban: z.string().max(most) })]);
+    await expect(next(100), next(9), ['rejected', 'iban', '{"type":"bank","iban":"aaaaaaaaaa"}']);
+    const kinds = (tag: unknown, most: number) => z.discriminatedUnion('type', [z.object({ type: tag, note: z.string().max(most) }), bank]);
+    const late = ['rejected', 'note', '{"type":"card","note":"aaaaaaaaaa"}'] as Expected;
+    await expect(kinds(z.enum(['card', Kind.Cash]), 100), kinds(z.enum(['card', 'cash']), 9), late);
+    await expect(kinds(z.literal('card').refine((type: string) => Kind.isCard(type)), 100), kinds(z.literal('card'), 9), late);
+    // Two that were not loaded are not the same one, whatever their order.
+    const [some, others] = [z.object({ type: z.literal(Kind.Cash), a: z.string().optional() }), z.object({ type: z.literal(Other.Bank), b: z.string().optional() })];
+    assert.deepEqual((await run(z.discriminatedUnion('type', [some, others]), z.discriminatedUnion('type', [others, some]))).findings, []);
+  });
+
+  if (z !== z3) test(version + ': a discriminated union that fails once it is used', async () => {
+    // Zod looks at a z.lazy() no sooner than that, and several schemas can share one.
+    const bad = z.discriminatedUnion('type', [z.object({ type: z.literal('card') }), z.lazy(() => z.discriminatedUnion('type', [z.lazy(() => z.string()) as any, z.object({ type: z.literal('cash') })]))]).optional();
+    for (const key of ['a', 'b']) await expect(z.object({ [key]: z.string().max(100), bad }), z.object({ [key]: z.string().max(9), bad }), ['rejected', key, `{"${key}":"aaaaaaaaaa"}`]);
+  });
+
   test(version + ': nor what a function made with the help of something that was not loaded', async () => {
     const { isDefined, isCode }: any = standIn('a-package');
     const record = z.record(z.string(), z.string());
@@ -736,6 +777,86 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(z.bigint(), z.bigint().max(9n), ['rejected', '', '10n']);
   });
 
+  test(version + ': the limit of a list whose items have to differ', async () => {
+    const areUnique = (items: Iterable<unknown>) => new Set(items).size === [...items].length;
+    const areNew = (items: any[]) => areUnique(items.map(({ id }) => id));
+    const list = (item: any, rule: (items: any[]) => boolean = areUnique) => (most: number) => z.array(item).max(most).refine(rule);
+    const choices = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+    const lists: Record<string, (most: number) => any> = {
+      texts: list(z.string()),
+      'a superRefine': (most) => z.array(z.string()).max(most).superRefine((items: string[], context: any) => {
+        if (!areUnique(items)) context.addIssue({ code: 'custom', message: 'twice' });
+      }),
+      'without regard to case': list(z.string(), (items) => areUnique(items.map((item) => item.trim().toLowerCase()))),
+      ids: list(z.object({ name: z.string(), id: z.string().uuid(), on: z.boolean() }), areNew),
+      'ids further in': list(z.object({ user: z.object({ id: z.number().int() }) }), (items) => areNew(items.map(({ user }) => user))),
+      'ids in a union': list(z.discriminatedUnion('type', [z.object({ type: z.literal('a'), id: z.string() }), z.object({ type: z.literal('b'), id: z.string() })]), areNew),
+      'items with a rule': list(z.object({ to: z.number(), from: z.number(), id: z.string() }).refine(({ from, to }: any) => from <= to), (items) => areUnique(items.map(({ from }) => from))),
+      pairs: list(z.object({ a: z.enum(['a', 'b', 'c']), b: z.enum(['a', 'b', 'c']) }), (items) => areUnique(items.map(({ a, b }) => a + b))),
+      'pairs next to a price': list(z.object({ a: z.enum(['a', 'b', 'c']), b: z.enum(['a', 'b', 'c']), price: z.number() }), (items) => areUnique(items.map(({ a, b }) => a + b))),
+      'choices or null': list(z.enum(choices.slice(0, 5)).nullable()),
+      'lists of choices': list(z.array(z.enum(['a', 'b'])), (items) => areUnique(items.map((item) => item.join()))),
+      // The rule mentions a length for which there are not enough letters.
+      letters: list(z.string().length(1), (items) => areUnique(items) && items.length < 100),
+      tuples: list(z.tuple([z.string(), z.number()]), (items) => areUnique(items.map(([key]) => key))),
+      numbers: list(z.number()),
+      'numbers from 0 to 1': list(z.number().min(0).max(1)),
+      choices: list(z.enum(choices)),
+      literals: list(z.union(choices.map((choice) => z.literal(choice)))),
+      dates: list(z.date(), (items) => areUnique(items.map(Number))),
+      uuids: list(z.string().uuid()),
+      emails: list(z.string().email()),
+      codes: list(z.string().regex(/^[A-Z]{3}-\d\d$/)),
+      'a set of emails': (most) => z.set(z.string().email()).max(most),
+      'a set of ids': (most) => z.set(z.object({ id: z.string(), name: z.string() })).max(most).refine((items: Set<any>) => areNew([...items])),
+    };
+    for (const [name, make] of Object.entries(lists)) {
+      const { findings, beyond } = await run(make(10), make(5));
+      const found = findings.map(({ kind, path, payload }) => [kind, path, [...(runInThisContext('(' + payload + ')') as Iterable<unknown>)].length]);
+      assert.deepEqual([found, beyond], [[['rejected', '', 6]], []], name);
+    }
+
+    await expect(z.array(z.string()).refine(areUnique), z.array(z.string()).max(5).refine(areUnique), ['rejected', '', '["a","","c","d","e","f"]']);
+    const post = (most: number) => z.object({ tags: z.array(z.string()).max(most) }).refine(({ tags }: any) => areUnique(tags));
+    await expect(post(10), post(5), ['rejected', 'tags', '{"tags":["a","","c","d","e","f"]}']);
+    const { findings } = await run(z.set(z.string().uuid()).max(20), z.set(z.string().uuid()).max(15));
+    assert.deepEqual(findings.map(({ kind }) => kind), ['rejected']);
+
+    // Without such a rule, a list of the same items is easier to read.
+    const other = list(z.string(), ([first]) => first !== 'none');
+    await expect(other(10), other(5), ['rejected', '', 'Array(6).fill("a")']);
+  });
+
+  test(version + ': a limit for which there are not enough different items is told', async () => {
+    const areUnique = (items: unknown[]) => new Set(items).size === items.length;
+    const beyond = async (make: (most: number) => unknown) => (await run(make(10), make(5))).beyond.sort((a, b) => a - b);
+    const code = z.string().regex(/^(?:aa|bb)x$/);
+    assert.deepEqual(await beyond((most) => z.array(code).max(most).refine(areUnique)), [5, 10]);
+    assert.deepEqual(await beyond((most) => z.object({ codes: z.array(code).max(most) }).refine(({ codes }: any) => areUnique(codes))), [5, 10]);
+    assert.deepEqual(await beyond((most) => z.set(code).max(most)), [5, 10]);
+    assert.deepEqual(await beyond((most) => z.array(code).max(most).refine(async (codes: string[]) => areUnique(codes))), [5, 10]);
+    assert.deepEqual(await beyond((most) => z.array(z.instanceof(URL)).max(most).refine((urls: URL[]) => areUnique(urls.map(String)))), [5, 10]);
+    // There are no more than two choices, and the other rule does not mind if they are the same.
+    assert.deepEqual(await beyond((most) => z.set(z.enum(['a', 'b'])).max(most)), []);
+    assert.deepEqual(await beyond((most) => z.array(z.enum(['a', 'b'])).max(most).refine(areUnique)), []);
+    assert.deepEqual(await beyond((most) => z.array(code).max(most).refine((codes: string[]) => codes[0] !== 'none')), []);
+    assert.deepEqual(await beyond((most) => z.object({ codes: z.array(code).max(most), name: z.string() }).refine(({ name }: any) => name !== 'none')), []);
+    assert.deepEqual(await beyond((most) => z.object({ codes: z.union([z.string(), z.array(code).max(7)]), name: z.string().max(most) }).refine(({ name }: any) => name !== 'none')), []);
+  });
+
+  test(version + ': long lists of large items do not take the place of other payloads', async () => {
+    const row = (most: number) => z.object({ ...Object.fromEntries(Array.from({ length: 41 }, (_, index) => ['k' + index, z.string()])), last: z.string().max(most) });
+    const rows = (most: number) => z.array(row(most)).max(200).refine((items: any[]) => new Set(items.map(({ k0 }) => k0)).size === items.length);
+    const { findings, stopped, payloads } = await run(rows(9), rows(5));
+    assert.deepEqual([findings.map(({ kind, path }) => [kind, path]), stopped], [[['rejected', '[].last']], false]);
+    assert.ok(payloads > 5_000, String(payloads));
+
+    // Each item has a list of its own, as with the numbers that stand for a text.
+    const texts = (most: number) => z.array(z.object({ numbers: z.array(z.number()).length(1536), text: z.string().max(most) })).max(100).refine((items: any[]) => items.length !== 77);
+    const long = await run(texts(9), texts(5));
+    assert.deepEqual([long.findings.map(({ path }) => path), long.stopped], [['[].text'], false]);
+  });
+
   test(version + ': a default that depends on chance or the clock is not a change', () =>
     expect(
       z.object({ id: z.string().default(() => crypto.randomUUID()), at: z.date().default(() => new Date()), n: z.number() }),
@@ -939,6 +1060,69 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(html(z.string().optional()), html(z.string()), ['rejected', 'lang', '{"html":"a"}']);
     const image = (types: string[]) => z.union([z.object({ url: z.string() }), z.object({ base64: z.string(), type: z.enum(types) })]);
     await expect(image(['png', 'jpeg']), image(['png']), ['rejected', 'type', '{"base64":"a","type":"jpeg"}']);
+  });
+
+  test(version + ': options that only differ further in', async () => {
+    const text = '"a".repeat(51)';
+    const either = async (first: unknown, make: (rule: any) => unknown, [older, newer]: [unknown, unknown], ...expected: Expected[]) => {
+      const [one, two] = [make(older), make(newer)];
+      await expect(z.union([first, one]), z.union([first, two]), ...expected);
+      await expect(z.union([one, first]), z.union([two, first]), ...expected);
+      // Nothing changes for a payload if the options only stand in another order.
+      await expect(z.union([first, one]), z.union([one, first]));
+    };
+    const limited: [unknown, unknown] = [z.string(), z.string().max(50)];
+
+    await either(z.array(z.string()), z.array, [z.number(), z.number().max(100)], ['rejected', '[]', '[101]']);
+    const hook = (event: object) => z.object({ event: z.object(event) });
+    await either(hook({ type: z.literal('message'), text: z.string() }), (emoji) => hook({ type: z.literal('reaction'), emoji }), [z.enum(['up', 'down', 'heart']), z.enum(['up', 'down'])],
+      ['rejected', 'event.emoji', '{"event":{"type":"reaction","emoji":"heart"}}']);
+    const base = z.object({ id: z.string() });
+    await either(base.and(z.object({ type: z.literal('count'), value: z.number() })), (value) => base.and(z.object({ type: z.literal('name'), value })), limited,
+      ['rejected', 'value', `{"id":"a","type":"name","value":${text}}`]);
+
+    await either(z.array(z.string()), (rule) => z.array(z.object({ text: rule })), limited, ['rejected', '[].text', `[{"text":${text}}]`]);
+    await either(z.record(z.string(), z.number()), (rule) => z.record(z.string(), rule), limited, ['rejected', '*', `{"a":${text}}`]);
+    await either(z.tuple([z.literal('eq'), z.number()]), (rule) => z.tuple([z.literal('like'), rule]), limited, ['rejected', '[1]', `["like",${text}]`]);
+    const user = (fields: object) => z.object({ user: z.object(fields) });
+    await either(user({ email: z.string() }), (phone) => user({ phone }), limited, ['rejected', 'user.phone', `{"user":{"phone":${text}}}`]);
+    const maybe = (fields: object) => z.object({ user: z.object(fields).optional() });
+    await either(maybe({ email: z.string() }), (phone) => maybe({ phone }), limited, ['rejected', 'user.phone', `{"user":{"phone":${text}}}`]);
+    await either(z.array(user({ email: z.string() })), (phone) => z.array(user({ phone })), limited, ['rejected', '[].user.phone', `[{"user":{"phone":${text}}}]`]);
+    // One side of an intersection knows the type, and the other one has what changed. Alone it looks like that of the first option.
+    const sides = (type: string, value: unknown) => z.object({ type: z.literal(type) }).and(z.object({ value }));
+    await either(sides('count', z.number()), (value) => sides('name', value), limited, ['rejected', 'value', `{"type":"name","value":${text}}`]);
+    await either(sides('title', z.string()), (value) => sides('name', value), limited, ['rejected', 'value', `{"type":"name","value":${text}}`]);
+    // The first option still has the field that is gone from the second one.
+    const noted = (type: string, fields: object) => z.object({ type: z.literal(type) }).and(z.object(fields));
+    const both = (fields: object) => z.union([noted('count', { value: z.string(), note: z.string() }), noted('name', fields)]);
+    const { findings } = await run(both({ value: z.string(), note: z.string() }), both({ value: z.string().max(50) }));
+    assert.ok(findings.some(({ kind, path }) => kind === 'rejected' && path === 'value'), JSON.stringify(findings));
+    // An option can be a union, too.
+    await either(z.array(z.date()), (rule) => z.array(z.boolean()).or(z.array(rule)), [z.string().max(100), z.string().max(50)], ['rejected', '[]', `[${text}]`]);
+  });
+
+  test(version + ': what is further in does not outweigh the rest of an option', async () => {
+    const paths = async (...both: [unknown, unknown]) => new Set((await run(...both)).findings.map(({ kind, path }) => kind + ' ' + path));
+    const either = (make: (rule: any) => unknown, other: unknown) => (rule: any) => z.union([make(rule), other]);
+    const next = either((rule) => z.object({ data: z.object({ next: rule.optional() }) }), z.object({ data: z.string() }));
+    assert.ok((await paths(next(z.null()), next(z.string()))).has('rejected data.next'));
+    const blocks = either((type) => z.object({ value: z.array(z.object({ type, text: z.string() })) }), z.object({ value: z.string() }));
+    assert.ok((await paths(blocks(z.literal('text')), blocks(z.literal('paragraph')))).has('rejected value[].type'));
+    const event = (type: string, version: number, name: any) => z.object({ type: z.literal(type), meta: z.object({ version: z.literal(version), schema: z.literal('v' + version) }), name });
+    const events = (version: number, name: any) => z.discriminatedUnion('type', [event('created', version, name), event('deleted', 1, z.string())]);
+    assert.ok((await paths(events(1, z.string()), events(2, z.string().max(50)))).has('rejected meta.version'));
+    const profile = (prefix: string, value: any) => z.union([
+      z.object({ value, profile: z.object(Object.fromEntries([1, 2, 3, 4, 5].map((index) => [prefix + index, z.string().optional()]))) }),
+      z.object({ value: z.number(), company: z.string() }),
+    ]);
+    assert.ok((await paths(profile('a', z.string()), profile('b', z.string().max(50)))).has('rejected value'));
+    // Both sides have the same field, and one of them allows less.
+    const user = either((id) => z.object({ kind: z.literal('a'), role: z.enum(['admin', 'owner']) }).and(z.object({ id, role: z.enum(['guest', 'user', 'admin', 'owner']) })), z.object({ kind: z.literal('b') }));
+    assert.deepEqual(await paths(user(z.string()), user(z.string().max(50))), new Set(['rejected id']));
+    // Next to a literal that changed, a text looks more alike than the intersection itself.
+    const point = (name: string, value: any) => z.union([z.string(), z.object({ value }).and(z.object({ name: z.literal(name) }))]);
+    assert.ok((await paths(point('a', z.string()), point('b', z.string().max(50)))).has('rejected value'));
   });
 
   test(version + ': the place is that of the option at hand', async () => {
