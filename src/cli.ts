@@ -8,7 +8,7 @@ import { parseArgs } from 'node:util';
 import type { Tree } from './bundle.ts';
 import { candidates, check, type Report, type Request } from './check.ts';
 import type { Failure } from './child.ts';
-import { changedConstants } from './constants.ts';
+import { changedConstants, type Constants } from './constants.ts';
 import { Repository } from './git.ts';
 import { entriesOf, install, projectOf, treeOf } from './packages.ts';
 import { isAsked } from './pair.ts';
@@ -139,8 +139,8 @@ async function kindOf(name: string, other: string): Promise<'directory' | 'file'
 }
 
 /** Constants on the lines that differ, by file. */
-async function differing(older: Tree, newer: Tree): Promise<Record<string, unknown[]>> {
-  const found: Record<string, unknown[]> = {};
+async function differing(older: Tree, newer: Tree): Promise<Record<string, Constants>> {
+  const found: Record<string, Constants> = {};
   const existing = new Set(older.files);
   for (const file of newer.files) {
     if (!existing.has(file) || !/\.[cm]?[jt]sx?$/.test(file)) continue;

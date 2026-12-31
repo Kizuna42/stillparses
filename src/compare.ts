@@ -1,9 +1,10 @@
 import { clock, misses } from './ask.ts';
+import { constantsIn } from './constants.ts';
 import { forget } from './doubt.ts';
 import { isRandom, isSame, look, THREW, type Kind, type Note } from './look.ts';
-import { Reader, type Schema } from './model.ts';
+import { Reader, type Model, type Schema } from './model.ts';
 import { isNew, isSimpler, Payloads, SAME_CODE, type Hints, type Limits } from './payloads.ts';
-import { equal, fingerprint } from './same.ts';
+import { children, equal, fingerprint } from './same.ts';
 import { show, showPath, showShort, visible } from './show.ts';
 import { smaller } from './shrink.ts';
 import { denied, touched } from './stand-in.ts';
@@ -46,6 +47,8 @@ export interface Comparison {
   rejected: string[];
   /** Limits in the schema that are too large to try. */
   beyond: number[];
+  /** A rule may compare with a constant that was not tried, as there are too many of them. */
+  cut: boolean;
 }
 
 export interface Options extends Hints, Limits {
@@ -56,6 +59,9 @@ export interface Options extends Hints, Limits {
   /** The version of Zod that each side uses. Zod 3 does not know its own. */
   zod?: [older: string, newer: string];
 }
+
+/** How many parts of a schema to look through. One that contains itself may have no end. */
+const MOST = 5_000;
 
 /** A payload, and what both versions have said about it. */
 interface Confirmed {
@@ -73,9 +79,10 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
   forget();
   const readers = zod.map((version) => new Reader(version)) as [Reader, Reader];
   const versions = [readers[0].read(older), readers[1].read(newer)] as const;
-  if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [] };
+  if (equal(...versions, 'no code')) return { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [], cut: false };
   // Reading a definition sets a watch on its rules, so all of it comes before the first payload.
   versions.forEach((model) => fingerprint(model));
+  const cut = isCut(...versions, options);
   touched.clear();
 
   const found = new Map<string, Found>();
@@ -145,7 +152,27 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     hollow: payloads.hollow,
     rejected,
     beyond: [...payloads.beyond],
+    cut,
   };
+}
+
+/** Whether a rule may compare with a constant that is not tried. What both versions have in common makes no difference. */
+function isCut(older: Model, newer: Model, { constants = [], cut = false, untried = () => [] }: Hints): boolean {
+  let coded = false;
+  const [one, two] = [older, newer].map((model) => {
+    const all = new Set([model]);
+    const rest = new Set<string>();
+    for (const model of all) {
+      for (const fn of model.functions) if (constantsIn(fn).cut) rest.add(Function.prototype.toString.call(fn));
+      for (const text of untried(model.schema)) rest.add(text);
+      if (model.functions.length) coded = true;
+      for (const [, child] of children(model)) if (all.size < MOST) all.add(child());
+    }
+    return rest;
+  }) as [Set<string>, Set<string>];
+  if (cut && coded) return true;
+  const tried = new Set(constants.map((value) => show(value)));
+  return [...one, ...two].some((text) => one.has(text) !== two.has(text) && !tried.has(text));
 }
 
 /** Makes a payload smaller for as long as it still shows the same. */

@@ -14,7 +14,7 @@ import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import type { Comparison } from './compare.ts';
 import { compare } from './compare.ts';
-import { constants } from './constants.ts';
+import { constants, type Constants } from './constants.ts';
 import { actual, apart, decider, made } from './decisions.ts';
 import type { Entry } from './instrument.ts';
 import { isSchema, zodOf, type Issue, type Schema } from './model.ts';
@@ -38,7 +38,7 @@ export interface Job {
   /** Old names of files that have been renamed. */
   renamed: Record<string, string>;
   /** Constants from the lines that changed, by file. */
-  constants: Record<string, unknown[]>;
+  constants: Record<string, Constants>;
   /** The files whose schemas matter. Others may be loaded because these import them. */
   files?: string[];
   /** Only these schemas, as keyOf() writes them, and the payloads to begin with. Also all in an object, as namesAround() writes it. */
@@ -184,11 +184,13 @@ async function work(job: Job): Promise<void> {
 
   const recorded = job.recorded?.map((line) => JSON.parse(line) as unknown);
   const sources = new Map([...older.schemas, ...newer.schemas].map((one) => [one.schema, one]));
-  const known = new Map<Named, unknown[]>();
-  const mentions = (schema: Schema) => {
+  const known = new Map<Named, Mentioned>();
+  const mentioned = (schema: Schema) => {
     const one = sources.get(schema);
-    return one ? known.get(one) ?? known.set(one, constantsOf(one)).get(one)! : [];
+    return one ? known.get(one) ?? known.set(one, constantsOf(one)).get(one)! : NOTHING;
   };
+  const mentions = (schema: Schema) => mentioned(schema).values;
+  const untried = (schema: Schema) => mentioned(schema).rest;
   const [index, count] = job.share;
   const end = performance.now() + TOTAL;
   for (const [older, newer] of some.filter((_, at) => at % count === index)) {
@@ -196,7 +198,7 @@ async function work(job: Job): Promise<void> {
     if (job.skip.includes(keyOf(schema))) continue;
     await tell({ type: 'start', schema });
     try {
-      const comparison = await compare(older.schema, newer.schema, { recorded, first: wanted?.get(keyOf(schema))?.flatMap(remade), constants: job.constants[schema.file], mentions, most: job.most, time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)), zod: job.zod });
+      const comparison = await compare(older.schema, newer.schema, { recorded, first: wanted?.get(keyOf(schema))?.flatMap(remade), constants: job.constants[schema.file]?.values, cut: job.constants[schema.file]?.cut, mentions, untried, most: job.most, time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)), zod: job.zod });
       const upgraded = zodOf(older.schema, job.zod[0]) !== zodOf(newer.schema, job.zod[1]);
       await tell({ type: 'result', schema, comparison, upgraded, untouched: older.hash === newer.hash });
     } catch (error) {
@@ -416,20 +418,36 @@ function explore(value: unknown, name: string, visit: (value: unknown, name: str
   }
 }
 
+interface Mentioned {
+  values: unknown[];
+  /** What else there is, as it is written. This is not tried. */
+  rest: string[];
+}
+
+const NOTHING: Mentioned = { values: [], rest: [] };
+
+/** How many items of a list to try. */
+const ITEMS = 50;
+
 /** Values worth trying because the code in a schema mentions them, or uses something that does. */
-function constantsOf({ code }: Named): unknown[] {
+function constantsOf({ code }: Named): Mentioned {
   try {
-    return aside(() => constants('(' + (code?.() ?? []).map(literal).join(', ') + ')'));
+    return aside(() => {
+      const all = (code?.() ?? []).map(literals);
+      const source = '(' + all.map((items) => items.slice(0, ITEMS).join(', ')).join(', ') + ')';
+      const { values, cut } = constants(source);
+      return { values, rest: [...all.flatMap((items) => items.slice(ITEMS)), ...(cut ? [source] : [])] };
+    });
   } catch {
-    return [];
+    return NOTHING;
   }
 }
 
-function literal(value: unknown): string {
-  if (standInLabel(value) !== undefined) return '';
-  if (typeof value === 'function') return Function.prototype.toString.call(value);
+function literals(value: unknown): string[] {
+  if (standInLabel(value) !== undefined) return [];
+  if (typeof value === 'function') return [Function.prototype.toString.call(value)];
   const items = Array.isArray(value) || value instanceof Set ? [...value] : value instanceof Map ? [...value.keys()] : isPlain(value) ? Object.entries(value).flat() : [value];
-  return items.filter((item) => /^(?:string|number|bigint)$/.test(typeof item) || item instanceof RegExp).slice(0, 50).map((item) => show(item)).join(', ');
+  return items.filter((item) => /^(?:string|number|bigint)$/.test(typeof item) || item instanceof RegExp).map((item) => show(item));
 }
 
 function reasonOf(error: unknown): string {

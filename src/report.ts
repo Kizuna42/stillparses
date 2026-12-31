@@ -251,6 +251,8 @@ export function unchecked(report: Report, recorded = 0): string[] {
   if (hollow.length) gaps.push('Schemas with a part that accepts nothing that was tried: ' + names(hollow));
   const stopped = checked.filter(({ comparison }) => comparison.stopped);
   if (stopped.length) gaps.push('Schemas with too many payloads to try them all, or with one that takes too long: ' + names(stopped));
+  const cut = checked.filter(({ comparison }) => comparison.cut);
+  if (cut.length) gaps.push('Schemas with a rule that may compare with a value that was not tried, as there are too many: ' + names(cut));
   const beyond = checked.filter(({ comparison }) => comparison.beyond.length);
   if (beyond.length) gaps.push('Limits that are too large to try: ' + list(beyond.map(({ schema, comparison }) => schema.name + ' (' + comparison.beyond.map((limit) => limit.toLocaleString('en')).join(', ') + ')'), 5));
   for (const [reason, some] of Map.groupBy(report.stuck, ({ reason }) => reason)) gaps.push('Schemas that could not be compared, because ' + reason + ': ' + list(some.map(({ schema }) => schema.name), 5));

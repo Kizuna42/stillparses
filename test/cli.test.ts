@@ -76,6 +76,49 @@ test('two files, two directories, and two versions of a package', () => {
   assert.deepEqual(brief(json(packages, 'one', 'two')), ['rejected User dist/chunk.js:2 name {"name":"a"}']);
 });
 
+test('a limit in a file that is imported, among many other values that changed', () => {
+  const list = (length: number, item: (index: number) => unknown) => JSON.stringify(Array.from({ length }, (_, index) => item(index)));
+  const prices = (length: number, isNew: boolean) => 'export const PRICES = ' + list(length, (index) => (index + 1) * 100 + (isNew ? 50 : 0)) + ';\n\n';
+  const limit = (isNew: boolean) => 'const MAX_LENGTH = ' + (isNew ? 60 : 80) + ';\nexport const isShort = (text: string) => text.length <= MAX_LENGTH;\n';
+  const title = (before = '', after = '', zod = 'zod') => before + "import { z } from '" + zod + "';\nimport { isShort } from './settings';\n" + after + "export const Title = z.string().refine(isShort, 'Too long');\n";
+  const patterns = 'export const PATTERNS = [/^[a-z0-9]+(?:-[a-z0-9]+)*$/, /^#(?:[0-9a-f]{3}){1,2}$/i, /^\\+?[1-9]\\d{1,14}$/, /^v\\d+\\.\\d+\\.\\d+(-[\\w.]+)?$/];\n';
+  const forms: Record<string, (isNew: boolean) => Files> = {
+    'zod-4': (isNew) => ({ 'title.ts': title(), 'settings.ts': prices(17, isNew) + limit(isNew) }),
+    'zod-3': (isNew) => ({ 'title.ts': title('', '', 'zod/v3'), 'settings.ts': prices(17, isNew) + limit(isNew) }),
+    'more-prices': (isNew) => ({ 'title.ts': title(), 'settings.ts': prices(40, isNew) + limit(isNew) }),
+    'more-prices-zod-3': (isNew) => ({ 'title.ts': title('', '', 'zod/v3'), 'settings.ts': prices(40, isNew) + limit(isNew) }),
+    'same-file': (isNew) => ({ 'title.ts': title('', prices(17, isNew)), 'settings.ts': limit(isNew) }),
+    'other-file': (isNew) => ({ 'title.ts': title("import './prices';\n"), 'prices.ts': prices(17, isNew), 'settings.ts': limit(isNew) }),
+    texts: (isNew) => ({ 'title.ts': title(isNew ? "import './texts';\n" : ''), 'settings.ts': limit(isNew), ...(isNew && { 'texts.ts': 'export const TEXTS = ' + list(110, (index) => 'text ' + index) + ';\n' }) }),
+    patterns: (isNew) => ({ 'title.ts': title('', isNew ? patterns : ''), 'settings.ts': limit(isNew) }),
+    tags: (isNew) => ({
+      'title.ts': "import { z } from 'zod';\nimport './prices';\nimport { TAGS } from './tags';\nexport const Title = z.string().refine((tag) => TAGS.includes(tag));\n",
+      'tags.ts': 'export const TAGS = ' + JSON.stringify(Array.from({ length: 60 }, (_, index) => 'tag' + (index + 1)).filter((tag) => !isNew || tag !== 'tag55')) + ';\n',
+      'prices.ts': prices(17, isNew),
+    }),
+  };
+  const all = (isNew: boolean): Files => Object.assign({}, ...Object.entries(forms).map(([name, files]) => prefixed(name, files(isNew))));
+  const { findings, notChecked } = json(repository(all(false), all(true)), '--base', 'main');
+  assert.deepEqual(Object.fromEntries(findings.map(({ file, code }) => [file.split('/')[0], code])), { ...Object.fromEntries(Object.keys(forms).map((name) => [name, '"a".repeat(61)'])), tags: '"tag55"' });
+  // Of 82 numbers, those next to them are not all tried.
+  assert.deepEqual(notChecked, ['Schemas with a rule that may compare with a value that was not tried, as there are too many: Title, Title']);
+});
+
+test('it says so if more values changed than can be tried', () => {
+  const settings = (from: number) => 'export const PRICES = [' + Array.from({ length: 2_000 }, (_, index) => from + index) + '];\nconst MAX_LENGTH = ' + from + ';\nexport const isShort = (text: string) => text.length <= MAX_LENGTH;\n';
+  const schemas = "import { z } from 'zod';\nimport { isShort } from './settings';\nexport const Title = z.string().refine(isShort);\nexport const Post = z.object({ title: Title });\nexport const Name = z.string().max(9);\n";
+  const rest = (settings: string, schemas: string): Files => ({ 'settings.ts': settings, 'schemas.ts': schemas });
+  const root = repository(rest(settings(10_000), schemas), rest(settings(20_000), schemas.replace('max(9)', 'max(8)')));
+  // A schema without code in it has no use for them.
+  assert.deepEqual(json(root, '--base', 'main').notChecked, ['Schemas with a rule that may compare with a value that was not tried, as there are too many: Title, Post']);
+
+  // Of a list in a rule, the first items are tried. The lines that changed do not help if they are not code.
+  const names = (last: string) => JSON.stringify([...Array.from({ length: 60 }, (_, index) => 'name' + index), last]);
+  const rule = (name: string) => "import { z } from 'zod';\nimport NAMES from './" + name + ".json';\nimport './limit';\nexport const " + name + ' = z.string().refine((text) => !NAMES.includes(text));\n';
+  const lists = (last: string, limit: number): Files => ({ 'changed.ts': rule('changed'), 'changed.json': names(last), 'same.ts': rule('same'), 'same.json': names('root'), 'limit.ts': 'export const LIMIT = ' + limit + ';\n' });
+  assert.deepEqual(json(repository(lists('admin', 1), lists('owner', 2)), '--base', 'main').notChecked, ['Schemas with a rule that may compare with a value that was not tried, as there are too many: changed']);
+});
+
 test('several schemas in one place', () => {
   // These have a name in common, and a line, but each of them is one of its own.
   const args = (most: number, more = '') => "import { z } from 'zod';\nexport const args = [z.object({ id: z.string().max(" + most + ') }), z.object({ ok: z.boolean()' + more + ' })];\n';
