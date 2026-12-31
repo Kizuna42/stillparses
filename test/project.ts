@@ -10,8 +10,8 @@ const HOME = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCE = join(HOME, 'src');
 const BUILD = join(HOME, 'dist', 'cli.js');
 const modified = (path: string) => statSync(path).mtimeMs;
-/** The build starts faster. The source takes its place as soon as a file in it is newer. */
-export const CLI = existsSync(BUILD) && readdirSync(SOURCE).every((name) => modified(join(SOURCE, name)) < modified(BUILD)) ? BUILD : join(SOURCE, 'cli.ts');
+/** The build starts faster. The source takes its place as soon as something in it is newer. The folder itself, '', is newer after a file was deleted or renamed. */
+export const CLI = existsSync(BUILD) && ['', ...readdirSync(SOURCE, { encoding: 'utf8', recursive: true })].every((name) => modified(join(SOURCE, name)) < modified(BUILD)) ? BUILD : join(SOURCE, 'cli.ts');
 
 const directories: string[] = [];
 after(() => directories.forEach((directory) => rmSync(directory, { recursive: true, force: true, maxRetries: 3 })));
