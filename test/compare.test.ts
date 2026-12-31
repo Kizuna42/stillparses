@@ -262,8 +262,8 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     // A payload that was given is evidence, whatever is in it.
     const { findings } = await run(text(row()), text(row(cc)), { recorded: ['{"to":"a","cc":0}'] });
     assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['rejected', 'cc']]);
-    const given = await run(map(row()), map(row(cc)), { recorded: [new Map([['a', { to: 'a', cc: 'a' }]])] });
-    assert.deepEqual(given.findings.map(({ kind }) => kind), ['changed']);
+    const given = await run(map(row()), map(row(cc)), { recorded: [new Map([['a', { to: 'a', cc: 0 }]])] });
+    assert.deepEqual(given.findings.map(({ kind, path }) => [kind, path]), [['rejected', '*.cc']]);
   });
 
   test(version + ': a new required field', () =>
