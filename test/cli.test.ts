@@ -277,7 +277,8 @@ test('the exit code when a statement that a schema needs fails in one of the ver
   // Here Zod gets the pattern itself, and in the source of that a slash is escaped.
   const given = pattern.replace(/refine.*(?=;)/, () => "regex(new RegExp('^' + words.join('|') + '$'))");
   const escaped = given.replace("join('|')", () => "join('|').replace(/[.]/g, '\\\\$&')");
-  for (const source of [pattern, given, escaped]) {
+  const written = pattern.replace(/z\.string\(\).*(?=;)/, 'z.object({ a: z.literal(JSON.stringify(words)), b: z.string() })');
+  for (const source of [pattern, given, escaped, written]) {
     const result = run(between({ 'user.ts': source, 'src/words.ts': plain }, { 'src/words.ts': reads }), '--base', 'main');
     assert.deepEqual([result.code, /\n {2}Rules that use src\/words\.ts, where something failed \(it needs to read .*words\.json\): Name\n/.test(result.out)], [2, true], source + result.out);
   }

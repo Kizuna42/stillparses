@@ -3,8 +3,9 @@ import { isBuiltin } from 'node:module';
 
 const LABEL = Symbol.for('stillparses.stand-in');
 
-/** Behind the name in a label, this can say which variable has no value, as nobody needs all of those in a file. Only the name is for people. */
-const MARK = '\0';
+/** Behind the name in a label, this can say which variable has no value, as nobody needs all of those in a file. Only the name is for people. JSON, patterns and addresses leave these characters as they are. */
+const MARK = '~~';
+const MARKED = /~~\d+(?=\)|$)/g;
 const failures = new Map<string, string>();
 
 /** The label for a variable whose statement failed. It is the same in both versions if the variable is. */
@@ -14,7 +15,7 @@ export function labelFor(name: string, variable: string): string {
   return name + MARK + number;
 }
 
-export const nameIn = (label: string): string => label.split(MARK, 1)[0]!;
+export const nameIn = (label: string): string => label.replace(MARKED, '');
 
 /** The labels of all stand-ins. Whatever else answers to any name, as they do, is not in here. */
 export const labels = new WeakMap<object, string>();
@@ -209,7 +210,7 @@ export function aside<T>(run: () => T): T {
 
 /** Says what the stand-ins in a message are. */
 export function explained(message: string): string {
-  return message.replace(new RegExp(IN_TEXT, 'g'), '(something from $1)').replace(new RegExp(MARK + '\\d+', 'g'), '');
+  return message.replace(new RegExp(IN_TEXT, 'g'), '(something from $1)').replace(MARKED, '');
 }
 
 /** The packages that such a message has in it. */
