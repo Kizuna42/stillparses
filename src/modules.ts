@@ -1,6 +1,7 @@
 import { runInThisContext } from 'node:vm';
 import { apart, begin } from './decisions.ts';
 import { breathe, origins } from './stand-in.ts';
+import { within } from './steady.ts';
 
 /**
  * Runs the modules of a program that forgiving.ts has been through, and gets out of those that never end, for example
@@ -43,11 +44,21 @@ interface Lazy {
   result: () => unknown;
 }
 
+/** The statements that did not end, by module. */
+export type Endless = Map<string, Set<number>>;
+let known: Endless = new Map();
+
+/** Says which statements of the modules that are defined next did not end before. More are added to them. */
+export function without(endless: Endless): void {
+  known = endless;
+}
+
 /** Runs a module the first time that it is asked for. */
 function lazily(definition: Record<string, () => unknown>): Lazy {
   const [path, run] = Object.entries(definition)[0]!;
   const isPackaged = path.includes('node_modules/');
-  const endless = new Set<number>();
+  const endless = known.get(path) ?? new Set<number>();
+  known.set(path, endless);
   let [begun, passed, isEarly, waits] = [false, false, false, false];
   let [result, ahead]: unknown[] = [];
   let next: Lazy | undefined;
@@ -65,7 +76,7 @@ function lazily(definition: Record<string, () => unknown>): Lazy {
       ahead = next = undefined;
     }, ...(isPackaged && { end: (error) => (failure = [error]) }) });
     try {
-      const result = apart(run);
+      const result = within(path, () => apart(run));
       if (result instanceof Promise) {
         waits = true;
         const done = () => void (waits &&= !passed);
