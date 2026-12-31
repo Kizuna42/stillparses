@@ -219,7 +219,7 @@ let [list, length]: [unknown, number] = [undefined, 0];
 const labelOf = (value: unknown): string | undefined => (typeof value === 'function' ? labels.get(value) : typeof value === 'string' ? labelIn(value) : undefined);
 
 /** What was in a list, in a set or in the names of a map when it had this size, and how many more of them to look at. */
-const held = new WeakMap<object, { size: number; label: string | undefined; guess: string | undefined; left: number }>();
+const held = new WeakMap<object, { size: number; label: string | undefined; guess: string | undefined; hasGetter: boolean; left: number }>();
 
 /** To go through all of it takes too long if that is done over and over again, while it grows or shrinks. */
 const MOST = 100_000;
@@ -234,12 +234,14 @@ function lookIn(value: unknown, isCounted = false): unknown {
   const size = sizeOf(value);
   if (size === undefined || (value === list && size === length)) return value;
   let known = held.get(value as object);
-  if (!known) held.set(value as object, (known = { size: -1, label: undefined, guess: undefined, left: MOST }));
+  if (!known) held.set(value as object, (known = { size: -1, label: undefined, guess: undefined, hasGetter: false, left: MOST }));
   if (known.size !== size) {
     known.size = size;
     if ((known.left -= size) >= 0) {
       known.label = known.guess = undefined;
+      known.hasGetter = false;
       for (const one of itemsOf(value)) {
+        if (one === GETTER) known.hasGetter = true;
         const label = labelOf(one);
         if (label === undefined) continue;
         known.label = both(known.label, label);
@@ -247,7 +249,7 @@ function lookIn(value: unknown, isCounted = false): unknown {
       }
     }
   }
-  if (known.label === undefined) {
+  if (known.label === undefined && !known.hasGetter) {
     [list, length] = [value, size];
     return value;
   }
@@ -255,9 +257,28 @@ function lookIn(value: unknown, isCounted = false): unknown {
     if (known.guess !== undefined) note(known.guess, true);
     return value;
   }
-  note(known.label, false);
+  if (known.label !== undefined) note(known.label, false);
+  if (known.hasGetter) return lookEach(value as unknown[]);
   // Nothing is found by a guess either.
   return Array.isArray(value) && (known.left -= size) >= 0 ? value.map(actual) : value;
+}
+
+/** What the language itself looks something up with. The project can put methods of its own under these names. */
+const LOOKUPS = new Set<unknown>([Array.prototype.includes, Array.prototype.indexOf, Array.prototype.lastIndexOf]);
+
+/**
+ * Stands for a list with a getter in it while something is looked up in there. So each getter runs when its turn comes, if
+ * it does at all, and what it gives is looked at then. A method of the project still gets the list itself.
+ */
+function lookEach(list: unknown[]): unknown {
+  return new Proxy([], {
+    get(_, key) {
+      const item: unknown = Reflect.get(list, key);
+      if (typeof key === 'string' && /^\d+$/.test(key)) return look(item);
+      return typeof item !== 'function' || LOOKUPS.has(item) ? item : (...input: unknown[]) => Reflect.apply(item, list, input);
+    },
+    has: (_, key) => Reflect.has(list, key),
+  });
 }
 
 /** Takes what is about to be counted. Only a guess can be there in the place of more, or of nothing. */
@@ -276,9 +297,14 @@ function itemsOf(value: unknown): Iterable<unknown> {
   return Array.isArray(value) ? elementsOf(value) : types.isSet(value) ? Set.prototype.values.call(value) : Map.prototype.keys.call(value);
 }
 
-/** A getter in a list is left out, since it may give something else when it is read once more. */
+/** What stands for a getter in a list. It does not run, since it may give something else when it is read once more. */
+const GETTER = Symbol('getter');
+
 function* elementsOf(list: unknown[]): Generator<unknown> {
-  for (let index = 0; index < list.length; index++) yield Object.getOwnPropertyDescriptor(list, index)?.value;
+  for (let index = 0; index < list.length; index++) {
+    const item = Object.getOwnPropertyDescriptor(list, index);
+    yield item?.get ? GETTER : item?.value;
+  }
 }
 
 /**
@@ -406,26 +432,61 @@ function together(parts: Statement['parts']): Asked | undefined {
 /** The statements that promises come from. */
 const promises = new WeakMap<object, Statement>();
 
-/** Takes what is about to be awaited. The promise itself stays as it is, as somebody may know it, or have put something on it. */
-function wait(value: unknown): unknown {
-  const statement = types.isPromise(value) ? promises.get(value) : undefined;
-  return statement ? waited(value, statement) : value;
+const statementOf = (value: unknown): Statement | undefined => (types.isPromise(value) ? promises.get(value) : undefined);
+
+/** What is awaited next. Nothing else runs before awaited() gives it back. */
+let coming: unknown;
+
+/** Takes what is about to be awaited. The await gets the promise itself, since it would go on a turn later with another one. */
+function wait(value: unknown): Statement | undefined {
+  coming = value;
+  return statementOf(value);
 }
 
-/** Only an await treats a promise with a then() of its own like the code itself does. */
-async function waited(value: unknown, statement: Statement): Promise<unknown> {
-  const item = await value;
-  return statement.all === undefined ? item : guess(statement.all, item);
+function awaited(): unknown {
+  const value = coming;
+  coming = undefined;
+  return value;
 }
 
-/** The same for one that a method is called on, unless it has methods of its own. */
-const waitOwner = (value: unknown): unknown => (types.isPromise(value) && value.then === Promise.prototype.then ? wait(value) : value);
+/** Takes what came of a promise. By now, the statement that it is from has asked for all that it depends on. */
+const waited = (statement: Statement | undefined, item: unknown): unknown => (statement?.all === undefined ? item : guess(statement.all, item));
 
-/** The same for a list of them. It is read once, and only by Promise.all() itself, which also takes care of an error in there. */
+/** Takes the place of a promise that somebody calls then() on, and passes that on to it at once. So it takes no longer, and a then() of its own is asked as well. */
+function passing(value: Promise<unknown>, statement: Statement, thenOf = (): unknown => value.then): Promise<unknown> {
+  // For everything else, it is the same as the promise. Promise.all() also looks at the constructor.
+  return Object.defineProperty(Object.setPrototypeOf(Promise.resolve(), value) as Promise<unknown>, 'then', {
+    get: () => {
+      const then = thenOf();
+      if (typeof then !== 'function') return then;
+      return (use: unknown, ...others: unknown[]) => then.call(value, (item: unknown) => (typeof use === 'function' ? use(waited(statement, item)) : waited(statement, item)), ...others);
+    },
+  });
+}
+
+/** Takes a promise that a method is called on, unless it has a then() of its own. */
+function waitOwner(value: unknown): unknown {
+  const statement = statementOf(value);
+  const [promise, { then }] = [value as Promise<unknown>, Promise.prototype];
+  if (!statement || promise.then !== then) return value;
+  const owner = passing(promise, statement, () => then);
+  const plain = async () => waited(statement, await promise);
+  for (const name of ['catch', 'finally'] as const) {
+    if (promise[name] === Promise.prototype[name]) continue;
+    // One of its own could get at the value in a way that does not show who has decided about it. So the one of the language runs.
+    Object.defineProperty(owner, name, { value: (use: () => void) => plain()[name](use) });
+  }
+  return owner;
+}
+
+/** Takes a list of them. It is read once, and only by Promise.all() itself, which also takes care of an error in there. */
 const waitEach = (value: unknown): unknown => (Array.isArray(value) ? eachWaited(value) : value);
 
 function* eachWaited(list: unknown[]): Generator<unknown> {
-  for (const one of list) yield wait(one);
+  for (const one of list) {
+    const statement = statementOf(one);
+    yield statement ? passing(one as Promise<unknown>, statement) : one;
+  }
 }
 
 /**
@@ -474,4 +535,4 @@ function later(value: unknown, ...places: number[]): unknown {
 /** And for what such a function may have changed. */
 const changedLater = (value: unknown, ...places: number[]): unknown => changed(value, later(value, ...places));
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __lookName: lookName, __lookSpread: lookSpread, __count: count, __own: own, __assign: assign, __ownKeys: ownKeys, __lookKeys: lookKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __fields: fields, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __lookName: lookName, __lookSpread: lookSpread, __count: count, __own: own, __assign: assign, __ownKeys: ownKeys, __lookKeys: lookKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __fields: fields, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __awaited: awaited, __waited: waited, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });

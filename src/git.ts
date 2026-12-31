@@ -66,10 +66,12 @@ export class Repository {
     const entries = (await git(this.root, ['ls-tree', '-r', '-z', commit])).split('\0').filter(Boolean).map((line) => /^(\d+)[^\t]*\t([^]*)$/.exec(line)!);
     // A link can lead to a directory, so its name does not tell what it is for.
     const names = entries.filter(([, mode, file]) => mode === LINK || NEEDED.test(file!)).map(([, , file]) => file!);
+    const written = new Set(names);
+    const unread = new Set(entries.map(([, , file]) => file!).filter((file) => !written.has(file)));
     const env = { GIT_INDEX_FILE: join(directory, '.stillparses-index'), GIT_LFS_SKIP_SMUDGE: '1' };
     await git(this.root, ['read-tree', commit], { env });
     await git(this.root, ['checkout-index', '-z', '--stdin', '--force', '--prefix=' + directory + '/'], { env, input: names.map((name) => name + '\0').join('') });
-    const tree = { root: directory, files: names, installed: this.root, isIgnored: (file: string) => this.#isIgnored(file) };
+    const tree = { root: directory, files: names, unread, installed: this.root, isIgnored: (file: string) => this.#isIgnored(file) };
     addConfigs(tree);
     return tree;
   }
