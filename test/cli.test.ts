@@ -1053,6 +1053,31 @@ test('schemas for tables, when what makes them is not installed', () => {
   assert.deepEqual(json(repository({ 'a.ts': table(120) }, { 'a.ts': table(60) }), '--base', 'main').notChecked, ['Schemas from drizzle-zod, which is not installed: insertUser, app.put("/").validator("json")']);
 });
 
+test('a value of a package inside of a longer text', () => {
+  const forms = {
+    starts: 'z.string().startsWith(`${prefix.user}_`)', added: "z.string().startsWith(prefix.user + '_')", preset: 'z.string().default(`${prefix.user}_1`)', literal: 'z.literal(`${prefix.user}_1`)',
+    choice: "z.enum([`${prefix.user}_1`, 'x'])", pattern: 'z.string().regex(new RegExp(`^${prefix.user}_`))', field: 'z.object({ id: z.string().startsWith(`${prefix.user}_`) })',
+  };
+  const names = Object.keys(forms).sort();
+  for (const name of ['shop-kit', '@shop/contracts']) {
+    const files = (value: string) => Object.fromEntries(['zod', 'zod/v3'].map((from, index) => [
+      'ab'[index] + '.ts', [`import { z } from '${from}';`, `import { prefix } from '${name}';`, ...Object.entries(forms).map(([key, code]) => `export const ${key} = ${code.replace('prefix.user', value)};`)].join('\n'),
+    ]));
+    const changed = repository(files('prefix.user'), files('prefix.team'));
+    const unchanged = repository(files("'usr'"), files('prefix.user'));
+    for (const root of [changed, unchanged]) {
+      const { findings, notChecked } = json(root, '--base', 'main');
+      assert.deepEqual([findings, notChecked], [[], [`Rules that use ${name}, which is not installed: starts, added, preset and 11 more`]]);
+      put(prefixed('node_modules/' + name, { 'package.json': JSON.stringify({ name, type: 'module', main: 'index.js' }), 'index.js': "export const prefix = { user: 'usr', team: 'team' };\n" }), root);
+    }
+    const { findings, notChecked } = json(changed, '--base', 'main');
+    for (const file of ['a.ts', 'b.ts']) assert.deepEqual([...new Set(findings.filter((one) => one.file === file).map(({ schema }) => schema))].sort(), names, file);
+    assert.deepEqual(notChecked, []);
+    const same = json(unchanged, '--base', 'main');
+    assert.deepEqual([same.findings, same.notChecked], [[], []]);
+  }
+});
+
 test('values of a package inside of a list or an object', () => {
   const source = (zod: string, currency: string, code: string) => `import { z } from '${zod}';
 import { Currency } from 'shop-kit';

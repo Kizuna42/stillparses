@@ -478,6 +478,32 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     }
   });
 
+  test(version + ': a value that was not loaded inside of a longer text', async () => {
+    const forms: ((value: any) => unknown)[] = [
+      (value) => z.string().startsWith(`${value}_`),
+      (value) => z.string().endsWith('_' + value),
+      (value) => z.string().includes(`_${value}_`),
+      (value) => z.string().regex(new RegExp(`^${value}_`)),
+      (value) => z.string().default(`${value}_1`),
+      (value) => z.literal(`${value}_1`),
+      (value) => z.enum([`${value}_1`, 'x']),
+      (value) => z.object({ id: z.string().startsWith(`${value}_`) }),
+    ];
+    for (const name of ['a-package', '@shop/contracts']) {
+      const { prefix }: any = standIn(name);
+      for (const form of forms) {
+        // In both versions it is the same text, whichever value was asked for.
+        for (const [one, two] of [[prefix.user, prefix.team], [prefix.user, 'usr'], ['usr', prefix.user]]) {
+          const { same, findings, missing } = await run(form(one), form(two));
+          assert.deepEqual([same, findings, missing], [false, [], [name]], String(form));
+        }
+      }
+    }
+    // A message decides nothing.
+    const { prefix }: any = standIn('a-package');
+    assert.equal((await run(z.string().min(2, `${prefix.user} is short`), z.string().min(2, `${prefix.team} is short`))).same, true);
+  });
+
   test(version + ': a value that was not loaded inside of a list or an object', async () => {
     // Each version has a stand-in of its own.
     const [{ euro }, { yen, all }]: any[] = [standIn('shop-kit'), standIn('shop-kit')];
