@@ -5,7 +5,7 @@ import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
 import { blame, explained, standInLabel, touch } from './stand-in.ts';
 import { isByChance, restart } from './steady.ts';
-import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, labelsWithin, own, ranked, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, labelsWithin, own, prune, ranked, set, STRANGER, unwrap } from './walk.ts';
 
 /**
  * rejected: the old version accepts a payload that the new one rejects. Data written before the change is at risk.
@@ -364,6 +364,7 @@ async function varies(version: Model, older: Model, payload: unknown, note: Note
 
 /** Whether a payload could have been written with this version in mind: every key in it is one that the version knows. */
 export function declares(model: Model, value: unknown): boolean {
+  if (typeof value === 'string') return declaresText(model, value);
   const inner = unwrap(model);
   switch (inner.kind) {
     case 'object':
@@ -373,20 +374,67 @@ export function declares(model: Model, value: unknown): boolean {
       });
     case 'both':
       return !isPlain(value) || Object.entries(value).every(([key, item]) => inner.sides.some((side) => declares(side(), { [key]: item })));
-    case 'union': {
-      const options = inner.options.map((option) => option());
-      const fitting = options.filter((option) => accepts(option, value));
-      return (fitting.length ? fitting : options).some((option) => declares(option, value));
-    }
+    case 'union':
+      return meant(inner.options, value).some((option) => declares(option, value));
     case 'array':
       return !Array.isArray(value) || value.every((item) => declares(inner.item(), item));
     case 'tuple':
       return !Array.isArray(value) || value.every((item, index) => declares(inner.items[index]?.() ?? inner, item));
     case 'record':
       return !isPlain(value) || Object.values(value).every((item) => declares(inner.value(), item));
+    case 'map':
+      return !(value instanceof Map) || [...value].every(([key, item]) => declares(inner.key(), key) && declares(inner.value(), item));
+    case 'set':
+      return !(value instanceof Set) || [...value].every((item) => declares(inner.item(), item));
     default:
       return true;
   }
+}
+
+/**
+ * The same for a text. If it is JSON, what is in there has to be known to the schema that comes after the function, or else to
+ * the function. "above" is where this has been with the same text, as a schema can contain itself.
+ */
+function declaresText(model: Model, text: string, above: Model[] = []): boolean {
+  if (above.includes(model)) return true;
+  const further = (inner: Model) => declaresText(inner, text, [...above, model]);
+  switch (model.kind) {
+    case 'wrap':
+      return further(model.inner());
+    case 'union':
+      return meant(model.options, text).some(further);
+    case 'pipe': {
+      const to = model.to();
+      if (!further(model.from()) || !further(to)) return false;
+      let value: unknown;
+      try {
+        value = JSON.parse(text);
+      } catch {
+        return true;
+      }
+      return declares(to, value) || reads(model, to, text, value);
+    }
+    default:
+      return true;
+  }
+}
+
+/** Whether a function makes use of a key in some JSON that the schema after it does not declare, as the result is another one without it. */
+function reads(model: Model, to: Model, text: string, value: unknown): boolean {
+  const known = prune(to, value);
+  // Not every kind of schema can be asked to leave a key out. If this one would not even take the value, the function has changed it.
+  if (known === value) return !accepts(to, value);
+  const [all, some] = [text, JSON.stringify(known)].map((one) => runNow(model.schema, one, 1));
+  if (!all?.ok || !some?.ok) return true;
+  // One that keeps every key has them in the result as well.
+  return !differences(prune(to, all.value), some.value).next().done;
+}
+
+/** The options of a union that accept a value, or all of them if none does. */
+function meant(all: (() => Model)[], value: unknown): Model[] {
+  const options = all.map((option) => option());
+  const fitting = options.filter((option) => accepts(option, value));
+  return fitting.length ? fitting : options;
 }
 
 /**

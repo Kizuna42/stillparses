@@ -32,7 +32,7 @@ async function expect(older: unknown, newer: unknown, ...expected: Expected[]): 
 for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] as [string, any][]) {
   test(version + ': the same definition is not run at all', async () => {
     const schema = () => z.object({ id: z.string().uuid(), tags: z.array(z.enum(['a', 'b'])).max(5), at: z.coerce.date(), more: z.record(z.string(), z.number()).optional() }).strict();
-    assert.deepEqual(await run(schema(), schema()), { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [] });
+    assert.deepEqual(await run(schema(), schema()), { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [], cut: false });
   });
 
   test(version + ': recorded payloads for the same definition', async () => {
@@ -220,6 +220,62 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     assert.deepEqual(found.find(([, payload]) => payload!.includes('0.')), ['data.size', '{"data":{"size":0.1}}', ['number']]);
   });
 
+  test(version + ': a new optional field further in', async () => {
+    const parse = (text: string) => JSON.parse(text);
+    const ifText = (value: unknown) => (typeof value === 'string' ? JSON.parse(value) : value);
+    const text = (inner: unknown, read: (text: string) => unknown = parse) => z.string().transform(read).pipe(inner);
+    const row = (more: object = {}, to: unknown = z.string()) => z.object({ to, ...more });
+    const cc = { cc: z.string().optional() };
+    const places: ((inner: unknown) => unknown)[] = [
+      text,
+      (inner) => z.map(z.string(), inner),
+      (inner) => z.map(inner, z.string()),
+      (inner) => z.set(inner),
+      (inner) => z.preprocess(ifText, inner),
+      (inner) => z.object({ job: text(inner) }),
+      (inner) => text(z.object({ jobs: z.array(inner) })),
+      (inner) => text(z.object({ job: text(inner) })),
+      (inner) => text(inner).transform((job: unknown) => job),
+      (inner) => z.union([inner, text(inner)]),
+      ...(z.codec ? [(inner: unknown) => z.codec(z.string(), inner, { decode: parse, encode: (value: unknown) => JSON.stringify(value) })] : []),
+    ];
+    const mail = (more = {}) => row(more).transform((one: { to: string; cc?: string }) => ({ to: one.cc ? one.cc + '!' : one.to }));
+    for (const place of places) {
+      await expect(place(row()), place(row(cc)));
+      await expect(place(mail()), place(mail(cc)));
+    }
+    await expect(text(row()), text(row({ cc: z.string().default('a') })));
+    // A text that may hold the same schema again has no end.
+    const nested = (more: object): unknown => {
+      const node: unknown = z.lazy(() => z.union([row({ ...more, next: (node as any).optional() }), text(node)]));
+      return node;
+    };
+    await expect(nested({}), nested(cc));
+
+    // Everything else is still found, and so is a key that the function makes or reads.
+    await expect(text(row()), text(row(cc, z.string().max(5))), ['rejected', 'to', '"{\\"to\\":\\"2024-01-02\\"}"']);
+    await expect(text(row({}, z.enum(['a', 'b']))), text(row(cc, z.enum(['a']))), ['rejected', 'to', '"{\\"to\\":\\"b\\"}"']);
+    await expect(text(row()), text(row(cc, z.number())), ['rejected', 'to', '"{\\"to\\":\\"\\"}"'], ['accepted', 'to', '"{\\"to\\":0}"']);
+    await expect(text(row()), text(row({ ...cc, id: z.string() })), ['rejected', 'id', '"{\\"to\\":\\"\\"}"']);
+    await expect(text(row()), text(row(cc).strict()), ['rejected', '', '"{\\"to\\":\\"a\\",\\"undeclaredKey\\":1}"']);
+    const made = (id: string) => ({ id, extra: 1 });
+    await expect(text(z.object({ id: z.string() }), made), text(z.object({ id: z.string(), extra: z.string().optional() }), made), ['rejected', 'extra', '"a"']);
+    const renamed = text(row(), (text) => ({ to: JSON.parse(text).cc }));
+    assert.ok((await run(renamed, text(z.object({ cc: z.string().max(5) })))).findings.some(({ kind, path }) => kind === 'rejected' && path === 'cc'));
+    const either = text(row(), (text) => ({ to: JSON.parse(text).cc ?? JSON.parse(text).to }));
+    await expect(either, text(row(cc)), ['changed', 'to', '"{\\"to\\":\\"a\\",\\"cc\\":\\"\\"}"'], ['rejected', 'to', '"{\\"cc\\":\\"a\\"}"']);
+    await expect(text(row().passthrough()), text(row(cc).passthrough()));
+    const map = (inner: unknown) => z.map(z.string(), inner);
+    await expect(map(row()), map(row(cc, z.string().max(5))), ['rejected', '*.to', 'new Map([["a",{"to":"aaaaaa"}]])']);
+    await expect(map(row()), map(row(cc).strict()), ['rejected', '*', 'new Map([["a",{"to":"a","undeclaredKey":1}]])']);
+
+    // A payload that was given is evidence, whatever is in it.
+    const { findings } = await run(text(row()), text(row(cc)), { recorded: ['{"to":"a","cc":0}'] });
+    assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['rejected', 'cc']]);
+    const given = await run(map(row()), map(row(cc)), { recorded: [new Map([['a', { to: 'a', cc: 0 }]])] });
+    assert.deepEqual(given.findings.map(({ kind, path }) => [kind, path]), [['rejected', '*.cc']]);
+  });
+
   test(version + ': a new required field', () =>
     expect(z.object({ a: z.string() }), z.object({ a: z.string(), b: z.string() }), ['rejected', 'b', '{"a":"a"}']));
 
@@ -290,6 +346,20 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(upload(999, 4_000_000), upload(500, 2_000_000),
       ['rejected', 'files', '{"files":Array(501).fill({"path":"a","content":"aaaa"})}'],
       ['rejected', 'files[].content', '{"files":[{"path":"a","content":"a".repeat(2000004)}]}']);
+  });
+
+  test(version + ': a pause in one call with a long text', async () => {
+    // It stands for the garbage collector, or for anything else that makes a call slow that is fast otherwise.
+    for (const pause of [1, 41, 101]) {
+      let calls = 0;
+      const isBase64 = (text: string) => {
+        if (text.length > 1_000 && ++calls === pause) for (const until = performance.now() + 400; performance.now() < until; );
+        return text.length % 4 === 0;
+      };
+      const upload = (size: number) => z.object({ content: z.string().min(1).max(size).refine(isBase64) });
+      await expect(upload(4_000_000), upload(2_000_000), ['rejected', 'content', '{"content":"a".repeat(2000004)}']);
+      assert.ok(calls >= pause, calls + ' calls');
+    }
   });
 
   test(version + ': two changes in one object are told apart', () =>

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { bundle, packageName, rerouted, zodFor, zodRangeFor, zodRanges, type Bundle, type Tree, type Zod } from './bundle.ts';
 import type { Failure, Foreign, Result } from './child.ts';
 import type { Finding } from './compare.ts';
+import { together, type Constants } from './constants.ts';
 import { DERIVE } from './instrument.ts';
 import { keyOf, type Name } from './pair.ts';
 import { run, type Stuck } from './run.ts';
@@ -37,7 +38,7 @@ export interface Request {
   /** Files that differ between the versions, or undefined if anything may have changed. */
   changed?: Set<string>;
   /** Constants on the lines that changed, by file. */
-  constants: Record<string, unknown[]>;
+  constants: Record<string, Constants>;
   /** Submodules that changed. */
   submodules?: string[];
   recorded?: string[];
@@ -215,7 +216,7 @@ export async function check(request: Request): Promise<Report> {
   const tool = join(dirname(fileURLToPath(import.meta.url)), '..');
   const readable = await Promise.all([request.work, tool].map((path) => realpath(path)));
   const resources = { ...(await room([first, second], some.length)), readable };
-  const nearby = Object.fromEntries(some.map((file) => [file, [...reach.get(file)!].flatMap((one) => request.constants[one] ?? []).slice(0, 100)]));
+  const nearby = Object.fromEntries(some.map((file) => [file, together(request.constants[file], [...reach.get(file)!].flatMap((one) => (one !== file && request.constants[one]) || []))]));
   const hopeless: string[] = [];
   const pass = (one: Bundle, two: Bundle, wanted?: Record<string, string[]>) =>
     run(
