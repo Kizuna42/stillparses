@@ -206,7 +206,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     if (callee.object?.name !== 'console') for (const one of given) if (one.type === 'Identifier') changes(one);
     // A promise may have asked for something since its own statement was done.
     if (/^Promise\.(?:all|allSettled|any|race)$/.test(full)) given.slice(0, 1).forEach((one) => asked.set(one, '__waitEach'));
-    if (!isOut && /^(?:then|catch|finally)$/.test(name ?? '')) askOwner(callee.object, '__wait');
+    if (!isOut && /^(?:then|catch|finally)$/.test(name ?? '')) askOwner(callee.object, '__waitOwner');
     if (KEYED.test(full)) return given.slice(0, 1).forEach((one) => asked.set(one, '__ownKeys'));
     if (CONVERT.test(full)) return passed.has(node) ? undefined : given.forEach(askEach);
     if (isNative(callee)) given.forEach((one) => ask(one, OWN));

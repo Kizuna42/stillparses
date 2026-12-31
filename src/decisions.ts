@@ -312,12 +312,24 @@ const promises = new WeakMap<object, Statement>();
 /** Takes what is about to be awaited. The promise itself stays as it is, as somebody may know it, or have put something on it. */
 function wait(value: unknown): unknown {
   const statement = types.isPromise(value) ? promises.get(value) : undefined;
-  if (!statement) return value;
-  return (value as Promise<unknown>).then((item) => (statement.first === undefined ? item : guess(statement.first, item)));
+  return statement ? waited(value, statement) : value;
 }
 
-/** The same for a list of them, which is read only once, like the code itself would do it. */
-const waitEach = (value: unknown): unknown => (Array.isArray(value) ? Array.from(value, (one) => wait(one)) : value);
+/** Only an await treats a promise with a then() of its own like the code itself does. */
+async function waited(value: unknown, statement: Statement): Promise<unknown> {
+  const item = await value;
+  return statement.first === undefined ? item : guess(statement.first, item);
+}
+
+/** The same for one that a method is called on, unless it has methods of its own. */
+const waitOwner = (value: unknown): unknown => (types.isPromise(value) && value.then === Promise.prototype.then ? wait(value) : value);
+
+/** The same for a list of them. It is read once, and only by Promise.all() itself, which also takes care of an error in there. */
+const waitEach = (value: unknown): unknown => (Array.isArray(value) ? eachWaited(value) : value);
+
+function* eachWaited(list: unknown[]): Generator<unknown> {
+  for (const one of list) yield wait(one);
+}
 
 /** Runs what is in a getter. */
 function got(run: () => unknown): unknown {
@@ -351,4 +363,4 @@ function later(value: unknown, ...places: number[]): unknown {
 /** And for what such a function may have changed. */
 const changedLater = (value: unknown, ...places: number[]): unknown => changed(value, later(value, ...places));
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __dare: dare, __dared: dared });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });

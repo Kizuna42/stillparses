@@ -243,6 +243,9 @@ test('schemas that a package only seems to have a say in', () => {
     handed: (most) => `const forms = { S: z.string().max(${most}) }, list = (all) => Object.keys(all).filter(() => flags.wide);\nexport const names = list(forms);\nexport const S = forms.S.min(0);`,
     once: (most) => `let reads = 0;\nconst limits = [];\nObject.defineProperty(limits, 0, { get: () => ++reads });\nexport const S = z.string().max(limits.reduce((sum, one) => sum + one, ${most} - 1));`,
     onceEach: (most) => `let reads = 0;\nconst limits = [];\nObject.defineProperty(limits, 0, { get: () => Promise.resolve(++reads) });\nexport const S = z.string().max((await Promise.all(limits))[0] + ${most} - 1);`,
+    own: (most) => `const waiting = Promise.resolve(${most});\nwaiting.then = () => Promise.resolve(100);\nexport const S = z.string().max(await waiting);`,
+    chained: (most) => `const waiting = Promise.resolve(100);\nwaiting.then = () => ${most};\nexport const S = z.string().max(waiting.then((most) => most));`,
+    failing: (most) => `const limits = [];\nObject.defineProperty(limits, 0, { get: () => { throw new Error('no'); } });\nlet least = 100;\ntry { least = await Promise.all(limits).catch(() => ${most}); } catch {}\nexport const S = z.string().max(least);`,
     promise: (most) => `const start = () => Object.assign(Promise.resolve(1), { most: ${most} }), started = start();\nexport const S = z.string().max(started.most);`,
     rule: (most) => `const limits = { get most() { return Promise.resolve(${most}); } };\nexport const other = z.string().refine((text) => !flags.wide || text !== 'x');\nexport const S = z.string().refine(async (text) => text.length <= await limits.most);`,
   };
