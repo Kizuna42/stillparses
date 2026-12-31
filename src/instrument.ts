@@ -7,7 +7,7 @@ import { basename, extname } from 'node:path';
 type Node = { type: string; start: number; end: number } & Record<string, any>;
 
 /** Methods that turn a schema into another schema. A chain of them can be evaluated without side effects. */
-const DERIVE = new Set((
+export const DERIVE: ReadonlySet<string> = new Set((
   'and array base64 base64url brand catch catchall check cidr cuid cuid2 date datetime deepPartial default describe duration e164 email emoji ' +
   'endsWith exactOptional exclude extend extract finite gt gte guid includes int ip ipv4 ipv6 jwt keyof length loose lowercase lt lte max merge ' +
   'meta min multipleOf nanoid negative nonempty nonnegative nonoptional nonpositive normalize nullable nullish omit openapi optional or ' +

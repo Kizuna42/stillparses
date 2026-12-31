@@ -1,6 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { types } from 'node:util';
 import { isSchema } from './model.ts';
-import { isGuessed, labelIn, labels, standIn, textOf, touch } from './stand-in.ts';
+import { denied, isGuessed, labelIn, labels, onUse, standIn, textOf, touch } from './stand-in.ts';
 
 /**
  * Takes note of what the code of the project asks of stand-ins while its modules load. See questions.ts for where these
@@ -12,38 +13,75 @@ interface Statement {
   parts: (string | undefined)[];
   /** The first of all, also in a part that is done. */
   first: string | undefined;
+  /** Who was asked in the parts that have a number, once they are done. */
+  numbered?: Map<number, string>;
+  /** How many blocks it is in that go on after an error. */
+  tries: number;
 }
 
-let statement: Statement;
+const fresh = (): Statement => ({ parts: [undefined], first: undefined, tries: 0 });
+
+/** The statement that runs. What waits for something still belongs to the same one afterwards, whatever has run meanwhile. */
+const statements = new AsyncLocalStorage<Statement>();
+let outside = fresh();
+let isLoading = true;
+const current = (): Statement => statements.getStore() ?? outside;
 
 /** Says that another statement begins. */
 export function begin(): void {
-  statement = { parts: [undefined], first: undefined };
+  statements.enterWith(fresh());
 }
 
-begin();
+/** Says that all modules are loaded. To keep track of what waits takes time, and nobody asks for it any more. */
+export function end(): void {
+  statements.disable();
+  outside = fresh();
+  isLoading = false;
+}
 
 /** Runs what has statements of its own, such as another module, in the middle of one. */
 export function apart<T>(run: () => T): T {
-  const before = statement;
-  begin();
-  try {
-    return run();
-  } finally {
-    statement = before;
-  }
+  return statements.run(fresh(), run);
 }
 
 /** Whose stand-in was asked first in the statement that runs. If that fails, it may well be for the answer. */
 export function decider(): string | undefined {
-  return statement.first;
+  return current().first;
 }
 
 function note(label: string, isGuess: boolean): void {
   touch(label, isGuess);
+  credit(current(), label);
+}
+
+function credit(statement: Statement, label: string): void {
   statement.first ??= label;
   statement.parts[statement.parts.length - 1] ??= label;
 }
+
+/** How many blocks there are at the moment that go on after an error. */
+let tries = 0;
+
+/** Says that such a block begins. A stand-in never fails, but what it is in the place of may do so. */
+function dare(): Statement {
+  const statement = current();
+  tries++;
+  statement.tries++;
+  return statement;
+}
+
+/** Says that it ends. */
+function dared(statement: Statement): void {
+  tries--;
+  statement.tries--;
+}
+
+onUse((label) => {
+  // Without a file or the network, what the code does instead is what gets compared.
+  if (!tries || denied.has(label)) return;
+  const statement = current();
+  if (statement.tries) credit(statement, label);
+});
 
 /** What a stand-in is in the place of, if that is not a package. */
 const instead = new WeakMap<object, unknown>();
@@ -185,7 +223,12 @@ function sizeOf(value: unknown): number | undefined {
 }
 
 function itemsOf(value: unknown): Iterable<unknown> {
-  return Array.isArray(value) ? Array.prototype.values.call(value) : types.isSet(value) ? Set.prototype.values.call(value) : Map.prototype.keys.call(value);
+  return Array.isArray(value) ? elementsOf(value) : types.isSet(value) ? Set.prototype.values.call(value) : Map.prototype.keys.call(value);
+}
+
+/** A getter in a list is left out, since it may give something else when it is read once more. */
+function* elementsOf(list: unknown[]): Generator<unknown> {
+  for (let index = 0; index < list.length; index++) yield Object.getOwnPropertyDescriptor(list, index)?.value;
 }
 
 /**
@@ -211,9 +254,17 @@ function ownKeys(value: unknown): unknown {
 function items(value: unknown): unknown {
   if (actual(value) === value) return value;
   const label = labelOf(value)!;
-  statement.first ??= label;
+  current().first ??= label;
   const all = [...(value as Iterable<unknown>)];
   return all.length ? all : [guess(label, undefined)];
+}
+
+/** Takes the same list before that. A generator only runs, and asks, while somebody goes through it. */
+function all(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null || Array.isArray(value) || types.isProxy(value)) return value;
+  // It can come from a getter, which the code itself would ask only once.
+  const method: unknown = (value as Iterable<unknown>)[Symbol.iterator];
+  return typeof method === 'function' ? [...{ [Symbol.iterator]: () => method.call(value) as Iterator<unknown> }] : value;
 }
 
 /** Takes a value after a variable has got it back. There is no other way to ask for what n++ is about to change. */
@@ -238,27 +289,78 @@ function typeOf(type: string, get: () => unknown): string {
 
 /** Says that a part of the statement begins. */
 function open(): number {
-  return statement.parts.push(undefined) - 1;
+  return current().parts.push(undefined) - 1;
 }
 
 /** Says that it ends, and what came of it. After an error that the code itself takes care of, smaller ones may still be open. */
-function part(at: number, value: unknown): unknown {
+function part(at: number, value: unknown, place?: number): unknown {
+  const statement = current();
   let label: string | undefined;
   for (const one of statement.parts.splice(at)) label ??= one;
-  return label === undefined ? value : guess(label, value);
+  if (label === undefined) {
+    // What has yet to finish can still ask.
+    if (isLoading && types.isPromise(value)) promises.set(value, statement);
+    return value;
+  }
+  if (place !== undefined) (statement.numbered ??= new Map()).set(place, label);
+  return guess(label, value);
+}
+
+/** The statements that promises come from. */
+const promises = new WeakMap<object, Statement>();
+
+/** Takes what is about to be awaited. The promise itself stays as it is, as somebody may know it, or have put something on it. */
+function wait(value: unknown): unknown {
+  const statement = types.isPromise(value) ? promises.get(value) : undefined;
+  return statement ? waited(value, statement) : value;
+}
+
+/** Only an await treats a promise with a then() of its own like the code itself does. */
+async function waited(value: unknown, statement: Statement): Promise<unknown> {
+  const item = await value;
+  return statement.first === undefined ? item : guess(statement.first, item);
+}
+
+/** The same for one that a method is called on, unless it has methods of its own. */
+const waitOwner = (value: unknown): unknown => (types.isPromise(value) && value.then === Promise.prototype.then ? wait(value) : value);
+
+/** The same for a list of them. It is read once, and only by Promise.all() itself, which also takes care of an error in there. */
+const waitEach = (value: unknown): unknown => (Array.isArray(value) ? eachWaited(value) : value);
+
+function* eachWaited(list: unknown[]): Generator<unknown> {
+  for (const one of list) yield wait(one);
+}
+
+/** Runs what is in a getter. */
+function got(run: () => unknown): unknown {
+  const at = open();
+  return part(at, run());
 }
 
 /** Takes a value that depends on all of a statement, once that is done. */
 export function made(value: unknown): unknown {
-  const label = statement.parts.find((one) => one !== undefined);
+  const label = current().parts.find((one) => one !== undefined);
   return label === undefined ? value : guess(label, value);
 }
 
 /** The same for what a statement may have changed, such as a list. Nothing changes a schema: every method makes another one. */
-function changed(value: unknown): unknown {
-  const other = made(value);
+function changed(value: unknown, other = made(value)): unknown {
   // A proxy can refuse to say whether it is a schema.
   return other !== value && typeof value === 'object' && value !== null && (types.isProxy(value) || !isSchema(value)) ? other : value;
 }
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: changed });
+/**
+ * The same for a variable that a function gives another value to. It takes the parts of the statement that may have called
+ * it, with 0 for the statement itself. What decorators keep on Reflect does not count: they ask for that each time, and
+ * then they add to it.
+ */
+function later(value: unknown, ...places: number[]): unknown {
+  const { parts, numbered } = current();
+  const label = places.flatMap((place) => (place ? [numbered?.get(place)] : parts)).find((one) => one !== undefined && one !== 'reflect-metadata');
+  return label === undefined ? value : guess(label, value);
+}
+
+/** And for what such a function may have changed. */
+const changedLater = (value: unknown, ...places: number[]): unknown => changed(value, later(value, ...places));
+
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });

@@ -52,14 +52,16 @@ export interface Conditions {
   seed?: number;
   /** The payload is not made up. So it is evidence, even with keys in it that no version knows. */
   recorded?: boolean;
+  /** How long a text may be that gets all the time it takes. */
+  most?: number;
 }
 
 /** Runs one payload through both versions and says what differs. */
-export async function look(older: Model, newer: Model, payload: unknown, { seed = 1, recorded = false }: Conditions = {}): Promise<Look> {
+export async function look(older: Model, newer: Model, payload: unknown, { seed = 1, recorded = false, most }: Conditions = {}): Promise<Look> {
   begin();
-  const before = await run(older.schema, payload, seed);
+  const before = await run(older.schema, payload, seed, most);
   // Without an answer from one of them, there is no need to wait for the other.
-  const after = !before.ok && before.late ? before : await run(newer.schema, payload, seed);
+  const after = !before.ok && before.late ? before : await run(newer.schema, payload, seed, most);
   return judge(older, newer, payload, before, after, recorded);
 }
 
@@ -205,14 +207,14 @@ function template(message: string, payload: unknown): string {
 /** Schemas that have asked to be waited for. */
 const waits = new WeakSet<Schema>();
 
-function runNow(schema: Schema, payload: unknown, seed: number): Outcome | undefined {
+function runNow(schema: Schema, payload: unknown, seed: number, most?: number): Outcome | undefined {
   if (waits.has(schema)) return undefined;
   const make = () => {
     restart(seed);
     return copy(payload);
   };
   try {
-    return outcome(ask(schema, make));
+    return outcome(ask(schema, make, most));
   } catch (error) {
     if (!isWaiting(error)) return threw(error);
     waits.add(schema);
@@ -220,8 +222,8 @@ function runNow(schema: Schema, payload: unknown, seed: number): Outcome | undef
   }
 }
 
-async function run(schema: Schema, payload: unknown, seed: number): Promise<Outcome> {
-  const now = runNow(schema, payload, seed);
+async function run(schema: Schema, payload: unknown, seed: number, most?: number): Promise<Outcome> {
+  const now = runNow(schema, payload, seed, most);
   if (now) return now;
   restart(seed);
   try {

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { candidates, check } from '../src/check.ts';
+import { unchecked } from '../src/report.ts';
 import { brief, git, installZod, json, prefixed, put, repository, run, type Files } from './project.ts';
 
 test('a package next to those that it uses, with a file that does not compile', () => {
@@ -23,6 +25,57 @@ test('a module that only builds on the schemas of another one', () => {
   const adult = (age: number, most: number) => "import { User } from './user';\nexport const Adult = User.refine((user) => user.age >= " + age + ");\nexport const Team = User.array().max(" + most + ');\n';
   const root = repository({ 'user.ts': user, 'adult.ts': adult(18, 12) }, { 'adult.ts': adult(21, 10) });
   assert.deepEqual(brief(json(root, '--base', 'main')), ['rejected Adult adult.ts:2  {"name":"a","age":18}', 'rejected Team adult.ts:3  Array(11).fill({"name":"a","age":1})']);
+});
+
+test('a module that only calls a method on a schema that it imports, however that is written', () => {
+  const base = (zod: string) => `import { z } from '${zod}';
+export { z };
+export const Count = z.number();
+export const Name = z.string();
+export const User = z.object({ name: z.string(), age: z.number() });
+`;
+  // What each file has, with a gap for what changes. None of them mentions Zod.
+  const forms: Record<string, [code: string, before: string, after: string]> = {
+    catch: ["import { Count } from './base';\nexport const Page = Count.catch(_);", '1', '0'],
+    describe: ["import { Count } from './base';\nexport const Page = Count.describe('Page of the list').max(_);", '100', '50'],
+    positive: ["import { Count } from './base';\nexport const Page = Count_;", '.describe("1")', '.positive()'],
+    trim: ["import { Name } from './base';\nexport const Page = Name_;", '.toLowerCase()', '.trim()'],
+    starts: ["import { Name } from './base';\nexport const Page = Name.startsWith(_);", "'a'", "'b'"],
+    includes: ["import { Name } from './base';\nexport const Page = Name.includes(_);", "'a'", "'b'"],
+    field: ["import { User } from './base';\nexport const Page = User.shape.name.catch(_);", "'x'", "'y'"],
+    line: ["import { User } from './base';\nexport const Page = User\n  // Same rule as in the user's form\n  .refine((user) => user.age >= _);", '18', '21'],
+    block: ["import { User /* it's a person */ } from './base';\nexport const Page = User /* 'as is' */ .refine((user) => user.age >= _);", '18', '21'],
+    typed: ["import { User } from './base';\nexport const Page = User.transform<string>((user) => user.name + _);", "'a'", "'b'"],
+    returns: ["import { User } from './base';\nexport const Page = User.transform<{ name: string; age: () => number }>((user) => ({ name: user.name + _, age: () => user.age }));", "'a'", "'b'"],
+    coerced: ["import { z } from './base';\nexport const Page = z.coerce.number<string>().max(_);", '9', '5'],
+    brackets: ["import * as all from './base';\nexport const Page = all['Name'].max(_);", '80', '50'],
+    coerce: ["import { z } from './base';\nexport const Page = z.coerce.number()_;", '.int()', '.positive()'],
+    limit: ["import { Count } from './base';\nimport { most } from './most';\nexport const Page = Count.multipleOf(most);", '', ''],
+  };
+  const files = (at: 1 | 2): Files => Object.fromEntries(['zod', 'zod/v3'].flatMap((zod) => {
+    const directory = zod.replace('/', '-') + '/';
+    return [[directory + 'base.ts', base(zod)], [directory + 'most.ts', 'export const most = ' + at + ';\n'], ...Object.entries(forms).map(([name, form]) => [directory + name + '.ts', form[0].replace('_', () => form[at]) + '\n'])];
+  }));
+  const root = repository(files(1), files(2));
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual([...new Set(findings.map(({ schema, file }) => file + ' ' + schema))].sort(), Object.keys(files(1)).filter((file) => !/base|most/.test(file)).map((file) => file + ' Page').sort());
+  assert.deepEqual(notChecked, []);
+});
+
+test('a script that only looks as if it built on a schema is not loaded', () => {
+  const scripts = (text: string): Files => Object.fromEntries([
+    "import { main } from './lib';\nmain().catch(() => process.exit(1));",
+    "import { client } from './lib';\nclient.connect().catch(() => process.exit(1));",
+    "import { client } from './lib';\nclient.connect('a')\n  // It is over then\n  .catch(() => process.exit(1));",
+    "import { roles } from './lib';\nconst [role] = process.argv;\nif (!roles.includes(role)) process.exit(1);",
+    "import path from 'node:path';\npath.normalize('a');",
+    "import semver from 'semver';\nsemver.gt('1.0.0', '2.0.0');",
+  ].map((code, index) => ['script' + index + '.ts', code + '\nthrow new Error(' + JSON.stringify(text) + ');\n']));
+  const lib = 'export const main = async () => {};\nexport const client = { connect: async (name?: string) => name };\nexport const roles = ["admin"];\n';
+  const user = (most: number) => "import { z } from 'zod';\nexport const Name = z.string().max(" + most + ');\n';
+  const root = repository({ 'lib.ts': lib, 'user.ts': user(9), ...scripts('one') }, { 'user.ts': user(5), ...scripts('two') });
+  const result = json(root, '--base', 'main');
+  assert.deepEqual([brief(result), result.notChecked], [['rejected Name user.ts:2  "aaaaaa"'], []]);
 });
 
 test('packages are found for a folder that is not there any more', () => {
@@ -467,4 +520,59 @@ test('a project that moves to another version of Zod', () => {
   // Without any other change, there was nothing to compare.
   const alone = repository({ ...packages('^3.23.8'), 'a/a.ts': schema }, packages('^4.1.0'));
   assert.match(json(alone, '--base', 'main').notChecked.join(), /^The upgrade of Zod from \^3\.23\.8 to \^4\.1\.0\. To compare them: --zod 3\.23\.8\.\.4[\d.]+$/);
+});
+
+/** Puts a Zod like 3.24 into a directory, which has no other module than the main one. */
+function installOldZod(root: string): string {
+  const zod = join(root, 'node_modules/zod');
+  installZod(root);
+  const v3 = join(realpathSync(zod), 'v3');
+  rmSync(zod, { recursive: true });
+  cpSync(v3, zod, { recursive: true });
+  return put({ 'node_modules/zod/package.json': '{"name":"zod","version":"3.24.1","type":"module","exports":{".":"./index.js"}}' }, root);
+}
+
+test('an import that one of two versions of Zod does not have', async () => {
+  const settings = "import { z } from 'zod';\nexport const Settings = z.object({ archived: z.boolean().default(false) }).partial();\n";
+  const files: Files = {
+    'package.json': '{"name":"app","type":"module"}',
+    'settings.ts': settings,
+    'legacy.ts': "import { z } from 'zod/v3';\nexport const Legacy = z.string().max(9);\n",
+    'common.cjs': "const { z } = require('zod/v3');\nexports.Common = z.string().max(9);\n",
+    'small.ts': "import * as z from 'zod/mini';\nexport const Small = z.string();\n",
+    'contact.ts': "import { z } from 'zod';\nimport { isShort } from 'zod-kit';\nexport const Contact = z.object({ size: z.number().refine((size) => isShort(size)), kind: z.literal(6).optional() });\n",
+  };
+  const root = installZod(put(files));
+  put({
+    'node_modules/zod-kit/package.json': '{"name":"zod-kit","type":"module","main":"index.js"}',
+    'node_modules/zod-kit/index.js': "import { z } from 'zod/v4';\nconst Short = z.number().max(4);\nexport const isShort = (size) => Short.safeParse(size).success;\n",
+  }, root);
+  const tree = { root, files: Object.keys(files), installed: root };
+  const old = { ...tree, zod: installOldZod(put({})) };
+  const sources = await candidates(tree);
+  const compared = async (older: typeof tree, newer: typeof tree) => {
+    const report = await check({ older, newer, files: { older: sources, newer: sources }, sameCode: true, renamed: {}, constants: {}, only: [], most: 2000, work: realpathSync.native(put({})) });
+    return [report.checked.flatMap(({ schema, comparison }) => comparison.findings.map(({ kind }) => kind + ' ' + schema.name)), unchecked(report).sort()];
+  };
+  const gaps = (where: string) => [
+    'Rules that use zod-kit, where something failed (zod-kit/index.js: Zod has no module called zod/v4): Contact',
+    ...[['common.cjs', 'zod/v3'], ['legacy.ts', 'zod/v3'], ['small.ts', 'zod/mini']].map(([file, path]) => file + ' did not load' + where + ': Zod has no module called ' + path),
+  ];
+  assert.deepEqual(await compared(old, tree), [['changed Settings'], gaps(' in the old version')]);
+  assert.deepEqual(await compared(tree, old), [['changed Settings'], gaps('')]);
+});
+
+test('an import that no version of Zod has, and one that only the installed Zod does not have', () => {
+  const source = (zod: string, most: number) => `import * as z from '${zod}';\nexport const Name = z.object({ name: z.string().check(z.maxLength(${most})) });\n`;
+  const next = "import { z } from 'zod/v5';\nexport const Next = z.string();\n";
+  const root = repository({ 'name.ts': source('zod/mini', 9), 'next.ts': next }, { 'name.ts': source('zod/mini', 5), 'next.ts': next + '// changed\n' });
+  rmSync(join(root, 'node_modules/zod'), { recursive: true });
+  installOldZod(root);
+  const result = json(root, '--base', 'main');
+  assert.deepEqual(brief(result), ['rejected Name name.ts:2 name {"name":"aaaaaa"}']);
+  assert.match(result.notChecked.join('\n'), /^next\.ts did not load: Zod has no module called zod\/v5\nZod is not installed here, so this ran on the copy that comes with stillparses, version 4[\d.]+$/);
+
+  const { code, out, err } = run(repository({ 'next.ts': next }, { 'next.ts': next + '// changed\n' }), '--base', 'main');
+  assert.deepEqual([code, err], [2, '']);
+  assert.match(out, /next\.ts did not load: Zod has no module called zod\/v5/);
 });

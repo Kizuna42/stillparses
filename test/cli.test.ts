@@ -683,6 +683,54 @@ test('aliases that a tsconfig.json gets from a package or from a file that git i
   assert.deepEqual(readdirSync(join(linked, 'shared')), ['a.ts']);
 });
 
+test('an alias that names a file that git ignores first', () => {
+  const schema = "import { z } from 'zod';\nimport { most } from '~/limits';\nexport const Name = z.string().max(most);\n";
+  const limit = (most: number) => 'export const most = ' + most + ';\n';
+  const paths = (...targets: string[]) => JSON.stringify({ compilerOptions: { paths: { '~/*': targets } } });
+  const [both, one] = [['${configDir}/.gen/*', '${configDir}/src/*'], ['${configDir}/src/*']];
+  /** A project for each place that can have the paths. */
+  const start = (before: string[], after: string[], newer: Files = {}) => {
+    const configs = (targets: string[]): Files => ({
+      'own/tsconfig.json': paths(...targets), 'base/tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: './src', paths: { '~/*': targets.map((target) => target.replace('${configDir}', '..')) } } }),
+      'local/base.json': paths(...targets), 'referred/tsconfig.app.json': paths(...targets), 'packages/config/base.json': paths(...targets),
+    });
+    const extending = (path: string) => JSON.stringify({ extends: path });
+    const fixed = { 'local/tsconfig.json': extending('./base.json'), 'referred/tsconfig.json': '{"references":[{"path":"./tsconfig.app.json"}]}', 'packaged/tsconfig.json': extending('@acme/config/base.json'), 'packages/config/package.json': '{"name":"@acme/config"}' };
+    const root = repository({ '.gitignore': 'node_modules\n.gen\n', ...fixed, ...configs(before), ...Object.assign({}, ...apps.map((app) => prefixed(app, { 'src/name.ts': schema, 'src/limits.ts': limit(9) }))) }, { ...configs(after), ...newer });
+    mkdirSync(join(root, 'node_modules/@acme'), { recursive: true });
+    symlinkSync(join(realpathSync.native(root), 'packages/config'), join(root, 'node_modules/@acme/config'), 'junction');
+    return put(Object.fromEntries(apps.flatMap((app) => [[app + '/src/name.ts', schema + '// Changed\n'], [app + '/.gen/limits.ts', limit(5)]])), root);
+  };
+  const apps = ['own', 'base', 'local', 'referred', 'packaged'];
+  const found = (root: string, ...args: string[]) => json(root, ...args).findings.map(({ file, code }) => file + ' ' + code).sort();
+  const every = apps.map((app) => app + '/src/name.ts "aaaaaa"').sort();
+
+  // Nothing has changed, and between two commits it is the same.
+  const same = start(both, both);
+  assert.deepEqual(found(same, '--base', 'main'), []);
+  git(same, 'commit', '-qam', 'two');
+  assert.deepEqual(found(same, 'main..change'), []);
+  // Each version has its own paths.
+  const changed = start(one, both);
+  assert.deepEqual(found(changed, '--base', 'main'), every);
+  git(changed, 'commit', '-qam', 'two');
+  assert.deepEqual(found(changed, 'main..change'), every);
+
+  // These two only exist in the generated file, or in a package that was installed.
+  const outside = repository({ '.gitignore': 'node_modules\n.gen\n', 'generated/tsconfig.json': '{"extends":"./.gen/tsconfig.json"}', 'installed/tsconfig.json': '{"extends":"@corp/tsconfig/base.json"}', ...prefixed('generated', { 'src/name.ts': schema, 'src/limits.ts': limit(9) }), ...prefixed('installed', { 'src/name.ts': schema, 'src/limits.ts': limit(9) }) }, {
+    'generated/.gen/tsconfig.json': paths('./*', '../src/*'), 'node_modules/@corp/tsconfig/package.json': '{"name":"@corp/tsconfig"}', 'node_modules/@corp/tsconfig/base.json': paths(...both),
+    ...Object.fromEntries(['generated', 'installed'].flatMap((app) => [[app + '/src/name.ts', schema + '// Changed\n'], [app + '/.gen/limits.ts', limit(5)]])),
+  });
+  assert.deepEqual(found(outside, '--base', 'main'), []);
+
+  // A file that is new, and that git does not ignore, is a change.
+  const added = repository({ 'tsconfig.json': paths('./first/*', './src/*'), 'src/name.ts': schema, 'src/limits.ts': limit(9) }, { 'src/name.ts': schema + '// Changed\n', 'first/limits.ts': limit(5) });
+  assert.deepEqual(found(added, '--base', 'main'), ['src/name.ts "aaaaaa"']);
+  // For a package of the workspace, its source is used and not what was built from it.
+  const built = repository({ '.gitignore': 'node_modules\ndist\n', 'package.json': '{"workspaces":["packages/*"]}', 'packages/limits/package.json': '{"name":"@acme/limits"}', 'packages/limits/src/index.ts': limit(9), 'tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '@acme/*': ['./packages/*/dist', './packages/*/src'] } } }), 'src/name.ts': schema.replace('~/', '@acme/') }, { 'src/name.ts': schema.replace('~/', '@acme/') + '// Changed\n', 'packages/limits/dist/index.js': limit(5) });
+  assert.deepEqual(found(built, '--base', 'main'), []);
+});
+
 test('a package of the workspace that only an installation leads to', () => {
   const schema = (name: string, from: string) => "import { z } from 'zod';\nimport { " + name + " } from '" + from + "';\nexport const Name = z.string().max(" + name + ');\n';
   const source = (most: number) => 'export const most = ' + most + ';\n';
