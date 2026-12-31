@@ -231,8 +231,9 @@ export function unchecked(report: Report, recorded = 0): string[] {
 
   if (ranges) {
     const [from, to] = [ranges.older, ranges.newer].map((range) => /\d[\w.+-]*/.exec(range)?.[0]);
+    const ran = versions(report);
     const there = zod.newer.find(({ installed }) => installed)?.version ?? to;
-    gaps.push('The upgrade of Zod from ' + ranges.older + ' to ' + ranges.newer + (zod.older.length ? ', as both versions ran on ' + versions(report) : '') + (from && there ? '. To compare them: --zod ' + from + '..' + there : ''));
+    gaps.push('The upgrade of Zod from ' + ranges.older + ' to ' + ranges.newer + (!zod.older.length ? '' : ran.includes(' before, ') ? ', in the files that were not compared on both' : ', as both versions ran on ' + ran) + (from && there ? '. To compare them: --zod ' + from + '..' + there : ''));
   }
   const failed = report.failed.filter(matters);
   for (const { file, reason, older } of failed.slice(0, 10)) gaps.push(file + ' did not load' + (older ? ' in the old version: ' : ': ') + reason);

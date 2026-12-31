@@ -5,7 +5,7 @@ import { isBuiltin } from 'node:module';
 import { availableParallelism, totalmem } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bundle, packageName, rerouted, zodRanges, type Bundle, type Tree, type Zod } from './bundle.ts';
+import { bundle, packageName, rerouted, zodFor, zodRangeFor, zodRanges, type Bundle, type Tree, type Zod } from './bundle.ts';
 import type { Failure, Foreign, Result } from './child.ts';
 import type { Finding } from './compare.ts';
 import { together, type Constants } from './constants.ts';
@@ -81,7 +81,7 @@ export interface Report {
   /** Packages that are installed. */
   available: Set<string>;
   zod: { older: Zod[]; newer: Zod[] };
-  /** Set if the project moved to another version of Zod, unless each version ran on its own. */
+  /** Set if the project moved to another version of Zod, unless each version of the files that this concerns ran on its own. */
   ranges?: { older: string; newer: string };
 }
 
@@ -210,9 +210,7 @@ export async function check(request: Request): Promise<Report> {
 
   say('Compiling the old version');
   const second = await compile(older, counterparts, 'older', nothing);
-  report.zod.older = [...second.zod.values()];
-  if (versions(first) !== versions(second)) delete report.ranges;
-  else if (request.sameCode) throw new Error('Both versions of the code would run on Zod ' + versions(first) + ', so there is nothing to compare. Name both, as in --zod 3.25.76..4');
+  if (request.sameCode && versions(first) === versions(second)) throw new Error('Both versions of the code would run on Zod ' + versions(first) + ', so there is nothing to compare. Name both, as in --zod 3.25.76..4');
 
   // Child processes may read the compiled modules and stillparses itself, and nothing else.
   const tool = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -223,15 +221,14 @@ export async function check(request: Request): Promise<Report> {
   const pass = (one: Bundle, two: Bundle, wanted?: Record<string, string[]>) =>
     run(
       {
-        older: { main: one.main, libraries: one.libraries, files: inOrder(counterparts, one.imports) },
-        newer: { main: two.main, libraries: two.libraries, files: inOrder(some, two.imports) },
+        older: { main: one.main, libraries: one.libraries, versions: one.versions, files: inOrder(counterparts, one.imports) },
+        newer: { main: two.main, libraries: two.libraries, versions: two.versions, files: inOrder(some, two.imports) },
         files: request.packaged ? undefined : some,
         constants: nearby,
         renamed,
         only: request.only,
         recorded: request.recorded,
         most: request.most,
-        zod: [versions(one), versions(two)],
         wanted,
         hopeless,
       },
@@ -309,6 +306,23 @@ export async function check(request: Request): Promise<Report> {
 
   const through = (file: string) => (changed && !changed.has(file) ? [...new Set([...reach.get(file) ?? []].flatMap(causesOf))] : []);
   report.checked = [...results.values()].map((result) => ({ ...result, through: through(result.schema.file) }));
+  // Other files can be compiled along with those of the schemas, and run on versions of Zod that none of these has seen.
+  const pairs = report.checked.map(({ before, schema: { file } }) => [before, file] as const);
+  report.zod = {
+    older: used(second, pairs.length ? pairs.map(([before]) => before) : counterparts),
+    newer: used(first, pairs.length ? pairs.map(([, file]) => file) : some),
+  };
+  // Nothing is left to say about an upgrade if every file that it concerns ran on the version from before and on that from now.
+  const known = new Set(counterparts);
+  const upgraded = new Set([...some.map((file) => [renamed[file] ?? file, file] as const).filter(([before]) => known.has(before)), ...pairs].filter(([before, file]) => {
+    const [then, now] = [zodFor(second, before), zodFor(first, file)];
+    return then.length && now.length && then.join() !== now.join();
+  }).map(([, file]) => file));
+  if (report.ranges && upgraded.size) {
+    const [then, now] = [zodRangeFor(older), zodRangeFor(newer)];
+    const rest = files.newer.filter((file) => !upgraded.has(file) && existing.has(renamed[file] ?? file) && zodFor(first, file).length);
+    report.ranges = rest.map((file) => ({ older: then(renamed[file] ?? file), newer: now(file) })).find(({ older, newer }) => older !== newer);
+  }
   return report;
 }
 
@@ -334,6 +348,13 @@ async function room(bundles: Bundle[], modules: number): Promise<{ processes: nu
   const free = (0.6 * Math.min(totalmem(), process.constrainedMemory() || Infinity)) / 1e6;
   const processes = Math.max(1, Math.min(4, availableParallelism(), Math.ceil(modules / 8), Math.floor(free / needed)));
   return { processes, memory: Math.round(Math.min(4096, Math.max(needed, free / processes))) };
+}
+
+/** The versions of Zod that some files run on. If they have none, as with schemas from a package that is not loaded, all count. */
+function used(bundle: Bundle, files: string[]): Zod[] {
+  const names = new Set([...new Set(files)].flatMap((file) => zodFor(bundle, file, true)));
+  const all = [...bundle.zod.values()];
+  return names.size ? all.filter(({ version }) => names.has(version)) : all;
 }
 
 function versions({ zod }: Bundle): string {
