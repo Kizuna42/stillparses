@@ -920,10 +920,13 @@ export function isNew(seen: Set<string>, text: string): boolean {
   return seen.size < seen.add(id).size;
 }
 
-/** Which of two payloads is easier to read: the shorter one, or the one with fewer different characters, as in aaaa and true. */
+/** Which of two payloads is easier to read: the shorter one, or the one with fewer different characters, as in aaaa and true, and fewer capital letters. */
 export function isSimpler(one: string, two: string | undefined): boolean {
   if (two === undefined) return true;
-  const size = (text: string) => text.length + new Set(text.slice(0, 200).replaceAll('a', '')).size;
+  const size = (text: string) => {
+    const start = text.slice(0, 200);
+    return text.length + new Set(start.replaceAll('a', '')).size + start.replace(/[^A-Z]/g, '').length;
+  };
   const plain = (text: string) => text.replaceAll('a', ' ');
   return size(one) - size(two) < 0 || (size(one) === size(two) && plain(one) < plain(two));
 }
