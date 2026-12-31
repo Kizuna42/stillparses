@@ -18,6 +18,8 @@ export type Kind = 'rejected' | 'accepted' | 'changed';
 export interface Note {
   kind: Kind;
   path: PropertyKey[];
+  /** For a rejection, the same place in this very payload. */
+  place?: PropertyKey[];
   /** What the payload has in that place. */
   there: unknown;
   /** What the rejecting version says, or how the result changed. */
@@ -37,6 +39,8 @@ export interface Note {
 export interface Look {
   /** Whether the old version accepts the payload. */
   accepted: boolean;
+  /** Both versions accept it. */
+  both?: true;
   /** Neither version accepts it. */
   rejected?: true;
   /** What differs, under a signature that is the same for every payload with the same trouble. */
@@ -79,7 +83,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
   if (!before.ok && !after.ok) return { accepted: false, notes, rejected: true };
   if (before.ok && after.ok) {
     const found = [...differences(before.value, after.value)].flatMap((one) => apart(one, older, payload)).filter((one) => isChange(one, older, payload));
-    if (!found.length || !(recorded || declares(older, payload))) return { accepted: true, notes };
+    if (!found.length || !(recorded || declares(older, payload))) return { accepted: true, both: true, notes };
     for (const difference of found) {
       const steps = along(older, difference.path, payload);
       const path = general(difference.path, steps);
@@ -135,6 +139,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       notes.set(isSaid ? by + '|' + template(issue.message, payload) : by, {
         kind,
         path,
+        place,
         there,
         reason: explained(issue.message),
         value: CHOICE.test(code) ? (isListed(written.length ? written.at(-1)!.inner : writer) ? show(there, true) : undefined) : code === 'invalid_type' && isPlace ? typeOf(there) : undefined,
@@ -144,7 +149,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       });
     }
   }
-  return { accepted: before.ok, notes };
+  return { accepted: before.ok, ...(before.ok && after.ok && { both: true }), notes };
 }
 
 /** Whether a schema makes undefined of a value. The key is gone then because of this value, and another one may stay. */
