@@ -6,6 +6,7 @@ import * as mini from 'zod/mini';
 import { z as z3 } from 'zod/v3';
 import { ask, TooSlow } from '../src/ask.ts';
 import { compare, count, type Finding, type Options } from '../src/compare.ts';
+import { differences } from '../src/look.ts';
 import type { Schema } from '../src/model.ts';
 import { standIn } from '../src/stand-in.ts';
 import { install, restart } from '../src/steady.ts';
@@ -447,6 +448,11 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const large = (last: unknown) => z.array(z.string()).default([...Array.from({ length: 50_000 }, (_, index) => 'a' + index), last]);
     const { findings, missing } = await run(large(euro), large(yen));
     assert.deepEqual([findings, missing], [[], ['shop-kit']]);
+    // Many keys that are only there in one of them take no more time than others.
+    const keys = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => ['key' + index, 1]));
+    const start = performance.now();
+    assert.equal([...differences(keys(20_000), keys(10_000))].length, 10_000);
+    assert.ok(performance.now() - start < 3_000);
     const round = (currency: unknown) => {
       const value: Record<string, unknown> = { currency };
       value.self = value;

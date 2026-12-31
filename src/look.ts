@@ -582,9 +582,10 @@ export function* differences(before: unknown, after: unknown, path: PropertyKey[
   if (Array.isArray(before) && Array.isArray(after) && before.length === after.length) {
     for (const [index, item] of before.entries()) yield* differences(item, after[index], [...path, index]);
   } else if (isPlain(before) && isPlain(after)) {
+    const [isOlderCopy, isNewerCopy] = [isCopy(before), isCopy(after)];
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
       const [one, two] = [own(before, key), own(after, key)];
-      if (standInLabel(key) === undefined && ((one === undefined && isCopy(before)) || (two === undefined && isCopy(after)))) continue;
+      if (((one === undefined && isOlderCopy) || (two === undefined && isNewerCopy)) && standInLabel(key) === undefined) continue;
       yield* differences(one, two, [...path, key]);
     }
   } else if (before instanceof Map && after instanceof Map && before.size === after.size) {
