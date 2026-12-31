@@ -3,7 +3,7 @@ import { begin, isCopy, isForgiven, isMatched, isRaised, isStandIn, type Doubt }
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
-import { blame, explained, standInLabel, touch } from './stand-in.ts';
+import { blame, explained, standInLabel, standInLabels, touch } from './stand-in.ts';
 import { isByChance, restart } from './steady.ts';
 import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, labelsWithin, own, placeOf, prune, ranked, set, STRANGER, unwrap } from './walk.ts';
 
@@ -547,7 +547,7 @@ function tagsFor(model: Model | undefined, here: Record<string, unknown>, depth 
   const tags = inner.tag?.of() ?? [];
   const known = tags.findIndex((some) => some.includes(own(here, inner.tag!.key)));
   const taken = options[known] ?? options.find((option) => accepts(option, here)) ?? fit(here)(options)[0];
-  const open = known < 0 ? (tags[options.indexOf(taken!)] ?? []).filter(isStandIn).map((tag) => (typeof tag === 'string' ? tag : standInLabel(tag)!)) : [];
+  const open = known < 0 ? (tags[options.indexOf(taken!)] ?? []).filter(isStandIn).flatMap((tag) => (typeof tag === 'string' ? tag : standInLabels(tag))) : [];
   return [...(known >= 0 || open.length ? [{ key: inner.tag!.key, open }] : []), ...further(taken)];
 }
 

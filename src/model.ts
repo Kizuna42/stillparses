@@ -89,7 +89,7 @@ export class Reader {
   read = (schema: Schema): Model => {
     const label = standInLabel(schema);
     if (label) {
-      this.standIns.add(label);
+      this.#plain(schema);
       return { schema, functions: [], rules: label, code: true, doubts: [{ last: ALWAYS, rule: undefined }], guesses: [], kind: 'unknown', what: label };
     }
     // Zod 4 took z.record(z.number()) for a while, and only failed once it was used.

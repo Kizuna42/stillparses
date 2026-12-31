@@ -620,6 +620,57 @@ test('the exit code when a statement that a schema needs fails in one of the ver
   }
 });
 
+test('the exit code when a value that is worked out while a module loads needs several variables, and one more of them fails', () => {
+  const file = (name: string) => "import { readFileSync } from 'node:fs';\nexport const " + name + " = JSON.parse(readFileSync('words.json', 'utf8'));\n";
+  const plain = (name: string) => 'export const ' + name + " = 'root';\n";
+  const imports = "import { z } from 'zod';\nimport { page } from './page.ts';\nimport { words } from './words.ts';\n";
+  const rule = '\nexport const Name = z.string().refine((name) => !blocked && name);\n';
+  const outcome = (user: string, older: Files, newer: Files) => run(repository({ 'user.ts': user, 'page.ts': file('page'), ...older }, newer), '--base', 'main');
+  const one = { 'words.ts': plain('words') };
+  const both = { 'words.ts': file('words') };
+
+  const user = imports + "const blocked = [page, words].includes('root');" + rule;
+  const { code, out } = outcome(user, one, both);
+  assert.equal(code, 2, out);
+  assert.match(out, /\n {2}Rules that use page\.ts, where something failed \(.*\): Name\n {2}Rules that use words\.ts, where something failed \(.*\): Name\n/);
+  // Both can be in one file as well.
+  const together = user.replace(/import \{ page.*\n/, '').replace('{ words }', '{ page, words }');
+  const twice = file('page') + file('words').replace(/import.*\n/, '');
+  assert.equal(outcome(together, { 'words.ts': file('page') + plain('words') }, { 'words.ts': twice }).code, 2);
+  // Nothing is worse if both have always failed, or if the value does not need what fails now.
+  assert.equal(outcome(together, { 'words.ts': twice }, { 'words.ts': twice + 'export const more = 1;\n' }).code, 0);
+  assert.equal(outcome(user.replace('words]', "'words']").replace(rule, "\nexport const other = words === 'root';" + rule), one, both).code, 0);
+
+  // There are other ways to need two of them.
+  for (const [values, uses = '!blocked'] of [
+    ["let blocked = false;\nfunction find() { if (page === 'x' || words === 'root') blocked = true; }\nfind();"],
+    ["const blocked = page === 'x' ? ['a'] : [];\nif (words === 'root') blocked.push('b');", '!blocked.includes(name)'],
+    ["const blocked = await (async () => { const isPage = page === 'x'; return words === 'root' || isPage; })();"],
+    // This one fails itself, and does so in both versions.
+    ["const blocked = JSON.parse([page, words].includes('x') ? 'true' : 'no');"],
+  ]) {
+    assert.equal(outcome(imports + values + rule.replace('!blocked', uses!), one, both).code, 2, values);
+  }
+  // Another field may have asked for one, but that is not why this fails.
+  const field = "const both = { a: words === 'x', b: new URL(process.env.PAGE!).host };\nconst blocked = both.b;";
+  assert.equal(outcome(imports + field + rule, one, both).code, 0);
+  // A text with one of them in it is still that text if another one decides about it, so nothing else is lost.
+  const text = (older: boolean, rest: string) => imports + "const text = words === 'a' ? `^${page}/a` : `^${page}/b`;\nexport const Name = " + rest.replace('MOST', older ? '5' : '3') + ';\n';
+  for (const rest of [
+    'z.object({ url: z.string().regex(new RegExp(text)), id: z.string().max(MOST) })',
+    'z.string().refine((name) => { if (name.length > MOST) throw new Error(text); return true; })',
+  ]) {
+    const { code, out } = outcome(text(true, rest), both, { 'user.ts': text(false, rest) });
+    assert.equal(code, 1, rest + out);
+  }
+  const blocks = text(true, 'z.string().refine((name) => name !== text)');
+  assert.equal(outcome(blocks, one, both).code, 2);
+  // The same goes for packages.
+  const kits = "import { z } from 'zod';\nimport page from 'page';\nimport words from 'words';\nconst blocked = [page, words].includes('root');" + rule;
+  const packages = outcome(kits, {}, { 'user.ts': kits + 'export const more = 1;\n' });
+  assert.match(packages.out, /\n {2}Rules that use page, which is not installed: Name\n {2}Rules that use words, which is not installed: Name\n/);
+});
+
 test('a commit without any code', () => {
   const root = repository({ 'README.md': '# app\n' }, {});
   git(root, 'rm', '-q', 'package.json');
