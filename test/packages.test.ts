@@ -78,6 +78,65 @@ test('a script that only looks as if it built on a schema is not loaded', () => 
   assert.deepEqual([brief(result), result.notChecked], [['rejected Name user.ts:2  "aaaaaa"'], []]);
 });
 
+function movedPackage(files: Files): string {
+  const root = repository({ '.gitignore': 'node_modules\ngenerated\n', ...prefixed('packages/api', files) }, {});
+  mkdirSync(join(root, 'apps'));
+  git(root, 'mv', 'packages/api', 'apps/api');
+  return root;
+}
+
+test('a package that moved keeps its own Zod, even if there is none in the root', () => {
+  const update = "import { z } from 'zod';\nexport const Update = z.object({ archived: z.boolean().default(false) }).partial();\n";
+  const root = movedPackage({ 'update.ts': update });
+  installZod(join(root, 'apps/api'));
+  rmSync(join(root, 'node_modules'), { recursive: true });
+  installZod3(root);
+  const current = run(root, '--base', 'main');
+  assert.equal(current.code, 0, current.out + current.err);
+  assert.match(current.out, /No difference found in 1 schema/);
+  assert.match(current.out, /Zod 4[\d.]+\. This/);
+
+  git(root, 'commit', '-qm', 'move');
+  rmSync(join(root, 'node_modules'), { recursive: true });
+  const { compared, findings, notChecked, zod } = json(root, 'main..change');
+  assert.deepEqual([compared, findings, notChecked], [1, [], []]);
+  assert.deepEqual(zod.older, zod.newer);
+  assert.equal(zod.older[0]!.installed, true);
+});
+
+test('a package that moved can still use its own dependencies and generated code', () => {
+  const rules = (minutes: number) => "import { z } from 'zod';\nimport ms from 'ms';\nimport { Role } from './generated/client';\nexport const Ttl = z.number().max(ms('" + minutes + "m'));\nexport const UserRole = z.nativeEnum(Role);\n";
+  const root = movedPackage({ 'rules.ts': rules(2) });
+  put({
+    'apps/api/rules.ts': rules(1),
+    'apps/api/node_modules/ms/index.js': 'module.exports = (text) => parseInt(text) * 60000;\n',
+    'apps/api/generated/client.ts': "export const Role = { admin: 'admin' } as const;\n",
+  }, root);
+  const found = json(root, '--base', 'main');
+  assert.deepEqual([found.compared, found.notChecked], [2, []]);
+  assert.deepEqual(brief(found), ['rejected Ttl apps/api/rules.ts:4  60001']);
+});
+
+test('a package that moved also asks for another version of Zod', () => {
+  const manifest = (range: string) => '{"name":"api","dependencies":{"zod":"' + range + '"}}';
+  const root = movedPackage({ 'package.json': manifest('^3.23.8'), 'src/a.ts': "import { z } from 'zod';\nexport const a = z.string();\n" });
+  put({ 'apps/api/package.json': manifest('^4.6.0') }, root);
+  assert.match(json(root, '--base', 'main').notChecked.join(), /^The upgrade of Zod from \^3\.23\.8 to \^4\.6\.0/);
+});
+
+for (const manifest of [true, false]) {
+  test(`moving a file between packages keeps the old Zod ${manifest ? 'with' : 'without'} a manifest`, () => {
+    const files: Files = { 'b/package.json': '{"name":"b"}', 'a/src/user.ts': "import { z } from 'zod';\nexport const User = z.string();\n" };
+    if (manifest) files['a/package.json'] = '{"name":"a"}';
+    const root = repository(files, {});
+    installZod3(join(root, 'a'));
+    git(root, 'mv', 'a/src', 'b/src');
+    const { zod } = json(root, '--base', 'main');
+    assert.equal(zod.older[0]!.version, '3.25.76');
+    assert.match(zod.newer[0]!.version, /^4\./);
+  });
+}
+
 test('packages are found for a folder that is not there any more', () => {
   const slug = (most: number) => "import { z } from 'zod';\nimport { isSlug } from '@acme/slug';\nexport const slug = z.string().max(" + most + ').refine((text) => isSlug(text));\n';
   const root = repository({ 'old/slug.ts': slug(9) }, { 'new/slug.ts': slug(5) });
