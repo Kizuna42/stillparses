@@ -1,4 +1,5 @@
 import { parse } from 'acorn';
+import { hash } from 'node:crypto';
 import { effectsOf, judgesIn, questions, targets, type Names, type Node } from './questions.ts';
 
 /** These cannot fail. */
@@ -8,7 +9,7 @@ const HARMLESS = /^(?:Literal|FunctionExpression|ArrowFunctionExpression|Functio
  * Lets the modules of a compiled program go on where they would give up. Many projects look for their environment as soon
  * as they are loaded, and stop if it is not there. Most schemas do not care, so each statement of a module fails alone, and
  * a stand-in takes the place of what it should have defined. The same goes for what a stand-in has decided about. Modules
- * without a label are left as they are.
+ * without a label are left as they are. The program also says which variables each module has.
  *
  * Of two modules that import each other, one has to run first. If that is the wrong one, it asks for what the other one has
  * before that is there, and the project itself would not even start. The project knows where to begin, and this does not. So
@@ -85,8 +86,9 @@ export function forgiving(code: string, labelOf: (path: string) => string | unde
       if (callee.object.callee?.object?.name === 'Promise') replace(value.body, '(' + code.slice(then.body.start, then.body.end) + ')');
     }
   }
+  const declared = [...modules.values()].flatMap((module) => (module.label === undefined ? [] : [[module.label, declaredIn(module)]]));
   const functions = [...ahead.values()].map(({ name, ids }) => '\nasync function ' + name + '() { ' + [...ids].map((id) => 'try { await ' + id + '(); } catch {}').join(' ') + ' }');
-  return pieces.join('') + code.slice(done) + functions.join('');
+  return pieces.join('') + code.slice(done) + functions.join('') + '\nglobalThis.__declared = ' + JSON.stringify(declared) + ';\n';
 }
 
 interface Module {
@@ -124,6 +126,11 @@ function modulesIn(program: Node, labelOf: (path: string) => string | undefined)
     [functions, variables, exported] = [[], [], undefined];
   }
   return found;
+}
+
+function declaredIn({ functions, statements, variables }: Module): string[] {
+  const inside = statements.flatMap(({ type, id, declarations }) => (type === 'VariableDeclaration' ? declarations.flatMap((one: Node) => targets(one.id)) : /^(?:Function|Class)Declaration$/.test(type) ? [id.name] : []));
+  return [...variables, ...functions.map(({ id }) => id.name), ...inside];
 }
 
 /** Finds the modules that import each other, directly or not. For each of them, the result has all that are in the same circle. */
@@ -236,7 +243,12 @@ const HELPERS = new Map<string, (code: string) => string>([
 
 function protect(statement: Node, code: string, file: string, names: Names): string | undefined {
   if (statement.directive) return undefined;
-  const attempt = (text: string, names: string[] = []) => 'try { globalThis.__step(); ' + text + ' } catch (__error) { ' + names.map((name) => name + ' = ').join('') + 'globalThis.__lost(' + file + ', __error); }';
+  const attempt = (text: string, target?: Node, value?: Node | null) => {
+    const from = value ? code.slice(value.start, value.end) : '';
+    // A schema can need one of the variables and not the others, so each one gets a stand-in of its own.
+    const lost = placesIn(target, code).map(([name, place]) => name + ' = globalThis.__lost(' + file + ', __error, ' + JSON.stringify(name) + ', ' + JSON.stringify(signOf(place + '=' + from)) + ');').join(' ');
+    return 'try { globalThis.__step(); ' + text + ' } catch (__error) { ' + (lost || 'globalThis.__lost(' + file + ', __error);') + ' }';
+  };
   // See instrument.ts. Each schema is worked out later, like a statement of its own. The code after it is only read.
   if (code.startsWith('globalThis.__stillparses?.(', statement.start)) {
     let [text, done] = ['', statement.start];
@@ -258,10 +270,10 @@ function protect(statement: Node, code: string, file: string, names: Names): str
     const { expression } = statement;
     const parts: Node[] = expression.type === 'SequenceExpression' ? expression.expressions : [expression];
     return parts.map((part) => {
-      const defines = part.type === 'AssignmentExpression' && part.operator === '=' ? targets(part.left) : [];
-      if (importIn(part.right) !== undefined) return attempt('(' + code.slice(part.start, part.end) + ');', defines);
+      const target = part.type === 'AssignmentExpression' && part.operator === '=' ? (part.left as Node) : undefined;
+      if (importIn(part.right) !== undefined) return attempt('(' + code.slice(part.start, part.end) + ');', target, part.right);
       const { source, after } = asked(part);
-      return defines.length && isPlain(part.left, part.right) ? source(part) + ';' : attempt('(' + source(part) + ');' + after, defines);
+      return target && isPlain(target, part.right) ? source(part) + ';' : attempt('(' + source(part) + ');' + after, target, part.right);
     }).join('\n');
   }
   // The modules that esbuild leaves as they are, because they use require().
@@ -272,12 +284,35 @@ function protect(statement: Node, code: string, file: string, names: Names): str
       const kind = statement.kind === 'var' ? 'var ' : 'let ';
       const { source, after } = importIn(init) === undefined ? asked(one) : { source: ({ start, end }: Node) => code.slice(start, end), after: '' };
       if (!init || isPlain(id, init)) return kind + source(id) + (init ? ' = ' + source(init) : '') + ';';
-      return (names.length ? kind + names.join(', ') + '; ' : '') + attempt('(' + source(id) + ' = (' + source(init) + '));' + after, names);
+      return (names.length ? kind + names.join(', ') + '; ' : '') + attempt('(' + source(id) + ' = (' + source(init) + '));' + after, id, init);
     }).join('\n');
   }
   const { source, after } = asked(statement);
   // The last one can do without a semicolon, but not if something comes after it.
   return HARMLESS.test(statement.type) ? source(statement) + after : attempt(source(statement) + (after && ';' + after));
+}
+
+/** The variables that an assignment sets, and which part of the value each one gets. */
+function placesIn(pattern: Node | null | undefined, code: string, place = ''): [name: string, place: string][] {
+  switch (pattern?.type) {
+    case 'Identifier':
+      return [[pattern.name, place]];
+    case 'ObjectPattern':
+      return pattern.properties.flatMap((one: Node) => (one.type === 'RestElement' ? placesIn(one.argument, code, place + '...') : placesIn(one.value, code, place + '.' + code.slice(one.key.start, one.key.end))));
+    case 'ArrayPattern':
+      return pattern.elements.flatMap((one: Node | null, index: number) => placesIn(one, code, place + '[' + index + ']'));
+    case 'AssignmentPattern':
+      return placesIn(pattern.left, code, place);
+    case 'RestElement':
+      return placesIn(pattern.argument, code, place + '...');
+    default:
+      return [];
+  }
+}
+
+/** Short for the code of a value. The number that esbuild gives to an import depends on the other files. */
+function signOf(code: string): string {
+  return hash('sha1', code.replace(/\b(import_\w*?)\d+\b/g, '$1')).slice(0, 12);
 }
 
 /** Whether a variable gets a value that cannot fail. To take names out of one, as in const { a: { b } } = '', can. */

@@ -304,7 +304,10 @@ export async function check(request: Request): Promise<Report> {
   }
 
   const through = (file: string) => (changed && !changed.has(file) ? [...new Set([...reach.get(file) ?? []].flatMap(causesOf))] : []);
-  report.checked = [...results.values()].map((result) => ({ ...result, through: through(result.schema.file) }));
+  // A file that is the same fails in both versions, also if one of them has no use for it.
+  const news = changed && new Set([...changed, ...Object.values(renamed)]);
+  const isSteady = (file: string) => !!news && ![first, second].some(({ imports }) => [...closure(imports, file)].some((one) => news.has(one) || causesOf(one).length));
+  report.checked = [...results.values()].map((result) => ({ ...result, through: through(result.schema.file), onesided: result.onesided.filter((file) => !isSteady(file)) }));
   // Other files can be compiled along with those of the schemas, and run on versions of Zod that none of these has seen.
   const pairs = report.checked.map(({ before, schema: { file } }) => [before, file] as const);
   report.zod = {
