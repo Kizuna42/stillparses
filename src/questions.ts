@@ -36,6 +36,8 @@ export interface Effect {
 interface Edit {
   at: number;
   text: string;
+  /** Where the code goes on, if the text takes the place of some of it. */
+  to?: number;
 }
 
 export interface Questions {
@@ -263,8 +265,6 @@ export function questions(root: Node, code: string, { packages, natives, variabl
         return define(node.id, node);
       case 'TryStatement':
         return void (node.handler && node.block.body.length && goesOn(node.handler) && !isShown(node, isForeign) && running.add(node));
-      case 'AwaitExpression':
-        return void asked.set(node.argument, '__wait');
       case 'Property':
       case 'MethodDefinition':
         return void (node.kind === 'get' && getters.add(node.value.body));
@@ -380,7 +380,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
   const isTypeOf = ({ operator, argument }: Node) => operator === 'typeof' && argument.type === 'Identifier';
   for (let index = all.length; index--; ) {
     const { node: { type, callee, tag }, node, parent } = all[index]!;
-    if (isTypeOf(node) || asked.has(node) || running.has(node) || ((callee ?? tag) && !isForeign(callee ?? tag))) isOpen[index] = true;
+    if (isTypeOf(node) || type === 'AwaitExpression' || asked.has(node) || running.has(node) || ((callee ?? tag) && !isForeign(callee ?? tag))) isOpen[index] = true;
     if (parent >= 0 && isOpen[index] && !isPart(index) && !FUNCTION.test(type)) isOpen[parent] = true;
   }
   /** For a variable that may have no value yet, how to get it. */
@@ -422,6 +422,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     const { node: { type, end, argument, block }, node } = all[index]!;
     const again = againOf(index);
     if (again) ends.push({ at: end, text: '??' + again + ')' });
+    if (type === 'AwaitExpression') ends.push({ at: end, text: ')),await __awaited())' });
     // A variable that does not exist has a type, but it cannot be read.
     if (isTypeOf(node)) ends.push({ at: end, text: ',()=>' + argument.name + ')' });
     if (spread.has(node)) ends.push({ at: end, text: '))' });
@@ -433,8 +434,9 @@ export function questions(root: Node, code: string, { packages, natives, variabl
   const starts = all.flatMap(({ node }, index): Edit[] => {
     if (getters.has(node) && isOpen[index]) return [{ at: node.start + 1, text: 'return __got(()=>{' }];
     if (node.type === 'TryStatement' && running.has(node)) return [{ at: node.block.start + 1, text: 'const __tried=__dare();try{' }];
-    const text = (spread.has(node) ? '__items((' : '') + (asked.has(node) ? asked.get(node) + '((' : isPart(index) ? '__part(__open(),(' : '') + (spread.has(node) ? '__all((' : '') + (node.operator === 'typeof' && node.argument.type === 'Identifier' ? '__typeOf(' : '') + (againOf(index) ? (isShort(index) ? node.name + ':' : '') + '(' : '');
-    return text ? [{ at: node.start, text: (/[\w$]/.test(code[node.start - 1] ?? '') ? ' ' : '') + text }] : [];
+    const isAwait = node.type === 'AwaitExpression';
+    const text = (spread.has(node) ? '__items((' : '') + (asked.has(node) ? asked.get(node) + '((' : isPart(index) ? '__part(__open(),(' : '') + (spread.has(node) ? '__all((' : '') + (node.operator === 'typeof' && node.argument.type === 'Identifier' ? '__typeOf(' : '') + (againOf(index) ? (isShort(index) ? node.name + ':' : '') + '(' : '') + (isAwait ? '__waited(__wait((' : '');
+    return text ? [{ at: node.start, text: (/[\w$]/.test(code[node.start - 1] ?? '') ? ' ' : '') + text, to: isAwait ? node.start + 'await'.length : undefined }] : [];
   });
   // Where one ends and another one begins, the first one comes first. This keeps the order of those at the same place.
   const edits = [...ends, ...starts].sort((a, b) => a.at - b.at);
@@ -445,7 +447,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     for (const edit of edits) {
       if (edit.at < start || edit.at > end || edit.at === (isEnd.has(edit) ? start : end)) continue;
       text += code.slice(done, edit.at) + edit.text;
-      done = edit.at;
+      done = edit.to ?? edit.at;
     }
     return text + code.slice(done, end);
   };

@@ -139,6 +139,8 @@ export interface Foreign {
   from: string;
   /** For an object that a package has decided about, the schemas that are in it now. */
   parts?: string[];
+  /** Nothing about it looks like a schema, so what counts is what the other version has there. */
+  doubtful?: boolean;
   /** Only one version of it does, so the change itself is what cannot be checked. */
   onesided?: boolean;
 }
@@ -186,6 +188,9 @@ async function work(job: Job): Promise<void> {
   endLoading();
   const unfit = [...[...older.unfit].map(([file, reason]) => ({ file, reason, older: true })), ...[...newer.unfit].map(([file, reason]) => ({ file, reason }))].filter(({ file }) => !job.hopeless.includes(file));
   const before = (file: string) => job.renamed[file] ?? file;
+  const [ones, twos] = [byName(older.schemas), byName(newer.schemas, before)];
+  older.foreign = confirmed(older.foreign, ones, twos);
+  newer.foreign = confirmed(newer.foreign, twos, ones, before);
   const unknown = new Map(older.foreign.map(({ schema: { file, name }, from }) => [file + '#' + name, from]));
   const found = new Set(newer.foreign.map(({ schema: { file, name } }) => before(file) + '#' + name));
   const files = job.files && new Set(job.files);
@@ -353,6 +358,28 @@ async function settle(job: Job, { pairs, slow }: NonNullable<Job['doubtful']>): 
       // It stays as it was.
     }
   }
+}
+
+/** The schemas of one version by their names, as in old.ts#name, and by those of the objects that they are in. */
+function byName(schemas: Named[], before = (file: string) => file): Map<string, Named[]> {
+  const found = new Map<string, Named[]>();
+  for (const one of schemas) for (const name of namesAround(before(one.file), one.name)) (found.get(name) ?? found.set(name, []).get(name)!).push(one);
+  return found;
+}
+
+/**
+ * Puts the schemas that the other version has there in the place of what may be no schema. Without any it is left out. A
+ * schema that stands in the code of only this version, as in z.object({ … }).parse(input), is what the one of the other
+ * version is compared with.
+ */
+function confirmed(foreign: Foreign[], here: Map<string, Named[]>, there: Map<string, Named[]>, before = (file: string) => file): Foreign[] {
+  const copies = (some: Map<string, Named[]>, sign: string, name: string) => (some.get(sign) ?? []).filter((one) => !one.own && one.name === name).length;
+  return foreign.flatMap((one) => {
+    if (!one.doubtful) return [one];
+    const file = before(one.schema.file) + '#';
+    const held = (there.get(file + one.schema.name) ?? []).filter(({ own, name }) => own && copies(here, file + name, name) <= copies(there, file + name, name));
+    return held.map(({ name }) => ({ ...one, schema: { ...one.schema, name } }));
+  });
 }
 
 /** Keeps what the modules do to themselves. The permissions of this process cover files and other programs, but not everything else. */
@@ -568,7 +595,7 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
       const [known, unknown] = whileLoading(() => collect({ file, name, line, hash, own, code }, likely, () => get() ?? (unfinished.has(file) ? standIn(file) : undefined)));
       schemas.push(...known);
       foreign.push(...unknown);
-      for (const one of [...known, ...unknown.map(({ schema }) => schema)]) if (one.name !== name) parts.set(one.name, one);
+      for (const one of [...known, ...unknown.filter(({ doubtful }) => !doubtful).map(({ schema }) => schema)]) if (one.name !== name) parts.set(one.name, one);
     }
     // Only what is a schema for sure has a line here. If a package has to say so, the list is not the place to guess.
     local.set(file, lines.flatMap((one) => {
@@ -598,7 +625,7 @@ function isBegun(base: () => unknown): boolean | undefined {
   });
 }
 
-/** Takes a schema, or those in an object of schemas. What a package has decided about, or something that failed, counts as foreign. */
+/** Takes a schema, or those in an object of schemas. What a package has decided about, or something that failed, counts as foreign, also if it may be no schema. */
 function collect(entry: Omit<Named, 'schema'>, isLikely: boolean, get: () => unknown): [known: Named[], foreign: Foreign[]] {
   const [known, foreign]: [Named[], Foreign[]] = [[], []];
   const { file, line, hash: id } = entry;
@@ -607,7 +634,7 @@ function collect(entry: Omit<Named, 'schema'>, isLikely: boolean, get: () => unk
     if (label === undefined) return isSchema(value) ? !known.push({ ...entry, name, schema: value }) : true;
     const parts: string[] = [];
     explore(actual(value), name, (one, name) => (isSchema(actual(one)) ? !parts.push(name) : true));
-    if (parts.length || (!depth && isLikely)) foreign.push({ schema: { file, name, line, id }, from: nameIn(labelsIn(label)[0]!), parts });
+    foreign.push({ schema: { file, name, line, id }, from: nameIn(labelsIn(label)[0]!), parts, doubtful: !parts.length && (depth > 0 || !isLikely) });
     return false;
   };
   // What stands in the middle of something is only worked out now.
@@ -672,7 +699,7 @@ function reasonOf(error: unknown): string {
   if (code === 'ERR_ACCESS_DENIED' || (code === 'MODULE_NOT_FOUND' && resource)) return 'it needs ' + (resource ? access + resource.replace(/^\\\\\?\\/, '') : permission);
   if (Array.isArray(issues) && issues[0]) return (issues[0].path.length ? showPath(issues[0].path) + ': ' : '') + issues[0].message;
   // An error can name the code that it comes from. The calls in there are from questions.ts.
-  return explained(String((error as Error)?.message ?? error).split('\n')[0]!).replace(/(')?\b__(?:all|count|items|look|lookIn|own|ownKeys|part|wait|waitEach|waitOwner)(?:\(\.\.\.\)\1| is not a function or its return value(?= is not iterable))/g, 'it').slice(0, 200);
+  return explained(String((error as Error)?.message ?? error).split('\n')[0]!).replace(/(')?\b__(?:all|count|items|look|lookIn|own|ownKeys|part|waited|waitEach|waitOwner)(?:\(\.\.\.\)\1| is not a function or its return value(?= is not iterable))/g, 'it').slice(0, 200);
 }
 
 function settles(promise: Promise<void>, time: number): Promise<boolean> {

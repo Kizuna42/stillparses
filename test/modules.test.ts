@@ -5,7 +5,7 @@ import { createServer, type AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { brief, git, installZod, json, prefixed, put, repository, run, type Files, type Json } from './project.ts';
+import { brief, git, installZod, installZod3, json, prefixed, put, repository, run, type Files, type Json } from './project.ts';
 
 test('what a package decides while a module loads', () => {
   const source = (most: number, more = '') => `import { z } from 'zod';
@@ -220,13 +220,17 @@ test('what functions do to a variable of the module when a package has a say in 
     alias: (most) => narrow(most) + 'const other = narrow;\nother();',
     instance: (most) => `let most = 100;\nclass Limits { narrow() { if (!flags.wide) most = ${most}; } }\nconst limits = new Limits();\nlimits.narrow();`,
     awaited: (most) => `const isWide = async () => { await null; return flags.wide; }, one = isWide(), two = isWide();\nconst [isOne] = await Promise.all([one]), most = await two.then((value) => value || isOne ? 100 : ${most});`,
+    passed: (most) => `const isWide = async () => { await null; return flags.wide; }, one = isWide();\nconst most = (await one.catch(() => false).finally(() => {})) ? 100 : ${most};`,
+    handed: (most) => `class Task extends Promise { finally() { return { then: (use, fail) => super.then(use, fail) }; } }\nconst one = Task.resolve().then(() => flags.wide);\nconst most = (await one.finally(() => {})) ? 100 : ${most};`,
+    itself: (most) => `const one = (async () => { await null; return flags.wide; })();\none.finally = function () { return this; };\nconst most = (await one.finally(() => {})) ? 100 : ${most};`,
+    derived: (most) => `class Task extends Promise { catch(use) { return super.then(undefined, use); } }\nconst one = Task.resolve().then(() => flags.wide);\nconst most = (await one.catch(() => false)) ? 100 : ${most};`,
     rejected: (most) => `let most = 100;\nconst check = async () => { await null; flags.check('wide'); };\ntry { await check(); } catch { most = ${most}; }`,
   };
   const files = (most: number) => Object.fromEntries(Object.entries(cases).map(([name, make]) => [name + '.js', `import { z } from 'zod';\nimport { flags } from 'flag-kit';\n${make(most)}\nexport const ${name} = z.string().max(most);\n`]));
   const root = repository(files(9), files(5));
   const missing = json(root, '--base', 'main');
   assert.deepEqual([missing.findings, missing.notChecked.length], [[], 1]);
-  assert.match(missing.notChecked[0]!, /^Rules that use flag-kit, which is not installed: \w+, \w+, \w+ and 9 more$/);
+  assert.match(missing.notChecked[0]!, /^Rules that use flag-kit, which is not installed: \w+, \w+, \w+ and 13 more$/);
   put({ 'node_modules/flag-kit/index.js': kit }, root);
   const { findings, notChecked } = json(root, '--base', 'main');
   assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code).sort(), notChecked], [Object.keys(cases).map((name) => name + ' "aaaaaa"').sort(), []]);
@@ -279,6 +283,10 @@ test('schemas that a package only seems to have a say in', () => {
     onceEach: (most) => `let reads = 0;\nconst limits = [];\nObject.defineProperty(limits, 0, { get: () => Promise.resolve(++reads) });\nexport const S = z.string().max((await Promise.all(limits))[0] + ${most} - 1);`,
     own: (most) => `const waiting = Promise.resolve(${most});\nwaiting.then = () => Promise.resolve(100);\nexport const S = z.string().max(await waiting);`,
     chained: (most) => `const waiting = Promise.resolve(100);\nwaiting.then = () => ${most};\nexport const S = z.string().max(waiting.then((most) => most));`,
+    itself: (most) => `const waiting = Promise.resolve(${most});\nwaiting.finally = function () { return this; };\nexport const S = z.string().max(await waiting.finally(() => {}));`,
+    derived: (most) => `class Task extends Promise { catch(use) { return super.then(undefined, use); } }\nconst waiting = Task.reject('no');\nexport const S = z.string().max(await waiting.catch(() => ${most}));`,
+    hidden: (most) => `class Task extends Promise { #most = ${most}; finally() { this.#most++; return super.finally(() => {}); } }\nconst waiting = Task.resolve(${most});\nexport const S = z.string().max(await waiting.finally(() => {}));`,
+    shared: (most) => `const shared = Promise.resolve(${most}), ready = () => shared;\nexport const other = { ready: ready(), wide: flags.wide ? 1 : 0 };\nconst mine = ready();\nexport const S = z.string().max(await mine);`,
     failing: (most) => `const limits = [];\nObject.defineProperty(limits, 0, { get: () => { throw new Error('no'); } });\nlet least = 100;\ntry { least = await Promise.all(limits).catch(() => ${most}); } catch {}\nexport const S = z.string().max(least);`,
     promise: (most) => `const start = () => Object.assign(Promise.resolve(1), { most: ${most} }), started = start();\nexport const S = z.string().max(started.most);`,
     rule: (most) => `const limits = { get most() { return Promise.resolve(${most}); } };\nexport const other = z.string().refine((text) => !flags.wide || text !== 'x');\nexport const S = z.string().refine(async (text) => text.length <= await limits.most);`,
@@ -286,6 +294,14 @@ test('schemas that a package only seems to have a say in', () => {
   const files = (most: number) => Object.fromEntries(Object.entries(cases).map(([name, make]) => [name + '.js', `import { z } from 'zod';\nimport { flags } from 'flag-kit';\n${make(most)}\n`]));
   const { findings } = json(repository(files(9), files(5)), '--base', 'main', '--only', 'S');
   assert.deepEqual(findings.filter(({ schema }) => schema === 'S').map(({ file, code, missing }) => [file, code, ...missing].join(' ')).sort(), Object.keys(cases).map((name) => name + '.js "aaaaaa"').sort());
+});
+
+test('a promise with a then() of its own in Promise.all(), and what comes one turn after an await', () => {
+  const own = (most: string) => `import { z } from 'zod';\nconst p = Promise.resolve(1);\np.then = (ok) => ok(2);\nexport const own = z.string().max(${most});\n`;
+  const turn = (most: string) => `import { z } from 'zod';\nlet n = 1;\nconst p = Promise.resolve();\nqueueMicrotask(() => queueMicrotask(() => { n = 5; }));\nawait p;\nexport const turn = z.string().max(${most});\n`;
+  const root = repository({ 'own.js': own('(await Promise.all([p]))[0]'), 'turn.js': turn('n') }, { 'own.js': own('1'), 'turn.js': turn('1') });
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual([findings.map(({ schema, code }) => schema + ' ' + code), notChecked], [['own "aa"'], []]);
 });
 
 test('a list of choices that Zod can only do with once a package is loaded', () => {
@@ -1026,4 +1042,63 @@ test('modules that import each other, and one with a top-level await', () => {
   assert.deepEqual([brief(found), found.notChecked], [['rejected Post post.ts:5 name {"name":"aaaaaa"}'], []]);
   const same = json(repository(files(9, false), files(9)), '--base', 'main');
   assert.deepEqual([same.findings, same.notChecked], [[], []]);
+});
+
+test('a schema that only one of the versions can make is not called removed', () => {
+  const start = `import { z } from 'zod';
+const Signup = z.object({ password: z.string(), confirm: z.string() }).refine((one) => one.password === one.confirm);
+`;
+  const project = (source: string, more: Files = {}) => {
+    const root = put({ '.gitignore': 'node_modules\n', 'package.json': '{"dependencies":{"zod":"3.25.76"}}', 'signup.ts': start + source, ...more });
+    installZod3(root);
+    git(root, 'init', '-q');
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'one');
+    return root;
+  };
+  const missing = (reason: string, names: string) => ['Schemas from signup.ts, where something failed (' + reason + '): ' + names];
+  const gone = 'Signup.innerType is not a function';
+
+  // What the settings are is not known in either version, but it is no schema.
+  const settings = "import { z } from 'zod';\nexport const settings = z.object({ HOST: z.string() }).parse(process.env);\nexport const { HOST } = settings;\n";
+  const one = project('export const Invite = Signup.innerType().extend({ team: z.string() });\n', { 'settings.ts': settings });
+  const all = json(one, '--zod', '4').notChecked;
+  assert.deepEqual(all.slice(0, -1), missing(gone, 'Invite'));
+  assert.match(all.at(-1)!, /^Statements that failed, .*: settings\.ts \(/);
+  assert.deepEqual(json(one, '--zod', '4', '--only', 'Invite').notChecked, missing(gone, 'Invite'));
+  for (const args of [[], ['--only', 'Invite']]) assert.equal(run(one, '--zod', '4', ...args).code, 2);
+
+  const several = project(`export const Password = Signup.innerType().shape.password;
+export const Same = z.object({ name: z.string() }).refine((one) => one.name !== 'root').innerType();
+export const forms = { invite: Signup.innerType().pick({ password: true }) };
+`);
+  assert.deepEqual(json(several, '--zod', '4').notChecked, missing(gone, 'Password, Same, forms.invite'));
+  assert.deepEqual(json(several, '--zod', '4', '--only', 'invite').notChecked, missing(gone, 'forms.invite'));
+
+  const other = project('export const Password = Signup.shape.password;\n');
+  assert.deepEqual(json(other, '--zod', '3.25.76..4').notChecked, missing("Cannot read properties of undefined (reading 'password')", 'Password'));
+  assert.equal(run(other, '--zod', '3.25.76..4').code, 2);
+});
+
+test('a schema that is gone, next to a statement that fails, is still called removed', () => {
+  const source = (more: string, most: number) => `import { z } from 'zod';
+export const Name = z.string();
+${more}
+export const Host = z.object({ HOST: z.string().max(${most}) })`;
+  const root = repository({ 'a.ts': source('export const Old = z.number();', 9) + ';\n' }, { 'a.ts': source('export const old = process.env.OLD.trim();', 9) + ';\n' });
+  const { notChecked } = json(root, '--base', 'main');
+  assert.equal(notChecked.length, 2, notChecked.join('\n'));
+  assert.match(notChecked[0]!, /^Statements that failed, .*: a\.ts \(/);
+  assert.equal(notChecked[1], 'Schemas that were removed: Old');
+  assert.equal(run(root, '--base', 'main').code, 0);
+
+  // What the variable holds now is not known, but the schema in the middle of it is.
+  const used = json(repository({ 'a.ts': source('', 9) + ';\n' }, { 'a.ts': source('', 5) + '.parse(process.env);\n' }), '--base', 'main');
+  assert.deepEqual(brief(used), ['rejected Host a.ts:4 HOST {"HOST":"aaaaaa"}']);
+
+  // The same in an object that fails because of something else in it.
+  const forms = (most: number, more: string) => ({ 'a.ts': `import { z } from 'zod';\nexport const forms = { invite: z.string().max(${most}), ${more} };\n` });
+  const partly = json(repository(forms(9, "age: z.number(), name: 'a'"), forms(5, 'age: Number(process.env.AGE.trim())')), '--base', 'main');
+  assert.deepEqual([brief(partly), partly.notChecked.length], [['rejected forms.invite a.ts:2  "aaaaaa"'], 1]);
+  assert.match(partly.notChecked[0]!, /^Schemas from a\.ts, where something failed \(.*\): forms\.age$/);
 });
