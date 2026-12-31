@@ -206,6 +206,21 @@ test('a schema that becomes another name, one with several names, and other name
   assert.deepEqual(found.notChecked.filter((note: string) => !/^Zod /.test(note)), []);
 });
 
+test('a default export keeps the schema that its variable had, unless it stands in a list', () => {
+  const source = (first: string, later: string, list = '') => `import { z } from 'zod';\nlet current: z.ZodType = z.string()${first};\n${list || 'export default current;'}\ncurrent = z.number()${later};\n`;
+  const list = 'export { current as default };';
+  const root = installZod(put({
+    'a/first.ts': source('', ''), 'b/first.ts': source('.max(5)', ''),
+    'a/later.ts': source('', ''), 'b/later.ts': source('', '.max(5)'),
+    'a/list.ts': source('', '', list), 'b/list.ts': source('.max(5)', '.max(5)', list),
+  }));
+  assert.deepEqual(brief(json(root, 'a', 'b')), [
+    // What stands in the last line is found there as well.
+    ...['later.ts:2', 'later.ts:4', 'list.ts:2', 'list.ts:4'].map((place) => 'rejected current ' + place + '  6'),
+    'rejected default first.ts:3  "aaaaaa"',
+  ]);
+});
+
 test('the constants in a rule are still tried if the schema has a second name', () => {
   const source = "import { z } from 'zod';\nimport { closed } from './closed';\nconst isSpecial = (seat: number) => seat === 4711;\nexport const seat = z.number().refine((one) => !closed || !isSpecial(one));\nexport const place = seat;\nexport { seat as chair };\n";
   const root = installZod(put({ 'a/seat.ts': source, 'a/closed.ts': 'export const closed = false;\n', 'b/seat.ts': source, 'b/closed.ts': 'export const closed = true;\n' }));

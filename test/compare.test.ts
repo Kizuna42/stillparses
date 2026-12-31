@@ -7,6 +7,7 @@ import { z as z3 } from 'zod/v3';
 import { ask, TooSlow } from '../src/ask.ts';
 import { compare, count, type Finding, type Options } from '../src/compare.ts';
 import type { Schema } from '../src/model.ts';
+import { troubles } from '../src/report.ts';
 import { standIn } from '../src/stand-in.ts';
 import { install, restart } from '../src/steady.ts';
 
@@ -629,6 +630,54 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const { findings } = await run(events(...gone), events());
     assert.deepEqual(findings.map(({ path, values, payload }) => [path, values, payload]), [['type', ['"split"', '"merged"'], '{"type":"split","data":{"from":1}}']]);
     assert.match(findings[0]!.reason, /"created"\|"moved"\|"sent"$/);
+  });
+
+  test(version + ': a field that changes in several options of a union', async () => {
+    const about = async (older: unknown, newer: unknown) => (await run(older, newer)).findings.map(({ path, reason, short }) => [path, reason, short].join(' ')).toSorted();
+    const kinds: ((...options: unknown[]) => any)[] = [(...options) => z.discriminatedUnion('type', options), (...options) => z.union(options)];
+    for (const union of kinds) {
+      const event = (field: string, mail: unknown, sync: unknown) => union(z.object({ type: z.literal('mail'), [field]: mail }), z.object({ type: z.literal('sync'), [field]: sync }));
+      const retries = (mail: number, sync: number) => event('retries', z.number().default(mail), z.number().default(sync));
+      assert.deepEqual(await about(retries(3, 8), retries(4, 0)), ['retries 3 is now 4 {"type":"mail"}', 'retries 8 is now 0 {"type":"sync"}']);
+      const jobs = (mail: number, sync: number) => z.object({ jobs: z.array(retries(mail, sync)) });
+      assert.deepEqual(await about(jobs(3, 8), jobs(4, 0)), ['jobs[].retries 3 is now 4 {"jobs":[{"type":"mail"}]}', 'jobs[].retries 8 is now 0 {"jobs":[{"type":"sync"}]}']);
+      // Only one of the versions may have several options.
+      const one = z.object({ type: z.enum(['mail', 'sync']), retries: z.number().default(3) });
+      assert.deepEqual(await about(one, retries(4, 0)), ['retries 3 is now 0 {"type":"sync"}', 'retries 3 is now 4 {"type":"mail"}']);
+
+      // What is left out for its random numbers does not take the other one with it.
+      const id = (mail: () => string, sync: string) => event('id', z.string().default(mail), z.string().default(sync));
+      assert.deepEqual(await about(id(() => crypto.randomUUID(), 'none'), id(() => 'a-' + crypto.randomUUID(), '')), ['id "none" is now "" {"type":"sync"}']);
+
+      const name = (mail: unknown, sync: unknown) => event('name', mail, sync);
+      assert.deepEqual((await run(name(z.string(), z.string()), name(z.string().trim(), z.string().toLowerCase()))).findings.map(({ payload }) => JSON.parse(payload).type).toSorted(), ['mail', 'sync']);
+
+      // Each has its own list of what is gone, also if the choices are a union themselves.
+      for (const choice of [(...all: string[]) => z.enum(all), (...all: string[]) => z.union(all.map((one) => z.literal(one)))]) {
+        const status = (mail: string[], sync: string[]) => event('status', choice(...mail), choice(...sync));
+        const all = ['sent', 'opened', 'failed'];
+        const { findings } = await run(status(all, all), status(['sent', 'failed'], ['sent', 'opened']));
+        assert.deepEqual(findings.map(({ path, short, values }) => [path, short, values]).toSorted(), [['status', '{"type":"mail","status":"opened"}', ['"opened"']], ['status', '{"type":"sync","status":"failed"}', ['"failed"']]]);
+      }
+
+      // The option that still has the key is not the one that is meant.
+      const strict = (...names: string[]) => union(...['a', 'b', 'c'].map((type) => z.object({ type: z.literal(type), ...(names.includes(type) && { x: z.number() }) }).strict()));
+      assert.deepEqual((await run(strict('a', 'b', 'c'), strict('c'))).findings.filter(({ kind }) => kind === 'rejected').map(({ path, short }) => [path, short]).toSorted(), [['x', '{"type":"a","x":1}'], ['x', '{"type":"b","x":1}']]);
+
+      // The same change in all of them is one entry in the text.
+      const { findings, ...rest } = await run(retries(3, 3), retries(4, 4));
+      const schema = { file: 'a.ts', name: 'Job', line: 1 };
+      assert.deepEqual(troubles([{ schema, through: [], upgraded: false, untouched: false, comparison: { ...rest, findings } } as any]).map(({ reason, fields }) => [reason, fields]), [['3 is now 4', []]]);
+
+      // Which options are left is not up to one of them, wherever the union is.
+      const types = (...all: string[]) => union(...all.map((type, index) => z.object({ type: z.literal(type), ['of' + (index % 2)]: z.string() })));
+      for (const around of [(inner: unknown) => inner, (inner: unknown) => z.object({ list: z.array(inner) })]) {
+        const { findings } = await run(around(types('a', 'b', 'c', 'd', 'e')), around(types('a', 'b')));
+        assert.deepEqual(findings.map(({ values }) => values.toSorted()), [['"c"', '"d"', '"e"']]);
+      }
+      const both = (...all: string[]) => event('data', types(...all), z.object({ more: types(...all) }));
+      assert.deepEqual((await run(both('a', 'b', 'c', 'd'), both('a', 'b'))).findings.map(({ path, values }) => [path, values.toSorted()]).toSorted(), [['data.more.type', ['"c"', '"d"']], ['data.type', ['"c"', '"d"']]]);
+    }
   });
 
   test(version + ': a union in a field that is inside another union', async () => {

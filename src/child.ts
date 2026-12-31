@@ -29,6 +29,7 @@ export interface Compiled {
   /** See Bundle in bundle.ts. */
   main: string;
   libraries: Record<string, string>;
+  versions: Record<string, string>;
   /** The source files to load. */
   files: string[];
 }
@@ -58,8 +59,6 @@ export interface Job {
   share: [index: number, count: number];
   recorded?: string[];
   most: number;
-  /** The versions of Zod in use. */
-  zod: [older: string, newer: string];
 }
 
 export type Message =
@@ -99,6 +98,8 @@ export interface Failure {
 export interface Result {
   schema: Name;
   comparison: Comparison;
+  /** The file that had it before. */
+  before: string;
   /** It runs on another version of Zod now. */
   upgraded: boolean;
   /** Its source is the same. */
@@ -157,6 +158,7 @@ async function work(job: Job): Promise<void> {
   const wanted = job.wanted && new Map(Object.entries(job.wanted));
   const asked = (file: string, name?: string) => (!files || files.has(file)) && isAsked(job.only, file, name);
   const nameOf = ({ file, name, line, id }: Name): Name => ({ file, name, line, id });
+  const versions = [older.versionOf, newer.versionOf] as const;
   const { pairs, gone, added } = await pair(older.schemas, newer.schemas, job.renamed, new Set([...unknown.keys(), ...found]), async (one, two) => {
     if (!asked(two.file, two.name) || job.skip.includes(keyOf(two))) return true;
     // To read a schema can run code in it, such as a default, and this process may not survive that.
@@ -217,10 +219,10 @@ async function work(job: Job): Promise<void> {
     if (job.skip.includes(keyOf(schema))) continue;
     await tell({ type: 'start', schema });
     try {
-      const comparison = await compare(older.schema, newer.schema, { recorded, first: wanted?.get(keyOf(schema))?.flatMap(remade), constants: job.constants[schema.file], mentions, most: job.most, time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)), zod: job.zod });
-      const upgraded = zodOf(older.schema, job.zod[0]) !== zodOf(newer.schema, job.zod[1]);
+      const comparison = await compare(older.schema, newer.schema, { recorded, first: wanted?.get(keyOf(schema))?.flatMap(remade), constants: job.constants[schema.file], mentions, most: job.most, time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)), zod: [...versions] });
+      const upgraded = zodOf(older.schema, versions[0](older.schema)) !== zodOf(newer.schema, versions[1](newer.schema));
       if (comparison.same && comparison.stopped) uncounted.add(keyOf(schema));
-      await tell({ type: 'result', schema, comparison, upgraded, untouched: older.hash === newer.hash });
+      await tell({ type: 'result', schema, before: older.file, comparison, upgraded, untouched: older.hash === newer.hash });
     } catch (error) {
       await tell({ type: 'stuck', schema, reason: reasonOf(error) });
     }
@@ -231,7 +233,7 @@ async function work(job: Job): Promise<void> {
   const until = performance.now() + COUNTING;
   for (const [older, newer] of mine) {
     const schema = nameOf(newer);
-    if (uncounted.has(keyOf(schema))) await tell({ type: 'counted', schema, ...(await count(older.schema, recorded, until, job.zod[0])) });
+    if (uncounted.has(keyOf(schema))) await tell({ type: 'counted', schema, ...(await count(older.schema, recorded, until, versions[0])) });
   }
 }
 
@@ -332,7 +334,7 @@ function isolate(): void {
   }
 }
 
-async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; unfit: Map<string, string> }> {
+async function load({ main, libraries, versions, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; unfit: Map<string, string>; versionOf: (schema: Schema) => string }> {
   // A module gets here before it has given a value to anything, so its schemas have to wait.
   const found = new Map<string, { place: number; entries: Entry[]; lines: number[] }>();
   const places = new Map(files.map((file, index) => [file, index]));
@@ -359,9 +361,11 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
   // Each version gets a registry of its own, as it would have in its own process.
   delete globalThis.__zod_globalRegistry;
   globalThis.__zod = {};
+  const classes: [ZodType: { prototype: object }, version: string][] = [];
   for (const [name, path] of Object.entries(libraries)) {
     const library = await import(pathToFileURL(path).href);
     prepare(library);
+    if (library.ZodType) classes.push([library.ZodType, versions[name]!]);
     // A language comes as the default export of a module. A CommonJS module, as which it is imported, would be that itself.
     globalThis.__zod[name] = typeof library.default === 'function' ? Object.assign((...args: unknown[]) => library.default(...args), library) : library;
   }
@@ -413,7 +417,9 @@ async function load({ main, libraries, files }: Compiled, avoid: Job['avoid'], f
   }
   // Two on one line can have the same name, and even the same source. What they were before can still differ.
   for (const some of Map.groupBy(schemas, (one) => keyOf({ ...one, id: one.hash })).values()) some.forEach((one, index) => (one.id = one.hash + (index ? '-' + index : '')));
-  return { schemas, foreign, local, unfit };
+  // A package can have a copy of Zod in its own code, and nobody knows the version of that.
+  const versionOf = (schema: Schema) => classes.find(([{ prototype }]) => Object.prototype.isPrototypeOf.call(prototype, schema))?.[1] ?? '';
+  return { schemas, foreign, local, unfit, versionOf };
 }
 
 /** Takes a schema, or those in an object of schemas. What a package has decided about, or something that failed, counts as foreign. */
