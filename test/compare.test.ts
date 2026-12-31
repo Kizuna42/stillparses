@@ -586,6 +586,11 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     // Something else that comes and goes in the same place is no reason to drop this one.
     const coin = (more: object) => () => ({ ...(Math.random() < 0.5 && { a: 1 }), ...more });
     assert.deepEqual(await about(post(coin({ b: 1 })), post(coin({}))), ['m.b was 1, is now missing']);
+    // Neither is it if this one comes and goes as well, as long as its name stays the same.
+    const two = () => { const more = coin({})(); return { ...more, ...(Math.random() < 0.5 && { b: 1 }) }; };
+    assert.deepEqual(await about(post(coin({})), post(two)), ['m.b was missing, is now 1']);
+    assert.deepEqual(await about(post(two), post(coin({}))), ['m.b was 1, is now missing']);
+    assert.deepEqual(await about(post(two), post(two)), []);
   });
 
   test(version + ': a function that sees the whole object', async () => {

@@ -287,19 +287,19 @@ export async function isRandom(older: Model, newer: Model, payload: unknown, not
   if (note.kind !== 'changed') return false;
   const before = await varies(older, older, payload, note, budget);
   const after = before && (await varies(newer, older, payload, note));
-  return !!after && (before === 'here' || after === 'here');
+  return !!after && (before === 'nearby' ? after === 'always' : after !== 'nearby' || before === 'always');
 }
 
 /**
- * Whether a version has another value with other random numbers, in the place that the note is about. If the value is only
- * there in one version, its key may be random, and the other version never has it. All that can be seen there is that another
- * key next to it comes and goes. Places have their names from the old version, like the one in the note.
+ * How often a version has another value with other random numbers, in the place that the note is about. If the value is only
+ * there in one version, this is about whether it is there at all. Its key may be random, and then that is never there again,
+ * and the other version never has it. All that can be seen in that one is that another key next to it comes and goes. Places
+ * have their names from the old version, like the one in the note.
  */
-async function varies(version: Model, older: Model, payload: unknown, note: Note, budget = { left: Infinity }): Promise<'here' | 'nearby' | undefined> {
-  // Then it makes no difference that it was another one each time.
+async function varies(version: Model, older: Model, payload: unknown, note: Note, budget = { left: Infinity }): Promise<'always' | 'sometimes' | 'nearby' | undefined> {
   const isOneSided = note.reason.startsWith('was ') || note.reason === 'is now dropped';
   const [place, parent] = [showPath(note.path), showPath(note.path.slice(0, -1))];
-  let found: 'nearby' | undefined;
+  let [isNearby, isOther, isAgain] = [false, false, false];
   const one = await run(version.schema, payload, 1);
   for (const seed of SEEDS) {
     if (seed !== SEEDS[0] && budget.left <= 0) break;
@@ -307,18 +307,17 @@ async function varies(version: Model, older: Model, payload: unknown, note: Note
     const two = await run(version.schema, payload, seed);
     if (seed !== SEEDS[0]) budget.left -= clock() - start;
     // Without an answer in time nobody knows. It can only be chance if there was some in the first place.
-    if ([one, two].some((each) => !each.ok && each.late)) return note.chance ? 'here' : undefined;
-    if (one.ok !== two.ok) return 'here';
+    if ([one, two].some((each) => !each.ok && each.late)) return note.chance ? 'always' : undefined;
+    if (one.ok !== two.ok) return 'always';
     if (!one.ok || !two.ok) return undefined;
-    for (const { path, ...sides } of differences(one.value, two.value)) {
-      if (isOneSided && 'before' in sides && 'after' in sides) continue;
-      const named = general(path, along(older, path, payload), payload);
-      if (showPath(named) === place) return 'here';
-      if (isOneSided && named.length === note.path.length && showPath(named.slice(0, -1)) === parent) found = 'nearby';
-    }
+    const found = [...differences(one.value, two.value)].filter((each) => !(isOneSided && 'before' in each && 'after' in each)).map(({ path }) => general(path, along(older, path, payload), payload));
+    if (found.some((path) => showPath(path) === place)) isOther = true;
+    else isAgain = true;
+    if (isOneSided && found.some((path) => path.length === note.path.length && showPath(path.slice(0, -1)) === parent)) isNearby = true;
+    if (isOther && (isAgain || !isOneSided)) return 'sometimes';
     if (!one.chance && !two.chance) break;
   }
-  return found;
+  return isOther ? 'always' : isNearby ? 'nearby' : undefined;
 }
 
 /** Whether a payload could have been written with this version in mind: every key in it is one that the version knows. */
