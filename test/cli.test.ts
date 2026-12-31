@@ -87,6 +87,23 @@ test('several schemas in one place', () => {
   assert.equal(found.compared, 4);
 });
 
+test('a schema that is used right where it is written', () => {
+  for (const zod of ['zod', 'zod/v3']) {
+    const source = (user: string, env: string, shape: string) => `import { z } from '${zod}';
+export const isUser = (input: unknown) => z.object({ name: z.string()${user} }).safeParse(input).success;
+export const env = z.object({ PORT: z.string()${env} }).safeParse(process.env);
+export const shape = z.object({ id: z.string()${shape} }).shape;
+`;
+    const root = installZod(put({ 'old.ts': source('', '', ''), 'new.ts': source(', role: z.string()', ', HOST: z.string()', '.max(5)') }));
+    assert.deepEqual(brief(json(root, 'old.ts', 'new.ts')), [
+      'rejected env new.ts:3 HOST {"PORT":"a"}',
+      'rejected isUser new.ts:2 role {"name":"a"}',
+      'rejected shape.id new.ts:4  "aaaaaa"',
+    ], zod);
+    assert.equal(run(root, 'old.ts', 'new.ts').code, 1);
+  }
+});
+
 test('one cause is one entry in the text, however many fields and schemas it affects', () => {
   const source = (zod: string, max: string) => `import { z } from '${zod}';
 export const one = z.object({ limit: z.number().int(), offset: z.number().int() });
