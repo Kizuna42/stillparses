@@ -30,9 +30,9 @@ const BLOCK = /^(?:BlockStatement|ForStatement|ForInStatement|ForOfStatement|Swi
 /**
  * What a module hands over for one schema, or for a variable that may hold one. "hash" is of its source, "likely" says that
  * it looks like a schema, "own" that it is what a variable holds and not a copy of a schema that stands in the code, and
- * "code" gives the functions in it and what these use.
+ * "code" gives the functions in it and what these use, or is null if this is just another name for something.
  */
-export type Entry = [name: string, line: number, hash: string, likely: boolean, own: boolean, get: () => unknown, code?: () => unknown[]];
+export type Entry = [name: string, line: number, hash: string, likely: boolean, own: boolean, get: () => unknown, code?: (() => unknown[]) | null];
 
 interface Found {
   name: string;
@@ -69,7 +69,7 @@ export async function instrument(source: string, file: string, name: string): Pr
     const line = lineOf(node);
     if (line === undefined) return [];
     const functions = hidden(node, code, names);
-    return '[' + [JSON.stringify(name), line, JSON.stringify(hash('sha1', code.slice(node.start, node.end)).slice(0, 12)), likely, own, '() => (' + text + ')', ...(functions ? ['() => [' + functions + ']'] : [])].join(', ') + ']';
+    return '[' + [JSON.stringify(name), line, JSON.stringify(hash('sha1', code.slice(node.start, node.end)).slice(0, 12)), likely, own, '() => (' + text + ')', ...(node.type === 'Identifier' ? ['null'] : functions ? ['() => [' + functions + ']'] : [])].join(', ') + ']';
   });
   const itself = entries.some((entry) => entry.includes(ITSELF)) ? 'import * as ' + ITSELF + ' from ' + JSON.stringify('./' + basename(file)) + ';' : '';
   // All in the first line, so that the others keep their numbers.

@@ -14,8 +14,8 @@ export interface Named extends Name {
   hash: string;
   /** Whether a variable holds it. If not, it is a copy of a schema that stands somewhere in the code. */
   own?: boolean;
-  /** The functions in it, and the values that these use. */
-  code?: () => unknown[];
+  /** The functions in it, and the values that these use. null if this is just another name, which knows nothing about them. */
+  code?: (() => unknown[]) | null;
 }
 
 export function keyOf({ file, name, line, id = '' }: Name): string {
