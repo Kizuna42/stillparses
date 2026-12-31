@@ -234,7 +234,8 @@ export function unchecked(report: Report, recorded = 0): string[] {
   if (ranges) {
     const [from, to] = [ranges.older, ranges.newer].map((range) => /\d[\w.+-]*/.exec(range)?.[0]);
     const ran = versions(report);
-    const there = zod.newer.find(({ installed }) => installed)?.version ?? to;
+    // What is installed can be from before the upgrade, from after it, or for another package.
+    const there = zod.newer.filter(({ installed, version }) => installed && fits(ranges.newer, version)).map(({ version }) => version).sort(order).at(-1) ?? to;
     gaps.push('The upgrade of Zod from ' + ranges.older + ' to ' + ranges.newer + (!zod.older.length ? '' : ran.includes(' before, ') ? ', in the files that were not compared on both' : ', as both versions ran on ' + ran) + (from && there ? '. To compare them: --zod ' + from + '..' + there : ''));
   }
   const failed = report.failed.filter(matters);
@@ -283,6 +284,33 @@ export function unchecked(report: Report, recorded = 0): string[] {
   const shipped = [...new Set([...zod.older, ...zod.newer].filter(({ installed }) => !installed).map(({ version }) => version))];
   if (shipped.length) gaps.push('Zod is not installed here, so this ran on the copy that comes with stillparses, version ' + shipped.join(' and '));
   return gaps;
+}
+
+/** Whether npm would take a version for a range. A range without a number, such as a tag, could stand for any version. */
+function fits(range: string, version: string): boolean {
+  const [release, early] = version.split(/-(.*)/);
+  return range.split('||').some((part) => {
+    const limits = [...part.replace(/(\S+)\s+-\s+(\S+)/, '>=$1 <=$2').matchAll(/(?<![\w.+-])(?:([<>]=?|[~^=])\s*)?v?((\d+)(?:\.(\d+))?(\.\d+(?:-[\w.-]+)?)?)/g)];
+    if (early && limits.length && !part.includes(release + '-')) return false;
+    return limits.every(([, sign, limit, major, minor, patch]) => {
+      const from = order(version, limit!);
+      const [isNextMajor, isNextMinor] = [order(version, +major! + 1 + '') >= 0, order(version, minor === undefined ? +major! + 1 + '' : major + '.' + (+minor + 1)) >= 0];
+      // 4.1 stands for every 4.1.x, so what comes after it is 4.2.
+      const isAfter = patch === undefined ? isNextMinor : from > 0;
+      if (sign === '<') return from < 0;
+      if (sign === '<=') return !isAfter;
+      if (sign === '>') return isAfter;
+      return from >= 0 && (sign === '>=' || !(sign === '^' ? isNextMajor : sign === '~' ? isNextMinor : isAfter));
+    });
+  });
+}
+
+/** Which of two versions comes first. Those from before a release, such as 4.0.0-beta.1, do so. */
+function order(a: string, b: string): number {
+  const [[one, early], [two, other]] = [a.split(/-(.*)/), b.split(/-(.*)/)] as [[string, string?], [string, string?]];
+  const [left, right] = [one, two].map((release) => release.split('.').map((part) => parseInt(part) || 0)) as [number[], number[]];
+  for (const index of [0, 1, 2]) if ((left[index] ?? 0) !== (right[index] ?? 0)) return (left[index] ?? 0) - (right[index] ?? 0);
+  return +!early - +!other || (early ?? '').localeCompare(other ?? '', 'en', { numeric: true });
 }
 
 /** A long message is mostly a list of choices, so it is cut between two of them. */
