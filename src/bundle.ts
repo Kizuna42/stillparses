@@ -1,4 +1,4 @@
-import { build, transform, type BuildOptions, type Message, type OnResolveArgs, type OnResolveResult, type Plugin, type PluginBuild } from 'esbuild';
+import { build, transform, type BuildOptions, type Message, type OnResolveArgs, type OnResolveResult, type Plugin, type PluginBuild, type ResolveOptions, type ResolveResult } from 'esbuild';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
@@ -16,6 +16,8 @@ export interface Tree {
   installed: string;
   /** A directory with a node_modules/zod to use instead of the installed one. */
   zod?: string;
+  /** For a version without the files that git ignores: whether a file of the working tree is one of these. */
+  isIgnored?: (file: string) => Promise<boolean>;
   /** The other version, for the Zod that is installed there if there is none around this one. */
   lender?: Tree;
 }
@@ -224,7 +226,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
         if (request.pluginData === PASS || request.namespace === 'zod') return undefined;
         // Files next to each other tend to import the same things.
         const importer = own(tree, request.importer) ?? '';
-        const key = [request.path, request.resolveDir, request.kind, result.loose.has(importer) ? importer : ''].join('\0');
+        const key = [request.path, request.resolveDir, request.kind, request.namespace, result.loose.has(importer) ? importer : ''].join('\0');
         if (!known.has(key)) known.set(key, find(esbuild, request));
         return known.get(key);
       });
@@ -277,7 +279,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     },
   };
 
-  async function find(esbuild: PluginBuild, { path, importer, resolveDir, kind }: OnResolveArgs): Promise<OnResolveResult | undefined> {
+  async function find(esbuild: PluginBuild, { path, importer, namespace, resolveDir, kind }: OnResolveArgs): Promise<OnResolveResult | undefined> {
     const packaged = packageAt(importer);
     if (packaged && path.startsWith('.') && !damaged.has(packaged)) return undefined;
     const imported = { resolveDir, kind, pluginData: PASS };
@@ -292,7 +294,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     if (/^(?:data|https?):|\?/.test(path)) return standIn(path);
     // The network is out of bounds, and so is everything else that reaches out of the process.
     if (isBuiltin(path)) return OUTSIDE.test(path) ? standIn(path) : { path, namespace: 'builtin' };
-    if (ZOD.test(path)) return zod(esbuild, path, resolveDir);
+    if (ZOD.test(path)) return (await zod(esbuild, path, resolveDir)) ?? (namespace === 'broken' ? standIn(path) : { errors: [{ text: 'Zod has no module called ' + path }] });
     if (/^(?:server-only|client-only)$/.test(path)) return standIn(path);
     if (path === '@hono/zod-openapi') return { path, namespace: 'hono' };
 
@@ -308,14 +310,17 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
       return own(tree, importer) === undefined ? { path: name + HIDDEN, namespace: 'absent' } : standIn(name);
     }
     const source = (file: string) => SOURCE.test(file) || file.endsWith('.json');
-    const inside = /^\.\.?(?:\/|$)/.test(path) ? undefined : workspace.alias(path, resolveDir) ?? workspace.resolve(path, resolveDir);
+    const isNear = /^\.\.?(?:\/|$)/.test(path);
+    // Only the working tree has what git ignores. An alias of this version can lead there first.
+    const [ignored, other] = isNear || !tree.isIgnored ? [] : await Promise.all(workspace.aliased(path, resolveDir).map((places) => firstIgnored(esbuild, places, imported)));
+    const inside = isNear || other ? undefined : workspace.alias(path, resolveDir) ?? workspace.resolve(path, resolveDir);
     // To what esbuild finds itself, it applies the tsconfig.json, for example the kind of decorators in use. But in a
     // workspace that has been built it finds the output of the build, which may be old, and which only one version has.
     // There is an error but also a path if a package.json or a tsconfig.json around the file is not JSON.
     const file = !found.path || found.external ? undefined : own(tree, found.path);
-    if (file && !(inside && (OUTPUT.test(file) || !files.has(file)))) return special(importer, file) ?? (!source(file) ? standIn(path) : found.errors.length ? { path: found.path } : undefined);
+    if (file && !ignored && !((inside || other) && (OUTPUT.test(file) || !files.has(file)))) return special(importer, file) ?? (!source(file) ? standIn(path) : found.errors.length ? { path: found.path } : undefined);
     if (inside) return special(importer, own(tree, inside)) ?? { path: inside };
-    const installed = await esbuild.resolve(path, { ...imported, resolveDir: mirrored(resolveDir, !path.startsWith('.')) });
+    const installed = other ?? ignored ?? (await esbuild.resolve(path, { ...imported, resolveDir: mirrored(resolveDir, !path.startsWith('.')) }));
     if (!installed.path || installed.external) return standIn(name);
     const usable = { ...installed, errors: [] };
     // Generated code is often not under version control, and only there in the working tree. Both versions use that.
@@ -325,6 +330,20 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     if (result.unfit.has(installed.path)) result.refused.set(generated ?? name, result.unfit.get(installed.path)!);
     if (generated) return !source(installed.path) ? standIn(path) : isUsable(installed.path) ? usable : standIn(generated);
     return isUsable(installed.path) && (real.has(name) || BUILDERS.test(path)) ? usable : unused();
+  }
+
+  /** What the first of these places that has a file leads to, if git ignores that file. A file that is only new belongs to the other version. */
+  async function firstIgnored(esbuild: PluginBuild, places: string[], options: ResolveOptions): Promise<ResolveResult | undefined> {
+    for (const place of places) {
+      const inside = relative(tree.root, place);
+      if (inside.startsWith('..') || isAbsolute(inside) || (await esbuild.resolve(place, options)).path) return undefined;
+      const found = await esbuild.resolve(join(tree.installed, inside), options);
+      if (!found.path) continue;
+      const file = own({ ...tree, root: tree.installed }, found.path);
+      if (file === undefined) return undefined;
+      if (await tree.isIgnored!(file)) return found;
+    }
+    return undefined;
   }
 
   function standIn(path: string): OnResolveResult {
@@ -353,7 +372,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     return [place, root];
   }
 
-  async function zod(esbuild: PluginBuild, path: string, resolveDir: string): Promise<OnResolveResult> {
+  async function zod(esbuild: PluginBuild, path: string, resolveDir: string): Promise<OnResolveResult | undefined> {
     const options = { kind: 'import-statement', pluginData: PASS } as const;
     const near = mirrored(resolveDir);
     const others = tree.lender ? lent(resolveDir, tree.lender).filter((place) => place !== near) : [];
@@ -373,7 +392,7 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
       result.versions[library] = version(found.path, false)!;
       return { path: library + '@' + name, namespace: 'zod' };
     }
-    throw new Error('Zod has no module called ' + path);
+    return undefined;
   }
 }
 
@@ -486,11 +505,26 @@ interface Aliases {
   paths?: [directory: string, targets: Record<string, string[]>];
 }
 
+/** Where a configuration file looks for what is imported. See #aliases(). */
+interface Route {
+  files: string[];
+  base?: string;
+  whole: string;
+  targets: (name: string) => string[][];
+}
+
+/** The one around a directory, and those that it refers to. */
+interface Routes {
+  main?: Route;
+  others: Route[];
+}
+
 /** Finds the packages of a monorepo by name, and their sources instead of the build output they point to. */
 class Workspace {
   readonly #packages = new Map<string, Package>();
   readonly #known = new Map<string, unknown>();
   readonly #listed = new Map<string, string[]>();
+  readonly #routes = new Map<string, Routes>();
   readonly #tree: Tree;
   readonly #files: ReadonlySet<string>;
   readonly #root: string;
@@ -575,9 +609,30 @@ class Workspace {
     return undefined;
   }
 
+  /** Where the tsconfig.json around a directory looks for a name, in this order, and where those that it refers to do. See alias(). */
+  aliased(name: string, directory: string): [string[], string[]] {
+    if (!this.#routes.has(directory)) this.#routes.set(directory, this.#routesOf(directory, true));
+    const { main, others } = this.#routes.get(directory)!;
+    const places = main ? [...(main.targets(name)[0] ?? []), ...(main.base ? [join(main.base, name)] : [])] : [];
+    // esbuild takes no declarations for code either.
+    const isPossible = (path: string) => !/\.d\.[cm]?ts$/.test(path) && this.#has(path);
+    return [places.filter(isPossible), others.flatMap(({ targets }) => targets(name).flat()).filter(isPossible)];
+  }
+
+  /** The tsconfig.json around a directory, and those that it refers to. */
+  #routesOf(directory: string, withPackages: boolean): Routes {
+    for (let here = directory; here.startsWith(this.#root); here = dirname(here)) {
+      const file = ['tsconfig.json', 'jsconfig.json'].map((name) => join(here, name)).find((path) => this.#read(path));
+      if (!file) continue;
+      const others = [this.#read<Config>(file)?.references ?? []].flat().filter((one) => typeof one?.path === 'string');
+      return { main: this.#aliases(file, withPackages), others: others.map(({ path }) => this.#aliases(join(here, path, path.endsWith('.json') ? '' : 'tsconfig.json'), withPackages)) };
+    }
+    return { others: [] };
+  }
+
   /** Where a configuration file looks for a name: in the directory for all of them, and in those of each pattern that fits, the best one first. */
-  #aliases(file: string): { files: string[]; base?: string; whole: string; targets: (name: string) => string[][] } {
-    const { files, baseUrl, paths } = this.#config(file);
+  #aliases(file: string, withPackages = false): Route {
+    const { files, baseUrl, paths } = this.#config(file, withPackages);
     // What this stands for is the directory of the file that extends the others.
     const at = (directory: string, path: string) => resolve(directory, path.replace(/^\$\{configDir\}/, () => dirname(file)));
     const base = baseUrl && at(...baseUrl);
@@ -598,26 +653,21 @@ class Workspace {
     const imports = Object.entries(around?.manifest.imports ?? {}).map(([pattern, target]) => [pattern, JSON.stringify([this.#name(around!.directory), target])] as const);
     const manifest: Settings = { files: around ? [this.#name(join(around.directory, 'package.json'))] : [], whole: JSON.stringify(imports), leads: (name) => imports.filter(([pattern]) => matching(pattern, name)).sort().join() };
 
-    for (let here = place; here.startsWith(this.#root); here = dirname(here)) {
-      const file = ['tsconfig.json', 'jsconfig.json'].map((name) => join(here, name)).find((path) => this.#read(path));
-      if (!file) continue;
-      const main = this.#aliases(file);
-      // See alias().
-      const others = [this.#read<Config>(file)?.references ?? []].flat().filter((one) => typeof one?.path === 'string').map(({ path }) => this.#aliases(join(here, path, path.endsWith('.json') ? '' : 'tsconfig.json')));
-      const leads = (name: string) => [...(main.targets(name)[0] ?? []), ...(main.base ? [join(main.base, name)] : []), '', ...others.flatMap(({ targets }) => targets(name).flat())].filter((path) => !path || this.#has(path)).map((path) => path && this.#name(path)).join('\n');
-      return [manifest, { files: [main, ...others].flatMap(({ files }) => files), whole: JSON.stringify([main, ...others].map(({ whole }) => whole)), leads }];
-    }
-    return [manifest, { files: [], whole: '', leads: () => '' }];
+    const { main, others } = this.#routesOf(place, false);
+    if (!main) return [manifest, { files: [], whole: '', leads: () => '' }];
+    const leads = (name: string) => [...(main.targets(name)[0] ?? []), ...(main.base ? [join(main.base, name)] : []), '', ...others.flatMap(({ targets }) => targets(name).flat())].filter((path) => !path || this.#has(path)).map((path) => path && this.#name(path)).join('\n');
+    return [manifest, { files: [main, ...others].flatMap(({ files }) => files), whole: JSON.stringify([main, ...others].map(({ whole }) => whole)), leads }];
   }
 
-  /** What a configuration file says, together with those that it extends, unless these are in a package. The last one counts. */
-  #config(file: string, extending: string[] = []): Aliases {
+  /** What a configuration file says, together with those that it extends. Those in a package are left out unless they are asked for. The last one counts. */
+  #config(file: string, withPackages: boolean, extending: string[] = []): Aliases {
     const [directory, config] = [dirname(file), this.#read<Config>(this.#present(file))];
     const found: Aliases = { files: [this.#name(file)] };
     for (const one of [config?.extends ?? []].flat()) {
-      const other = typeof one === 'string' && one.startsWith('.') && [one, one + '.json', one + '/tsconfig.json'].map((path) => join(directory, path)).find((path) => isFile(this.#present(path)));
+      if (typeof one !== 'string') continue;
+      const other = !one.startsWith('.') ? withPackages && this.#packaged(one, directory) : [one, one + '.json', one + '/tsconfig.json'].map((path) => join(directory, path)).find((path) => isFile(this.#present(path)));
       if (!other || other === file || extending.includes(other)) continue;
-      const { files, ...rest } = this.#config(other, [...extending, file]);
+      const { files, ...rest } = this.#config(other, withPackages, [...extending, file]);
       found.files.push(...files);
       Object.assign(found, rest);
     }
@@ -625,6 +675,24 @@ class Workspace {
     if (typeof baseUrl === 'string') found.baseUrl = [directory, baseUrl];
     if (paths) found.paths = [directory, paths];
     return found;
+  }
+
+  /** The configuration file in a package that a path such as @acme/tsconfig/base.json stands for. */
+  #packaged(path: string, directory: string): string | undefined {
+    const name = packageOf(path);
+    const sub = path.slice(name.length + 1);
+    for (let here = directory; ; here = dirname(here)) {
+      const place = join(here, 'node_modules', name);
+      if (existsSync(place)) {
+        const targets = [...exported(this.#read(join(place, 'package.json'))?.exports, sub ? './' + sub : '.'), sub];
+        const file = targets.flatMap((one) => [one, one + '.json', one + '/tsconfig.json']).map((one) => join(place, one)).find(isFile);
+        if (!file) return undefined;
+        // Its paths are meant from where it really is.
+        const [real, inside] = [realpathSync.native(file), relative(realpathSync.native(this.#root), realpathSync.native(file))];
+        return inside.startsWith('..') || isAbsolute(inside) ? real : join(this.#root, inside);
+      }
+      if (here === dirname(here)) return undefined;
+    }
   }
 
   /** Where to read a file. One that a tool has generated is often not under version control, and only there in the working tree. */
