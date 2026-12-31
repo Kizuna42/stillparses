@@ -313,6 +313,58 @@ export const both = z.intersection(z.object({ [PREFIX]: z.string() }), z.object(
   }
 });
 
+test('an object whose keys are constants of a package', () => {
+  const source = (zod: string, most: number) => `import { z } from '${zod}';
+import { Role } from 'shop-kit';
+const SEATS = { [Role.User]: 5, [Role.Admin]: ${most} };
+export const seats = z.number().max(SEATS.admin);
+const NAMED = { [\`\${Role.Admin}_seats\`]: ${most} };
+export const named = z.number().max(NAMED.admin_seats);
+const role = z.enum(['user', 'admin']), CONFIG = { levels: { [Role.User]: 1, [Role.Admin]: ${most} } };
+export const nested = role.transform((one) => CONFIG.levels[one] ?? 0);
+const LEVELS = { [Role.User]: 1, [Role.Admin]: ${most} };
+export const level = z.string().transform((one) => LEVELS[one] ?? 0);
+const WRITTEN = {};
+WRITTEN[Role.User] = 1;
+WRITTEN[Role.Admin] = ${most};
+export const written = z.string().transform((one) => WRITTEN[one] ?? 0);
+const PAIRS = Object.fromEntries([[Role.User, 1], [Role.Admin, ${most}]]);
+export const pairs = z.string().transform((one) => PAIRS[one] ?? 0);
+const COPY = Object.fromEntries(new Map([[Role.User, 1], [Role.Admin, ${most}]]));
+export const copy = z.string().transform((one) => COPY[one] ?? 0);
+const CHOSEN = Object.fromEntries([Role.User === 'user' ? ['admin', ${most}] : ['admin', 1]]);
+export const chosen = z.string().transform((one) => CHOSEN[one] ?? 0);
+const ALLOWED = { [Role.User]: ['read'], [Role.Admin]: ['read', 'write${most}'] };
+export const allowed = z.object({ role, action: z.enum(['read', 'write9', 'write5']) }).refine((one) => ALLOWED[one.role]?.includes(one.action));
+const map = new Map([[Role.User, 1], [Role.Admin, ${most}]]);
+export const inMap = z.string().transform((one) => map.get(one) ?? 0);
+export const inside = z.string().transform((one) => ({ [Role.User]: 1, [Role.Admin]: ${most} })[one] ?? 0);
+`;
+  // The first one is the same in both versions, and no schema uses the labels.
+  const others = (zod: string, most: number) => `import { z } from '${zod}';
+import { Role } from 'shop-kit';
+const INVITED = { [Role.User]: true, [Role.Admin]: false };
+export const Invite = z.object({ role: z.enum(['user', 'admin']) }).refine((invite) => ${most === 9 ? "invite.role === 'user'" : 'INVITED[invite.role]'});
+export const LABELS = { [Role.User]: 'User', [Role.Admin]: 'Admin' };
+export const plain = z.string().max(${most});
+export const fields = z.object({ [Role.User]: z.string(), name: z.string().max(${most}) });
+`;
+  for (const zod of ['zod', 'zod/v3']) {
+    const files = (most: number) => ({ 'a.js': source(zod, most), 'b.js': others(zod, most) });
+    const root = repository(files(9), files(5));
+    const missing = json(root, '--base', 'main');
+    assert.deepEqual(brief(missing), ['rejected fields b.js:7 name {"name":"aaaaaa"}', 'rejected plain b.js:6  "aaaaaa"']);
+    // All eleven of the first file, and two of the other one.
+    assert.deepEqual(missing.notChecked, ['Rules that use shop-kit, which is not installed: seats, named, nested and 10 more']);
+    put({ 'node_modules/shop-kit/index.js': "exports.Role = { User: 'user', Admin: 'admin' };\n" }, root);
+    const { findings, notChecked } = json(root, '--base', 'main');
+    assert.deepEqual([findings.map(({ kind, schema, code }) => [kind, schema, code].join(' ')).sort(), notChecked], [[
+      'changed chosen "admin"', 'changed copy "admin"', 'changed inMap "admin"', 'changed inside "admin"', 'changed level "admin"', 'changed nested "admin"', 'changed pairs "admin"', 'changed written "admin"',
+      'rejected allowed {"role":"admin","action":"write9"}', 'rejected fields {"user":"a","name":"aaaaaa"}', 'rejected named 6', 'rejected plain "aaaaaa"', 'rejected seats 6',
+    ], []]);
+  }
+});
+
 test('packages that are not installed, and code that has yet to be generated', () => {
   const schemas = (most: number) => `import { z } from 'zod';
 import { base, Color, shape } from '@acme/schemas';
