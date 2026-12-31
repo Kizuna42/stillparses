@@ -308,7 +308,7 @@ test('aliases that a tsconfig.json gets from a package or from a file that git i
     for (const [name, directory] of Object.entries(links)) {
       mkdirSync(dirname(join(root, name)), { recursive: true });
       // A package manager uses the path that git has as well, and not the short name of the temporary directory on Windows.
-      symlinkSync(realpathSync.native(join(root, directory)), join(root, name), 'junction');
+      symlinkSync(join(realpathSync.native(root), directory), join(root, name), 'junction');
     }
     return root;
   };
