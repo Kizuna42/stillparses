@@ -580,6 +580,73 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(field(['EUR'], 9), field([yen], 5), ['rejected', 'n', '{"n":6}']);
   });
 
+  test(version + ': a value that was not loaded inside of a list, a Map or a Set that a function makes or a default has', async () => {
+    const [{ euro }, { yen, all }]: any[] = [standIn('shop-kit'), standIn('shop-kit')];
+    const list = () => z.array(z.string());
+    // The function gives a value from elsewhere, so it does not ask for the package itself.
+    const piped = (to: () => any) => (value: unknown) => z.string().transform(() => value).pipe(to());
+    const before = (to: () => any) => (value: unknown) => z.preprocess((given: unknown) => given ?? value, to());
+    const [map, set] = [() => z.map(z.string(), z.string()), () => z.set(z.string())];
+    const price = () => z.object({ currency: z.string(), digits: z.number() });
+    const cases: [make: (value: unknown) => unknown, value: (currency: any) => unknown][] = [
+      ...[piped, before].flatMap((within): typeof cases => [
+        [within(list), (currency) => [currency]],
+        [within(() => list().max(1)), (currency) => (currency === 'EUR' ? ['EUR'] : [...all])],
+        [within(() => z.object({ all: list() })), (currency) => ({ all: [currency] })],
+        [within(() => z.object({ euro: z.string() }).strict()), (currency) => (currency === 'EUR' ? { euro: 'EUR' } : { ...all })],
+        [within(() => z.array(z.enum(['EUR', 'JPY']))), (currency) => [currency]],
+        [within(() => z.array(z.string().max(5))), (currency) => [`${currency}_1`]],
+        [within(() => list().transform((all: string[]) => all.length)), (currency) => [currency]],
+        [within(map), (currency) => new Map([['a', currency]])],
+        [within(map), (currency) => new Map([[currency, 'a']])],
+        [within(set), (currency) => new Set([currency])],
+        [within(() => z.set(price())), (currency) => new Set([{ currency, digits: 2 }])],
+        [within(() => z.set(price())), (currency) => new Set([currency === 'EUR' ? { currency, digits: 2 } : { ...all }])],
+        [within(() => z.map(price(), list())), (currency) => new Map([[{ currency: 'EUR', digits: 2 }, [currency]]])],
+        // These go on without a part that fails, and then it looks as if they had made something else of it.
+        [within(() => z.object({ currency: z.string().catch('none') })), (currency) => ({ currency })],
+        [within(() => z.union([price(), z.object({ currency: z.any() })])), (currency) => ({ currency, digits: 2 })],
+        [within(() => z.discriminatedUnion('currency', [price().extend({ currency: z.literal('EUR') }), z.object({ currency: z.literal('USD') })])), (currency) => ({ currency, digits: 2 })],
+      ]),
+      [(value) => map().default(value), (currency) => new Map([['a', currency]])],
+      [(value) => map().default(value), (currency) => new Map([[currency, 'a']])],
+      [(value) => set().default(value), (currency) => new Set([currency])],
+      [(value) => set().default(value), (currency) => new Set(currency === 'EUR' ? ['EUR', 'JPY'] : [...all])],
+      [(value) => z.object({ all: z.map(z.string(), list()).default(value) }), (currency) => new Map([['a', [currency]]])],
+      [(value) => map().catch(value), (currency) => new Map([['a', currency]])],
+      [(value) => set().catch(value), (currency) => new Set([currency])],
+    ];
+    for (const [index, [make, value]] of cases.entries()) {
+      for (const [one, two] of [['EUR', yen], [euro, 'EUR'], [euro, yen]]) {
+        const { findings, missing } = await run(make(value(one)), make(value(two)));
+        assert.deepEqual([findings, missing], [[], ['shop-kit']], index + ' ' + String(value));
+      }
+    }
+    // The key of a record can be one as well.
+    const named = piped(() => z.record(z.string().max(3), z.number()));
+    const { findings, missing } = await run(named({ EUR: 1 }), named({ [yen]: 1 }));
+    assert.deepEqual([findings, missing], [[], ['shop-kit']]);
+  });
+
+  test(version + ': another change next to a list with a value that was not loaded', async () => {
+    const [{ euro }, { yen }]: any[] = [standIn('shop-kit'), standIn('shop-kit')];
+    const more = (value: unknown, most: number, shape: object = {}) => z.preprocess((given: any) => (typeof given === 'object' && given ? { ...given, all: value } : given), z.object({ n: z.number().max(most), ...shape }));
+    const tooBig: Expected = ['rejected', 'n', '{"n":6}'];
+    for (const [older, newer] of [[[euro], [euro]], [[euro], [yen]], [['EUR'], [yen]]]) {
+      await expect(more(older, 9, { all: z.array(z.string()) }), more(newer, 5, { all: z.array(z.string()) }), tooBig);
+      // Whatever it is, these take it.
+      await expect(more(older, 9, { all: z.any() }), more(newer, 5, { all: z.any() }), tooBig);
+      await expect(more(older, 9), more(newer, 5), tooBig);
+    }
+    await expect(more(new Map([['a', euro]]), 9, { all: z.map(z.string(), z.string()) }), more(new Map([['a', yen]]), 5, { all: z.map(z.string(), z.string()) }), tooBig);
+    await expect(more([euro], 9, { all: z.array(z.string()) }).refine(async () => true), more([yen], 5, { all: z.array(z.string()) }).refine(async () => true), tooBig);
+    // A list is no text, and an object without this key is not one with it.
+    const piped = (value: unknown, to: unknown) => z.string().transform(() => value).pipe(to);
+    await expect(piped([euro], z.any()), piped([euro], z.string()), ['rejected', '', '"a"']);
+    await expect(piped({ all: [euro] }, z.object({})), piped({ all: [euro] }, z.object({}).strict()), ['rejected', 'all', '"a"']);
+    await expect(piped([euro, 'aaaa'], z.array(z.string().max(9))), piped([yen, 'aaaa'], z.array(z.string().max(3))), ['rejected', '[]', '"a"']);
+  });
+
   test(version + ': a very large default, and one that holds itself', { timeout: 60_000 }, async () => {
     const [{ euro }, { yen }]: any[] = [standIn('shop-kit'), standIn('shop-kit')];
     const large = (last: unknown) => z.array(z.string()).default([...Array.from({ length: 50_000 }, (_, index) => 'a' + index), last]);
