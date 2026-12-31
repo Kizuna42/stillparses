@@ -214,12 +214,7 @@ function follow(doubt: Doubt, run: () => unknown, then: (call: Call, result: unk
   }
   doubt.waits = result instanceof Promise || !!doubt.waits;
   if (!(result instanceof Promise)) return then(call, result);
-  if (waits) {
-    const later = result.then((value) => then(call, value), fail);
-    // A schema that is asked for an answer at once does not wait for this, and then nobody else does.
-    later.catch(() => {});
-    return later;
-  }
+  if (waits) return result.then((value) => then(call, value), fail);
   // This is the first time that it waits, and nobody has kept track of it.
   result.catch(() => {});
   return follow(doubt, run, then);

@@ -1352,7 +1352,7 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const link = (most: number) => z.object({ link: text.max(most).refine(isLink).optional(), n: z.number() });
     await expect(link(500), link(200), ['rejected', 'link', '{"link":' + long + ',"n":1}']);
     await expect(z.array(text.max(500).refine(isLink)), z.array(text.max(200).refine(isLink)), ['rejected', '[]', '[' + long + ']']);
-    const read = (most: number) => text.max(most).transform(async (value: string) => value.trim()).refine((text: string) => text.startsWith('https://'));
+    const read = (most: number) => text.max(most).transform(async (value: unknown) => String(value).trim()).refine((text: string) => text.startsWith('https://'));
     await expect(read(500), read(200), ['rejected', '', long]);
     // This one can only grow in the middle.
     const isSite = async (text: string) => text.startsWith('https://') && text.endsWith('.com');
