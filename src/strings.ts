@@ -7,8 +7,10 @@ export interface StringRules {
   patterns: RegExp[];
   /** Every length that a check mentions. */
   limits: number[];
-  /** Text that has to appear somewhere in the string. */
+  /** Text that the string has to begin with, hold somewhere and end with. */
+  starts: string[];
   parts: string[];
+  ends: string[];
   coerce: boolean;
 }
 
@@ -71,18 +73,28 @@ export function stringValues(rules: StringRules): unknown[] {
   const usual = rules.formats.flatMap(formatValues);
   values.push(...usual);
   // What a well-known format looks like is known better than from its expression.
-  for (const pattern of patterns) if (!usual.some((text) => pattern.test(text))) values.push(...matching(pattern), ...nearly(pattern));
+  const limits = new Set(rules.limits);
+  for (const pattern of patterns) {
+    if (usual.some((text) => pattern.test(text))) continue;
+    const found = matching(pattern);
+    values.push(...found, ...nearly(pattern));
+    // With a lookahead in it, say, none is found. Then the limit in it is tried like one next to it.
+    if (!found.length) for (const limit of repetitions(pattern)) limits.add(limit);
+  }
   // To try a limit on the length, the text has to stay valid in all other respects.
   const valid = usual.length || patterns.length ? [...values as string[], ...REALISTIC].filter((text) => text && patterns.every((pattern) => pattern.test(text))).slice(0, 3) : [];
   values.push(...valid);
-  const parts = rules.parts.join('');
+  const [head, tail] = [[...rules.starts, ...rules.parts].join(''), rules.ends.join('')];
+  const parts = head + tail;
   if (parts) values.push(parts, `${parts}a`, `a${parts}`, `a${parts}a`, parts.toUpperCase());
-  for (const limit of rules.limits) {
+  const fits = (text: string) => patterns.every((pattern) => pattern.test(text));
+  for (const limit of limits) {
     for (const length of [limit, limit + 1, limit - 1]) {
       if (length < 0 || length > LONGEST) continue;
       values.push('a'.repeat(length));
       if (parts && length > parts.length) values.push(parts + 'a'.repeat(length - parts.length), 'a'.repeat(length - parts.length) + parts);
-      if (length > 0 && length <= 1_000_000) for (const text of valid) values.push(...resized(text, length));
+      if (head && tail && length > parts.length) values.push(head + 'a'.repeat(length - parts.length) + tail);
+      if (length > 0 && length <= 1_000_000) for (const text of valid) values.push(...resized(text, length, fits));
     }
   }
   values.push(...PLAIN);
@@ -91,10 +103,39 @@ export function stringValues(rules: StringRules): unknown[] {
   return values;
 }
 
-/** The same text with another length. What it ends or begins with is repeated, as that is most likely to be allowed. */
-function resized(text: string, length: number): string[] {
-  const more = length - text.length;
-  if (more <= 0) return [text.slice(0, length), text.slice(-length)];
-  const longer = text + text.at(-1)!.repeat(more);
-  return text.includes('://') ? [longer] : [longer, text[0]!.repeat(more) + text];
+/** The numbers in braces, as in {6,} or {2,32}. */
+function repetitions({ source }: RegExp): number[] {
+  return [...source.matchAll(/\{(\d+)(?:,(\d*))?\}/g)].flatMap(([, least, most]) => (most ? [least, most] : [least]).map(Number));
+}
+
+/** With more characters than about this many, a text is not tried on a pattern here, as nothing would stop one that takes ever longer. */
+const TRIAL = 300;
+
+/** In how many places a text is made longer or shorter to see whether the pattern still allows it. */
+const PLACES = 8;
+
+/**
+ * The same text with another length. What it ends or begins with is repeated, as that is most likely to be allowed. If
+ * it is not, a character further in is repeated, or some are left out there, or else the whole text is repeated.
+ */
+function resized(text: string, length: number, fits: (text: string) => boolean): string[] {
+  const atEnds = (length: number) => {
+    const more = length - text.length;
+    if (more <= 0) return [text.slice(0, length), text.slice(-length)];
+    const longer = text + text.at(-1)!.repeat(more);
+    return text.includes('://') ? [longer] : [longer, text[0]!.repeat(more) + text];
+  };
+  const within = (length: number, at: number) => text.slice(0, at) + text[at]!.repeat(Math.max(0, length - text.length)) + text.slice(at + Math.max(0, text.length - length));
+  const repeated = (length: number) => text.repeat(Math.ceil(length / text.length)).slice(0, length);
+  // Shorter by a multiple of the text, so that it ends at the same character when all of it is repeated.
+  const trial = length > TRIAL ? TRIAL + ((length - TRIAL) % text.length) : length;
+  if (text.length <= TRIAL && !atEnds(trial).some(fits)) {
+    const isWord = (at: number) => Number(/\w/.test(text[at]!));
+    const distance = (at: number) => Math.abs(at - text.length / 2);
+    const places = [...Array(Math.min(text.length, length)).keys()].filter((at) => !/[\ud800-\udfff]/.test(text[at]!) && fits(within(text.length + Math.sign(length - text.length), at)));
+    const place = places.sort((one, other) => isWord(other) - isWord(one) || distance(one) - distance(other)).slice(0, PLACES).find((at) => fits(within(trial, at)));
+    if (place !== undefined) return [within(length, place)];
+    if (fits(repeated(trial))) return [repeated(length)];
+  }
+  return atEnds(length);
 }

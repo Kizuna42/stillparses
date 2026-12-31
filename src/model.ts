@@ -185,9 +185,11 @@ export class Reader {
 
     switch (def.type) {
       case 'string': {
-        const rules: StringRules = { formats: [], patterns: [], limits: sizes, parts: [], coerce: !!def.coerce };
+        const rules: StringRules = { formats: [], patterns: [], limits: sizes, starts: [], parts: [], ends: [], coerce: !!def.coerce };
         for (const check of checks) {
-          if (check.prefix || check.suffix || check.includes) rules.parts.push(check.prefix ?? check.suffix ?? check.includes);
+          if (check.prefix) rules.starts.push(check.prefix);
+          if (check.includes) rules.parts.push(check.includes);
+          if (check.suffix) rules.ends.push(check.suffix);
           if (check.format && check.format !== 'regex') rules.formats.push(check.format);
           if (check.pattern) rules.patterns.push(check.pattern);
         }
@@ -218,7 +220,7 @@ export class Reader {
       case 'enum':
         return this.#choices(schema, base, enumValues(def.entries));
       case 'template_literal':
-        return { ...base, kind: 'leaf', values: stringValues({ formats: [], patterns: [pattern], limits: [], parts: [], coerce: false }) };
+        return { ...base, kind: 'leaf', values: stringValues({ formats: [], patterns: [pattern], limits: [], starts: [], parts: [], ends: [], coerce: false }) };
       case 'object': {
         const unnamed = nameless(def.shape);
         return { ...base, kind: 'object', keys: this.#fields(def.shape), others: unnamed ? child(unnamed) : this.#others(def.catchall) };
@@ -317,10 +319,12 @@ export class Reader {
 
     switch (def.typeName) {
       case 'ZodString': {
-        const rules: StringRules = { formats: [], patterns: [], limits: [], parts: [], coerce: !!def.coerce };
+        const rules: StringRules = { formats: [], patterns: [], limits: [], starts: [], parts: [], ends: [], coerce: !!def.coerce };
         for (const check of checks) {
           if (['min', 'max', 'length'].includes(check.kind)) rules.limits.push(...limits(check.value));
-          else if (['includes', 'startsWith', 'endsWith'].includes(check.kind)) rules.parts.push(check.value);
+          else if (check.kind === 'startsWith') rules.starts.push(check.value);
+          else if (check.kind === 'includes') rules.parts.push(check.value);
+          else if (check.kind === 'endsWith') rules.ends.push(check.value);
           else if (check.kind === 'regex') rules.patterns.push(check.regex);
           else rules.formats.push(check.kind);
         }

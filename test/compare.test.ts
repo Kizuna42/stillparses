@@ -445,6 +445,21 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     assert.deepEqual(findings.map(({ kind, reason }) => [kind, reason.replace(/\D+/, '')]), [['rejected', '12' + (version === 'Zod 3' ? ' character(s)' : ' characters')]]);
   });
 
+  test(version + ': limits on text that can only grow in the middle, or in a pattern that looks ahead', async () => {
+    const image = (most: number) => z.string().startsWith('https://').endsWith('.png').max(most);
+    await expect(image(500), image(200), ['rejected', '', '"https://" + "a".repeat(189) + ".png"']);
+    // The order of the two rules makes no difference.
+    await expect(z.string().endsWith('.png').startsWith('a/').max(30), z.string().endsWith('.png').startsWith('a/').max(20), ['rejected', '', '"a/aaaaaaaaaaaaaaa.png"']);
+    const upload = (most: number) => z.string().regex(/^uploads\/.+\.json$/).max(most);
+    await expect(upload(500), upload(200), ['rejected', '', '"uploads/" + "a".repeat(188) + ".json"']);
+    const least = (length: number) => z.string().startsWith('ab').endsWith('yz').min(length);
+    await expect(least(6), least(9), ['rejected', '', '"abaayz"']);
+    const password = (length: string) => z.string().regex(new RegExp('^(?=.*[A-Z])(?=.*\\d).{' + length + '}$'));
+    await expect(password('6,'), password('8,'), ['rejected', '', '"0.000Z"']);
+    const { findings } = await run(password('8,'), password('8,32'));
+    assert.deepEqual(findings.map(({ kind, payload }) => [kind, JSON.parse(payload).length]), [['rejected', 33]]);
+  });
+
   test(version + ': how many there are, according to a function', async () => {
     const list = (most: number) => z.array(z.string()).refine((items: string[]) => items.length <= most);
     // With Zod 3 these come from the source of the module, as its functions are wrapped.
@@ -559,6 +574,13 @@ test('Zod 3 to 4: what the upgrade does to the same source', async () => {
 test('words that stand for yes and no', () => {
   const flag = (truthy: string[]) => z.object({ on: z.stringbool({ truthy, falsy: ['off'], case: 'sensitive' }) });
   return expect(flag(['on', 'yes']), flag(['on']), ['rejected', 'on', '{"on":"yes"}']);
+});
+
+test('limits on a hostname', async () => {
+  const text = '"aaa.' + 'aaa.'.repeat(24) + 'a"';
+  await expect(z.hostname().max(253), z.hostname().max(100), ['rejected', '', text]);
+  await expect(z.hostname(), z.hostname().max(100), ['rejected', '', text]);
+  await expect(z.hostname().max(100), z.hostname().max(60), ['rejected', '', '"a".repeat(61)']);
 });
 
 test('files', async () => {
