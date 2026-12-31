@@ -61,6 +61,8 @@ export function hasToWait({ schema }: Model): boolean {
 export async function learn(model: Model, value: unknown): Promise<boolean> {
   const before = open;
   if (complaints(model, value).length || open === before) return true;
+  // The rule may change the value.
+  const id = idOf(value);
   let issues: Issue[];
   try {
     const result = await askLater(model.schema, value);
@@ -69,7 +71,7 @@ export async function learn(model: Model, value: unknown): Promise<boolean> {
     if (error instanceof TooSlow) return false;
     issues = [complaint(error)];
   }
-  answers.get(model.schema)!.set(idOf(value), issues);
+  answers.get(model.schema)!.set(id, issues);
   return true;
 }
 

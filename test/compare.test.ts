@@ -1375,6 +1375,21 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(twice(9), twice(5), ['rejected', 'n', '{"one":"https://example.com","two":"https://example.com","n":6}']);
     const later = (most: number) => z.object({ link: z.string().refine((text: string) => new Promise((resolve) => setTimeout(() => resolve(text.startsWith('https://')), 5))), n: z.number().max(most) });
     await expect(later(9), later(5), ['rejected', 'n', '{"link":"https://example.com","n":6}']);
+    // What the rule needs that was not loaded is still listed.
+    const known = standIn('waited-for') as any;
+    const checked = (rule: (text: string) => Promise<boolean>) => z.object({ link: z.string().refine(rule) });
+    const { missing } = await run(checked(isLink), checked(async (text) => text.startsWith('https://') && (await known.ok(text)) === 1));
+    assert.deepEqual(missing, ['waited-for']);
+  });
+
+  test(version + ': a change next to a rule that has to be waited for, after a schema with the same part that never answered', async () => {
+    const isLink = async (text: string) => text.startsWith('https://');
+    const never = () => new Promise(() => {});
+    const page = (most: number) => z.object({ link: z.string().refine(isLink), n: z.number().max(most) });
+    const all = (most: number) => z.object({ pages: z.array(page(most)) });
+    const slow = (most: number) => z.object({ never: z.string().refine(never).optional(), all: all(most), n: z.number().max(most) });
+    assert.equal((await run(slow(9), slow(5), { time: 3_000 })).stopped, true);
+    await expect(all(9), all(5), ['rejected', 'pages[].n', '{"pages":[{"link":"https://example.com","n":6}]}']);
   });
 
   test(version + ': a slow rule in code that rejects a text of any other length', async () => {

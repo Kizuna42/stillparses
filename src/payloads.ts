@@ -342,6 +342,7 @@ export class Payloads {
         const result = glance(older, newer, payload);
         if (!result) {
           part.waits = true;
+          for (const label of before) touched.add(label);
           return;
         }
         if (result.accepted) part.accepted++;
@@ -393,7 +394,8 @@ export class Payloads {
     const now = clock();
     const late = misses() !== missed;
     if (late) makeshift.late = true;
-    const isKnown = !this.#isPatient || unanswered() === open;
+    // Another schema with the same part may get an answer in time.
+    const isKnown = unanswered() === open;
     if (isKnown && (good || (cuts === this.#cuts && (now < this.#ready || now - began > 1_000)))) {
       shared[size] = value;
       if (late) shared.late = true;
