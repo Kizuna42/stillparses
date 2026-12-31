@@ -753,6 +753,48 @@ validator('json', z.object({ at: z.number().default(Date.now()), id: z.string().
   }
 });
 
+test('a random number that is taken once, with other modules that take one before it', () => {
+  const once = (name: string) => `export const ${name} = crypto.randomUUID();\n`;
+  const source = (zod: string, fields: string, before = '') => `import { z } from '${zod}';\n${before}export const A = z.object({ ${fields} });\n`;
+  const [id, salt] = ["import { id } from './ids';\n", "import { salt } from './salt';\n"];
+  const own = 'z.string().default(id)';
+  for (const zod of ['zod', 'zod/v3']) {
+    const changes = (older: Files, newer: Files) => json(repository(older, newer), '--base', 'main').findings.map(({ kind, path, reason }) => [kind, path, reason.replace(/[\da-f]{8}-[-\da-f]{27}/g, '*')].join(' ')).sort();
+    const older = { 'ids.ts': once('id'), 'b.ts': source(zod, `id: ${own}`, id) };
+    // Another import comes first, and the file itself takes a number, too.
+    const more = `const more = salt + Math.random();\n`;
+    assert.deepEqual(changes(older, { 'salt.ts': once('salt'), 'b.ts': source(zod, `id: ${own}, salt: z.string().default(more)`, salt + id + more) }), []);
+    // The same with a file that has another name now, and the other way round.
+    const moved = { 'salt.ts': once('salt'), 'b.ts': source(zod, `id: ${own}`, salt + id.replace('ids', 'names') + more) };
+    assert.deepEqual(changes(older, { ...moved, 'names.ts': once('id'), 'ids.ts': null }), []);
+    assert.deepEqual(changes({ ...moved, 'names.ts': once('id') }, { ...older, 'names.ts': null }), []);
+    // The number is taken in the file of the schema, or by the way it is asked for in another one.
+    const local = `const id = Math.random().toString(36).slice(2);\n`;
+    assert.deepEqual(changes({ 'b.ts': source(zod, `id: ${own}`, local) }, { 'salt.ts': once('salt'), 'b.ts': source(zod, `id: ${own}`, salt + local) }), []);
+    // It moves to a file that is new, or to one that was there before and takes one already.
+    const here = { 'b.ts': source(zod, `id: ${own}`, once('id')), 'salt.ts': once('salt') };
+    assert.deepEqual(changes(here, { 'ids.ts': once('id'), 'b.ts': source(zod, `id: ${own}`, id) }), []);
+    assert.deepEqual(changes(here, { 'salt.ts': once('id') + once('salt'), 'b.ts': source(zod, `id: ${own}`, "import { id } from './salt';\n") }), []);
+    // What did change is still shown, and the modules do not get the same numbers.
+    const fields = (most: string, prefix: string, name: string) => `n: z.string().max(${most}), id: z.string().default('${prefix}' + id), name: z.string().default(${name})`;
+    assert.deepEqual(
+      changes({ ...older, 'b.ts': source(zod, fields('9', 'a-', 'id'), id) }, { 'salt.ts': once('salt'), 'b.ts': source(zod, fields('id === salt ? 9 : 5', 'b-', "'none'"), salt + id) }).map((one) => one.replace(/^(rejected n) .*/, '$1')),
+      ['changed id "a-*" is now "b-*"', 'changed name "*" is now "none"', 'rejected n'],
+    );
+  }
+});
+
+test('a choice between a few values that is made once, after another module has taken a random number', () => {
+  const names = Array.from({ length: 12 }, (_, index) => 'n' + index);
+  const source = (other: string, before = '') => `import { z } from 'zod';\n${before}import { coins } from './coins';\nexport const A = z.object({ ${names.map((name, index) => `${name}: z.string().default(coins[${index}] ? 'a' : '${other}')`).join(', ')} });\n`;
+  const coins = { 'coins.ts': `export const coins = Array.from({ length: ${names.length} }, () => Math.random() < 0.5);\n` };
+  const salted = { 'salt.ts': 'export const salt = Math.random();\n' };
+  const changes = (other: string) => json(repository({ ...coins, 'b.ts': source('b') }, { ...salted, 'b.ts': source(other, "import { salt } from './salt';\n") }), '--base', 'main').findings;
+  assert.deepEqual(changes('b'), []);
+  // Some of them come out the same in both versions by chance, but not all.
+  assert.ok(changes('c').length > names.length / 2);
+});
+
 test('modules that fail in part, for want of an environment or for another reason', () => {
   const source = (most: number) => `import { z } from 'zod';
 import { createEnv } from '@t3-oss/env-nextjs';
