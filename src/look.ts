@@ -72,15 +72,13 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
   if ([before, after].some((one) => !one.ok && one.late)) return { accepted: false, notes, late: true };
   if (!before.ok && !after.ok) return { accepted: false, notes, rejected: true };
   if (before.ok && after.ok) {
-    const found = [...differences(before.value, after.value)];
+    const found = [...differences(before.value, after.value)].filter((one) => isChange(one, older, payload));
     if (!found.length || !(recorded || declares(older, payload))) return { accepted: true, notes };
     for (const difference of found) {
       const steps = along(older, difference.path, payload);
       const path = general(difference.path, steps);
       const named = general(difference.path, steps, payload);
       const strange = path.includes(STRANGER);
-      // A key that is new in the result is an addition, not a change.
-      if (!('before' in difference) && !strange && !steps.every(({ outer, inner }) => inner && outer?.kind !== 'anything')) continue;
       const sides: [Model, Steps][] = [[older, steps], [newer, along(newer, difference.path, payload)]];
       if (sides.some((side) => isDoubtful(...side) || isAlong(...side, isGuess) || isAlong(...side, isCaught))) continue;
       const how = !('after' in difference) ? 'dropped' : !('before' in difference) ? 'added' : 'changed';
@@ -370,6 +368,16 @@ interface Difference {
   path: PropertyKey[];
   before?: unknown;
   after?: unknown;
+  /** What differs in the two, if they can only be shown as a whole. */
+  within?: Difference[];
+}
+
+/** A key that is new in the result is an addition, not a change. */
+function isChange({ path, within, ...sides }: Difference, older: Model, payload: unknown): boolean {
+  if (within) return within.some((one) => isChange(one, older, payload));
+  if ('before' in sides) return true;
+  const steps = along(older, path, payload);
+  return general(path, steps).includes(STRANGER) || steps.every(({ outer, inner }) => inner && outer?.kind !== 'anything');
 }
 
 /** Where two results differ. A key that holds undefined counts as missing. */
@@ -383,8 +391,33 @@ export function* differences(before: unknown, after: unknown, path: PropertyKey[
     for (const [index, item] of before.entries()) yield* differences(item, after[index], [...path, index]);
   } else if (isPlain(before) && isPlain(after)) {
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) yield* differences(own(before, key), own(after, key), [...path, key]);
+  } else if (before instanceof Map && after instanceof Map && before.size === after.size) {
+    const [keys, others] = [[...before.keys()], [...after.keys()]];
+    const items = [...before].flatMap(([key, item], index) => [...differences(item, after.get(others[index]), [...path, key as PropertyKey])]);
+    // A path can only lead to a key that is a text or a number.
+    if (keys.every((key, index) => key === others[index] && /^(?:string|number)$/.test(typeof key))) yield* items;
+    else yield* whole(before, after, path, [...differences(keys, others, path), ...items]);
+  } else if (before instanceof Set && after instanceof Set && before.size === after.size) {
+    yield* whole(before, after, path, [...differences([...before], [...after], path)]);
+  } else if (isInstance(before) && isInstance(after) && nameOf(before) === nameOf(after)) {
+    yield* whole(before, after, path, [...differences({ ...before }, { ...after }, path)]);
   } else if (typeof before === 'function' && typeof after === 'function') return;
   else if (show(before, false, false) !== show(after, false, false)) yield { path, before, after };
+}
+
+function* whole(before: unknown, after: unknown, path: PropertyKey[], within: Difference[]): Generator<Difference> {
+  if (within.length) yield { path, before, after, within };
+}
+
+/** Whether the fields of an object say what it is. A URL has none, and those of a buffer are its bytes. */
+function isInstance(value: unknown): value is object {
+  return typeof value === 'object' && value !== null && !isPlain(value) && !Array.isArray(value) && !ArrayBuffer.isView(value) && Object.keys(value).length > 0;
+}
+
+/** The name of its class, without the number that show() leaves out as well. */
+function nameOf({ constructor }: object): unknown {
+  const name: unknown = constructor?.name;
+  return typeof name === 'string' ? name.replace(/\d+$/, '') : name;
 }
 
 /** structuredClone would make dates that belong to another Date. */
