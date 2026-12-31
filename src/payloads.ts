@@ -10,7 +10,7 @@ import { rowOf, type Row } from './rows.ts';
 import { equal, fingerprint } from './same.ts';
 import { EACH, made, show } from './show.ts';
 import { touched } from './stand-in.ts';
-import { REALISTIC } from './strings.ts';
+import { REALISTIC, resized } from './strings.ts';
 import { takeTurns } from './turns.ts';
 import { accepts, along, at, complaints, facing, ignores, inside, isPlain, keeps, like, opposite, prune, set, STRANGER, unwrap } from './walk.ts';
 
@@ -105,6 +105,8 @@ interface Place {
   flipped: boolean;
   /** Whether this is about what a function made of the payload, and not about the payload. */
   made: boolean;
+  /** What comes after everything else, so that nothing is lost for it if the time runs out. */
+  later: Generator<unknown>[];
   /** The outermost schema with a function that sees this value, and an ordinary value for it. */
   judge?: { model: Model; value: unknown };
 }
@@ -195,8 +197,10 @@ export class Payloads {
   }
 
   /** All payloads for one version of a schema. */
-  values(model: Model, other?: Model, flipped = false, mentioned: unknown[] = []): Generator<unknown> {
-    return this.#vary(model, other, start(flipped, mentioned));
+  *values(model: Model, other?: Model, flipped = false, mentioned: unknown[] = []): Generator<unknown> {
+    const place = start(flipped, mentioned);
+    yield* this.#vary(model, other, place);
+    yield* takeTurns(place.later);
   }
 
   #part(older: Model, newer: Model, mentioned: unknown[]): Part {
@@ -489,7 +493,9 @@ export class Payloads {
         }
         if (isPlain(full)) yield* this.#objects(model, other, full, place);
         // Only the outermost object is worth trying both ways: deeper down the number of payloads would double each time.
-        if (outer.around.length === 0 && isPlain(small)) yield* this.#objects(model, other, small, place);
+        // It can have a rule, a transform, another option or the like around it.
+        const isOutermost = !place.searching && outer.around.every(({ kind }) => ['wrap', 'pipe', 'both', 'union'].includes(kind));
+        if (isOutermost && isPlain(small)) place.later.push(this.#objects(model, other, small, place));
         break;
       }
       case 'array':
@@ -572,7 +578,7 @@ export class Payloads {
       case 'both': {
         const its = other && opposite(model, other);
         for (const side of model.sides) {
-          for (const value of this.#vary(side(), its ?? (other && facing(side(), other)), place)) yield isPlain(value) && isPlain(full) ? joined(full, side(), value) : value;
+          yield* this.#through(side(), its ?? (other && facing(side(), other)), place, (value) => [isPlain(value) && isPlain(full) ? joined(full, side(), value) : value]);
         }
         break;
       }
@@ -588,10 +594,7 @@ export class Payloads {
         // See unwrap(): this is what z.preprocess() makes.
         const isPrepared = model.from().kind === 'anything';
         yield* this.#vary(model.from(), other, { ...place, made: place.made || isPrepared, constants: [...new Set([...place.constants, ...passed])] });
-        for (const value of this.#vary(model.to(), other, { ...place, made: place.made || !isPrepared })) {
-          yield value;
-          yield* asTexts(value);
-        }
+        yield* this.#through(model.to(), other, { ...place, made: place.made || !isPrepared }, (value) => [value, ...asTexts(value)]);
         break;
       }
       case 'anything':
@@ -600,6 +603,50 @@ export class Payloads {
         break;
     }
     yield* WRONG;
+    // Where something around this is the same text to a rule, it has been done there.
+    const outermost = outer.around.at(-1);
+    if (isMade(model) && !(outermost && unwrap(outermost) === unwrap(model))) yield* this.#lengths(model, other, full, place);
+  }
+
+  /** A rule in code may only let a certain kind of text through. So the limits on its length are tried with texts that it lets through. */
+  *#lengths(model: Model, other: Model | undefined, full: unknown, place: Place): Generator<unknown> {
+    const inner = unwrap(model);
+    if (inner.kind !== 'leaf' || !inner.lengths) return;
+    const lengths = new Set([...inner.lengths.flatMap((limit) => [limit, limit + 1, limit - 1]), ...counts(place, LONGEST_TEXT)]);
+    const outer = this.#busy.at(-1);
+    // A rule that takes its time may reject all of these, and then nobody else gets to look at the clock.
+    const isLate = () => clock() > (outer?.until ?? this.#until) && ((outer ?? this).stopped = true);
+    const fits = (text: string) => !isLate() && this.#fitting([text], model, other).length > 0;
+    const canMake = (length: number) => length > 0 && length <= LONGEST_TEXT;
+    // If the rule lets aaaa through, that has been tried with all of these lengths.
+    if (typeof full === 'string' && /^a+$/.test(full) && inner.lengths.filter(canMake).every((length) => fits('a'.repeat(length)))) return;
+    const texts: string[] = [];
+    for (const text of new Set([full, ...REALISTIC])) if (texts.length < 3 && typeof text === 'string' && text && fits(text)) texts.push(text);
+    const inOrder = [...lengths].filter(canMake).sort((a, b) => a - b);
+    // What is allowed goes from the length of the text to a limit, so after a few that are not, the next ones will not be either.
+    const resize = function* (text: string, some: number[]): Generator<string> {
+      let missed = 0;
+      for (const length of some) {
+        if (missed === MOST_MISSED || isLate()) return;
+        const next = resized(text, length, fits);
+        missed = next === undefined ? missed + 1 : 0;
+        if (next !== undefined) yield next;
+      }
+    };
+    yield* takeTurns(texts.flatMap((text) => [
+      resize(text, inOrder.filter((length) => length < text.length).reverse()),
+      resize(text, inOrder.filter((length) => length >= text.length)),
+    ]));
+  }
+
+  /** The values of a part, and what to try for each of them. That goes for those that come later, too. */
+  *#through(model: Model, other: Model | undefined, place: Place, make: (value: unknown) => unknown[]): Generator<unknown> {
+    const each = function* (values: Iterable<unknown>) {
+      for (const value of values) yield* make(value);
+    };
+    const later: Generator<unknown>[] = [];
+    yield* each(this.#vary(model, other, { ...place, later }));
+    place.later.push(...later.map(each));
   }
 
   /** The same object with one key changed, or two if a refinement may compare them. */
@@ -751,7 +798,7 @@ export class Payloads {
 }
 
 function start(flipped: boolean, mentioned: unknown[] = []): Place {
-  return { around: [], constants: [], mentioned, refined: false, watched: false, searching: false, flipped, made: false };
+  return { around: [], constants: [], mentioned, refined: false, watched: false, searching: false, flipped, made: false, later: [] };
 }
 
 function isLong(value: unknown): boolean {
@@ -831,6 +878,9 @@ function written(place: Place): string[] {
 const LONGEST_TEXT = 1_000_000;
 const MANY = 1_000;
 
+/** How many lengths in a row a rule may reject before a text is not made any longer or shorter. */
+const MOST_MISSED = 5;
+
 /** How large a list may be in which all items differ, in characters and with something for each item: to be tried before other things, and at all. */
 const SOON = 20_000;
 const LATE = 500_000;
@@ -844,8 +894,10 @@ function isPossible(length: number, item: unknown): boolean {
 }
 
 /** Whether a value is the result of a function. */
-function isMade(model: Model): boolean {
-  return model.functions.length > 0 || (model.kind === 'pipe' && [model.from(), model.to()].some(isMade)) || (model.kind === 'wrap' && isMade(model.inner()));
+function isMade(model: Model, depth = 0): boolean {
+  if (model.functions.length || depth > 20) return model.functions.length > 0;
+  const further = model.kind === 'pipe' ? [model.from, model.to] : model.kind === 'wrap' ? [model.inner] : [];
+  return further.some((inner) => isMade(inner(), depth + 1));
 }
 
 /** The limits on the number of items in any part of a schema that takes such a list. */

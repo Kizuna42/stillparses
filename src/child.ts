@@ -16,7 +16,7 @@ import type { Comparison } from './compare.ts';
 import { compare, count } from './compare.ts';
 import { constants, toTry, type Constants } from './constants.ts';
 import { actual, apart, decider, end as endLoading, made } from './decisions.ts';
-import type { Entry } from './instrument.ts';
+import type { Entry, Line } from './instrument.ts';
 import { isSchema, Reader, zodOf, type Issue, type Schema } from './model.ts';
 import { start } from './modules.ts';
 import { isAsked, keyOf, namesAround, onesided, pair, type Loss, type Losses, type Name, type Named } from './pair.ts';
@@ -63,7 +63,7 @@ export interface Job {
 
 export type Message =
   | { type: 'loading'; file: string }
-  | { type: 'loaded'; schemas: Name[]; failed: Failure[]; lost: Failure[]; gone: Name[]; added: Name[]; foreign: Foreign[]; local: string[]; unfit: Failure[] }
+  | { type: 'loaded'; schemas: Name[]; failed: Failure[]; lost: Failure[]; gone: Name[]; added: Name[]; foreign: Foreign[]; local: string[]; covered: Name[]; unfit: Failure[] }
   | { type: 'start'; schema: Name }
   | ({ type: 'result' } & Result)
   | { type: 'stuck'; schema: Name; reason: string }
@@ -73,7 +73,7 @@ export type Message =
 
 declare global {
   // What a compiled module looks for. See instrument.ts and bundle.ts.
-  var __stillparses: ((file: string, entries: Entry[], local: number[]) => void) | undefined;
+  var __stillparses: ((file: string, entries: Entry[], local: Line[]) => void) | undefined;
   var __standIn: typeof standIn;
   var __absent: (name: string) => unknown;
   var __messages: typeof messages;
@@ -94,6 +94,8 @@ export interface Failure {
   older?: boolean;
   /** What such a file is called now, if it has been renamed. */
   now?: string;
+  /** What the other version has in a file that did not load, and what is not compared elsewhere. */
+  names?: string[];
 }
 
 export interface Result {
@@ -193,15 +195,25 @@ async function work(job: Job): Promise<void> {
     return false;
   });
   const failures = new Set([...failed.keys()].map(before));
+  // A schema that has moved to a file that does load is compared there, if that one is asked for.
+  const compared = new Set(pairs.filter(([, one]) => asked(one.file, one.name)).flat().map(({ schema }) => schema));
+  const namesIn = ({ schemas, foreign }: typeof older, file: string) => [
+    ...schemas.filter((one) => one.file === file && !compared.has(one.schema)).map(({ name }) => name),
+    ...foreign.filter(({ schema }) => schema.file === file).flatMap(({ schema: { name }, parts = [] }) => [name, ...parts]),
+  ];
   await tell({
     type: 'loaded',
     schemas: some.map(([, one]) => nameOf(one)),
-    failed: [...[...failed].map(([file, reason]) => ({ file, reason })), ...[...failedBefore].filter(([file]) => !failed.has(file)).map(([file, reason]) => ({ file, reason, older: true, now: names.get(file) }))],
+    failed: [
+      ...[...failed].map(([file, reason]) => ({ file, reason, names: namesIn(older, before(file)) })),
+      ...[...failedBefore].filter(([file]) => !failed.has(file)).map(([file, reason]) => ({ file, reason, older: true, now: names.get(file), names: namesIn(newer, names.get(file) ?? file) })),
+    ],
     lost: [...lost.values()],
     gone: gone.filter(({ file, name }) => isAsked(job.only, file, name) && !failures.has(file) && !namesAround(file, name).some((one) => found.has(one))).map(nameOf),
     added: fresh.filter(({ file, name }) => asked(file, name)).map(nameOf),
     foreign: foreign.filter(({ schema: { file, name }, parts = [] }) => [name, ...parts].some((one) => asked(file, one)) && !failed.has(file)),
     local: [...newer.local].flatMap(([file, lines]) => (asked(file) ? lines.map((line) => file + ':' + line) : [])),
+    covered: newer.covered,
     unfit,
   });
   // All of this is done again without them.
@@ -343,9 +355,9 @@ function isolate(): void {
   }
 }
 
-async function load({ main, libraries, versions, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; unfit: Map<string, string>; versionOf: (schema: Schema) => string } & Losses> {
+async function load({ main, libraries, versions, files }: Compiled, avoid: Job['avoid'], failed: Map<string, string>, lost: Map<string, Failure>): Promise<{ schemas: Named[]; foreign: Foreign[]; local: Map<string, number[]>; covered: Name[]; unfit: Map<string, string>; versionOf: (schema: Schema) => string } & Losses> {
   // A module gets here before it has given a value to anything, so its schemas have to wait.
-  const found = new Map<string, { place: number; entries: Entry[]; lines: number[] }>();
+  const found = new Map<string, { place: number; entries: Entry[]; lines: Line[] }>();
   const places = new Map(files.map((file, index) => [file, index]));
   let place = 0;
   globalThis.__stillparses = (file, entries, lines) => void found.set(file, { place: places.get(file) ?? place, entries, lines });
@@ -412,12 +424,20 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
 
   const schemas: Named[] = [];
   const foreign: Foreign[] = [];
+  const covered: Name[] = [];
   const local = new Map<string, number[]>();
   // Which module is ready first can differ from one process to the next, but the first name of a schema is the one it gets.
   for (const [file, { entries, lines }] of [...found].sort(([, a], [, b]) => a.place - b.place)) {
-    const names = Map.groupBy(entries, ([name]) => name);
+    /** Whether something is a schema. Undefined if that cannot be told without a package, or because something failed. */
+    const holds = (base: () => unknown) => isBegun(() => base() ?? (unfinished.has(file) ? standIn(file) : undefined));
+    const some = entries.filter(([name, line, id, , , , , base, within = []]) => {
+      const isPart = within.some(holds);
+      if (isPart) covered.push({ file, name, line, id });
+      return !isPart && !(base && holds(base) === false);
+    });
+    const names = Map.groupBy(some, ([name]) => name);
     const parts = new Map<string, Named | Name>();
-    for (const [name, line, hash, likely, own, get, code] of entries) {
+    for (const [name, line, hash, likely, own, get, code] of some) {
       // What stands in an object has been taken along with the object. This only knows better where.
       const part = names.get(name)!.length === 1 ? parts.get(name) : undefined;
       if (part) {
@@ -429,13 +449,32 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
       foreign.push(...unknown);
       for (const one of [...known, ...unknown.map(({ schema }) => schema)]) if (one.name !== name) parts.set(one.name, one);
     }
-    local.set(file, lines);
+    // Only what is a schema for sure has a line here. If a package has to say so, the list is not the place to guess.
+    local.set(file, lines.flatMap((one) => {
+      if (typeof one === 'number') return one;
+      const [line, base, within] = one;
+      return (base && !holds(base)) || within.some(holds) ? [] : line;
+    }));
   }
   // Two on one line can have the same name, and even the same source. What they were before can still differ.
   for (const some of Map.groupBy(schemas, (one) => keyOf({ ...one, id: one.hash })).values()) some.forEach((one, index) => (one.id = one.hash + (index ? '-' + index : '')));
   // A package can have a copy of Zod in its own code, and nobody knows the version of that.
   const versionOf = (schema: Schema) => classes.find(([{ prototype }]) => Object.prototype.isPrototypeOf.call(prototype, schema))?.[1] ?? '';
-  return { schemas, foreign, local, unfit, versionOf, losses: [...losses.values()], declared };
+  return { schemas, foreign, local, covered, unfit, versionOf, losses: [...losses.values()], declared };
+}
+
+/** Whether a copied chain begins with a schema. Undefined if a package has decided about that, or if it is out of reach. */
+function isBegun(base: () => unknown): boolean | undefined {
+  return apart(() => {
+    try {
+      const value = base();
+      const item = actual(value);
+      if (standInLabel(value) === undefined) return isSchema(value);
+      return item === value || isSchema(item) ? undefined : false;
+    } catch {
+      return undefined;
+    }
+  });
 }
 
 /** Takes a schema, or those in an object of schemas. What a package has decided about, or something that failed, counts as foreign. */
