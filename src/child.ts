@@ -208,8 +208,15 @@ async function work(job: Job): Promise<void> {
 /** Keeps what the modules do to themselves. The permissions of this process cover files and other programs, but not everything else. */
 function isolate(): void {
   for (const method of ['log', 'info', 'warn', 'error', 'debug', 'trace', 'dir', 'table'] as const) console[method] = () => {};
-  process.on('unhandledRejection', () => {});
-  process.on('uncaughtException', () => {});
+  // An error that nobody caught does no harm here. What a module does about it, such as to end the process, would.
+  const { emit } = process;
+  const uncaught = ['uncaughtException', 'uncaughtExceptionMonitor', 'unhandledRejection'];
+  Object.assign(process, {
+    emit: (...input: unknown[]) => uncaught.includes(input[0] as string) || Reflect.apply(emit, process, input),
+    setUncaughtExceptionCaptureCallback: () => {},
+  });
+  // Some packages end the process themselves if nobody listens.
+  for (const name of uncaught) process.on(name, () => {});
   // The last one starts the debugger in another process, with which one can do anything there.
   for (const name of ['exit', 'abort', 'kill', '_debugProcess']) {
     Object.assign(process, {

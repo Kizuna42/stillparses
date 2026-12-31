@@ -511,6 +511,53 @@ test('modules that wait for an answer until they get one, or that do not come to
   ]);
 });
 
+test('modules that end their process on an error that nobody caught', () => {
+  const files = (most: number): Files => ({
+    'log.ts': `import { createWriteStream } from 'node:fs';
+import { z } from 'zod';
+const file = createWriteStream('app.log', { flags: 'a' });
+process.on('uncaughtException', (error) => {
+  file.write(String(error));
+  process.exit(1);
+});
+export const line = z.string().max(${most});
+`,
+    'server.ts': `import { readFile } from 'node:fs/promises';
+import { z } from 'zod';
+process.once('unhandledRejection', () => process.exit(1));
+export const port = z.number().max(${most});
+async function main() {
+  await readFile('settings.json');
+}
+void main();
+await new Promise((resolve) => setTimeout(resolve, 50));
+`,
+    'capture.ts': `import { z } from 'zod';
+process.setUncaughtExceptionCaptureCallback(() => process.exit(1));
+export const capture = z.number().max(${most});
+setTimeout(() => { throw new Error('late'); });
+await new Promise((resolve) => setTimeout(resolve, 50));
+`,
+  });
+  const found = json(repository(files(9), files(5)), '--base', 'main');
+  assert.deepEqual([brief(found), found.notChecked], [['rejected capture capture.ts:3  6', 'rejected line log.ts:8  "aaaaaa"', 'rejected port server.ts:4  6'], []]);
+  // Packages that make stack traces readable do this, and only if nobody listens.
+  const alone = (most: number): Files => ({
+    'trace.ts': `import { z } from 'zod';
+const { emit } = process;
+process.emit = function (this: NodeJS.Process, ...input: any[]) {
+  if (input[0] === 'uncaughtException' && !this.listeners('uncaughtException').length) process.exit(1);
+  return Reflect.apply(emit, this, input);
+} as typeof process.emit;
+export const trace = z.number().max(${most});
+setTimeout(() => { throw new Error('late'); });
+await new Promise((resolve) => setTimeout(resolve, 50));
+`,
+  });
+  const traced = json(repository(alone(9), alone(5)), '--base', 'main');
+  assert.deepEqual([brief(traced), traced.notChecked], [['rejected trace trace.ts:7  6'], []]);
+});
+
 test('modules that fail in part, for want of an environment or for another reason', () => {
   const source = (most: number) => `import { z } from 'zod';
 import { createEnv } from '@t3-oss/env-nextjs';
