@@ -209,7 +209,7 @@ let [list, length]: [unknown, number] = [undefined, 0];
 const labelOf = (value: unknown): string | undefined => (typeof value === 'function' ? labels.get(value) : typeof value === 'string' ? labelIn(value) : undefined);
 
 /** What was in a list, in a set or in the names of a map when it had this size, and how many more of them to look at. */
-const held = new WeakMap<object, { size: number; labels: Set<string>; guesses: Set<string>; left: number }>();
+const held = new WeakMap<object, { size: number; labels: Set<string>; guesses: Set<string>; hasGetter: boolean; left: number }>();
 
 /** To go through all of it takes too long if that is done over and over again, while it grows or shrinks. */
 const MOST = 100_000;
@@ -224,12 +224,13 @@ function lookIn(value: unknown, isCounted = false): unknown {
   const size = sizeOf(value);
   if (size === undefined || (value === list && size === length)) return value;
   let known = held.get(value as object);
-  if (!known) held.set(value as object, (known = { size: -1, labels: new Set(), guesses: new Set(), left: MOST }));
+  if (!known) held.set(value as object, (known = { size: -1, labels: new Set(), guesses: new Set(), hasGetter: false, left: MOST }));
   if (known.size !== size) {
     known.size = size;
     if ((known.left -= size) >= 0) {
-      [known.labels, known.guesses] = [new Set(), new Set()];
+      [known.labels, known.guesses, known.hasGetter] = [new Set(), new Set(), false];
       for (const one of itemsOf(value)) {
+        if (one === GETTER) known.hasGetter = true;
         const label = labelOf(one);
         if (label === undefined) continue;
         const isGuess = actual(one) !== one || isGuessed(one);
@@ -240,7 +241,7 @@ function lookIn(value: unknown, isCounted = false): unknown {
       }
     }
   }
-  if (!known.labels.size) {
+  if (!known.labels.size && !known.hasGetter) {
     [list, length] = [value, size];
     return value;
   }
@@ -248,9 +249,25 @@ function lookIn(value: unknown, isCounted = false): unknown {
     if (known.guesses.size) noteAll(known.guesses, true);
     return value;
   }
-  noteAll(known.labels, false);
+  if (known.labels.size) noteAll(known.labels, false);
+  if (known.hasGetter) return lookEach(value as unknown[]);
   // Nothing is found by a guess either.
   return Array.isArray(value) && (known.left -= size) >= 0 ? value.map(actual) : value;
+}
+
+/**
+ * Stands for a list with a getter in it while something is looked up in there. So each getter runs when its turn comes, if
+ * it does at all, and what it gives is looked at then. Only a method of the language can do with that instead of the list.
+ */
+function lookEach(list: unknown[]): unknown {
+  return new Proxy([], {
+    get(_, key) {
+      const item: unknown = Reflect.get(list, key);
+      if (typeof key === 'string' && /^\d+$/.test(key)) return look(item);
+      return typeof item === 'function' && item !== Reflect.get(Array.prototype, key) ? item.bind(list) : item;
+    },
+    has: (_, key) => Reflect.has(list, key),
+  });
 }
 
 /** Takes what is about to be counted. Only a guess can be there in the place of more, or of nothing. */
@@ -269,9 +286,14 @@ function itemsOf(value: unknown): Iterable<unknown> {
   return Array.isArray(value) ? elementsOf(value) : types.isSet(value) ? Set.prototype.values.call(value) : Map.prototype.keys.call(value);
 }
 
-/** A getter in a list is left out, since it may give something else when it is read once more. */
+/** What stands for a getter in a list. It does not run, since it may give something else when it is read once more. */
+const GETTER = Symbol('getter');
+
 function* elementsOf(list: unknown[]): Generator<unknown> {
-  for (let index = 0; index < list.length; index++) yield Object.getOwnPropertyDescriptor(list, index)?.value;
+  for (let index = 0; index < list.length; index++) {
+    const item = Object.getOwnPropertyDescriptor(list, index);
+    yield item?.get ? GETTER : item?.value;
+  }
 }
 
 /**
