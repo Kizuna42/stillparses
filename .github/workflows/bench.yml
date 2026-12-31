@@ -38,29 +38,3 @@ jobs:
           echo "::notice title=$LIST::${text//$'\n'/%0A}"
         env:
           LIST: ${{ matrix.list }}
-      # Only for this pull request: the same with main, and what is not the same.
-      - name: Compare with main
-        shell: bash
-        run: |
-          git fetch -q --depth 1 origin main
-          git worktree add -q ../main FETCH_HEAD
-          cp -r node_modules ../main/
-          (cd ../main && node --no-warnings bench/lab.ts ../clones "bench/$LIST.txt" ../results-main.jsonl > ../table-main.md)
-          say() {
-            text=$(head -c 3800)
-            text=${text//'%'/%25}
-            echo "::notice title=$1::${text//$'\n'/%0A}"
-          }
-          say "$LIST on main" < ../table-main.md
-          for one in results-main results; do
-            jq -s -r --arg one "$one" '"\($one): \(map(.schemas) | add) compared, \(map(.old) | add) differences, \(map(.stopped | length) | add) not fully searched, \(map(.payloads) | add) payloads, \(map(.seconds) | add) seconds"' "../$one.jsonl"
-            jq -r '.name as $name | .found[] | [$name, .file, .schema, .kind, .path, .reason, .payload] | map(tostring | gsub("\\s+"; " ") | .[0:120]) | join(" | ")' "../$one.jsonl" | sort > "../$one.txt"
-            jq -r '.name as $name | .stopped[] | $name + " " + .' "../$one.jsonl" | sort > "../$one-stopped.txt"
-          done | say "$LIST sums"
-          (diff ../results-main.txt ../results.txt || true) | grep '^[<>]' | tee ../difference.txt | say "$LIST findings" || true
-          (diff ../results-main-stopped.txt ../results-stopped.txt || true) | grep '^[<>]' | say "$LIST stopped" || true
-          grep -c '^<' ../difference.txt || true
-          grep -c '^>' ../difference.txt || true
-          echo "gone $(grep -c '^<' ../difference.txt || true), new $(grep -c '^>' ../difference.txt || true)" | say "$LIST count"
-        env:
-          LIST: ${{ matrix.list }}
