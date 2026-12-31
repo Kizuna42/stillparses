@@ -1,5 +1,6 @@
 import { describe } from './same.ts';
 import { blame, caller, standIn, standInLabel, touch, within, type Call } from './stand-in.ts';
+import { labelWithin } from './walk.ts';
 
 /**
  * A rule that needs something that was not loaded can only guess. So its verdict does not count, and the rest of the
@@ -233,15 +234,28 @@ export function accept(schema: Definition, condition: Condition): void {
   const passes = (value: unknown) => [...all].some((one) => one(value));
   if (schema._zod) {
     const { run } = schema._zod;
-    schema._zod.run = (payload: { value: unknown }, context: unknown) => (passes(payload.value) ? payload : run(payload, context));
+    schema._zod.run = (payload: { value: unknown }, context: unknown) => {
+      if (!passes(payload.value)) return run(payload, context);
+      payload.value = unread(payload.value);
+      return payload;
+    };
   } else {
     const parse = schema._parse;
-    schema._parse = (input: { data: unknown }) => (passes(input.data) ? { status: 'valid', value: input.data } : parse.call(schema, input));
+    schema._parse = (input: { data: unknown }) => (passes(input.data) ? { status: 'valid', value: unread(input.data) } : parse.call(schema, input));
   }
+}
+
+/** What the schema would have made of the rest of a list or of an object with a stand-in in it is not known either. */
+function unread(value: unknown): unknown {
+  const label = isStandIn(value) ? undefined : labelWithin(value);
+  return label === undefined ? value : standIn(label);
 }
 
 /** A stand-in is the result of a function that was not loaded, so nobody knows whether the real one would fit. */
 export const isStandIn: Condition = (value) => standInLabel(value) !== undefined;
+
+/** The same for a list or an object with one in it. */
+export const hasStandIn: Condition = (value) => labelWithin(value) !== undefined;
 
 /** For a schema that has parts of which nobody knows what they are. */
 export const isAnything: Condition = () => true;
