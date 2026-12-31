@@ -10,13 +10,19 @@ import { denied, isGuessed, labelIn, labels, onUse, standIn, standInLabels, text
  */
 interface Statement {
   /** What was asked first: one for the statement itself, and then one for each part that is being worked out. */
-  parts: (string | undefined)[];
+  parts: (Asked | undefined)[];
   /** The first of all, also in a part that is done. */
   first: string | undefined;
   /** Who was asked in the parts that have a number, once they are done. */
   numbered?: Map<number, string>;
   /** How many blocks it is in that go on after an error. */
   tries: number;
+}
+
+interface Asked {
+  label: string;
+  /** Whether that was only about the names of fields. */
+  isName: boolean;
 }
 
 const fresh = (): Statement => ({ parts: [undefined], first: undefined, tries: 0 });
@@ -49,9 +55,9 @@ export function decider(): string | undefined {
   return current().first;
 }
 
-function note(label: string, isGuess: boolean): void {
+function note(label: string, isGuess: boolean, isName = false): void {
   touch(label, isGuess);
-  credit(current(), label);
+  credit(current(), label, isName);
 }
 
 /** The same for all that are in one place. The first one stands for them, but a schema needs the others, too. */
@@ -60,9 +66,10 @@ function noteAll([first, ...others]: Iterable<string>, isGuess: boolean): void {
   for (const label of others) touch(label, true);
 }
 
-function credit(statement: Statement, label: string): void {
+function credit(statement: Statement, label: string, isName = false): void {
   statement.first ??= label;
-  statement.parts[statement.parts.length - 1] ??= label;
+  const asked = (statement.parts[statement.parts.length - 1] ??= { label, isName });
+  asked.isName &&= isName;
 }
 
 /** How many blocks there are at the moment that go on after an error. */
@@ -164,6 +171,34 @@ function look(value: unknown): unknown {
   if (label !== undefined) noteAll(typeof value === 'string' ? standInLabels(value) : [label], real !== value);
   // Another text that is the same takes long to compare, but only once.
   else if (typeof value === 'string') plain = value;
+  return real;
+}
+
+/**
+ * Objects that a stand-in has taken the place of, and whether that is only because of the name of a field. Once something
+ * else was up to a package as well, it stays that way.
+ */
+const named = new WeakMap<object, boolean>();
+
+/** Takes what came of something that a stand-in was asked in. */
+function decided({ label, isName }: Asked, value: unknown): unknown {
+  const real = actual(value);
+  if (typeof real === 'object' && real !== null && (!isName || (real === value && !named.has(real)))) named.set(real, isName);
+  return guess(label, value);
+}
+
+/** The same as look() for the name of a field. A stand-in as a name does not show when something looks for another one. */
+function lookName(name: unknown): unknown {
+  const label = labelOf(name);
+  if (label !== undefined) note(label, actual(name) !== name, true);
+  return actual(name);
+}
+
+/** The same for an object that is spread into another one. */
+function lookSpread(value: unknown): unknown {
+  const real = actual(value);
+  if (real === value || !named.get(real as object)) return look(value);
+  note(labelOf(value)!, true, true);
   return real;
 }
 
@@ -283,7 +318,7 @@ const eachLooked = (pairs: Iterable<unknown>): Iterable<unknown> => ({
 
 function lookPair(value: unknown): unknown {
   const pair = look(value) as unknown[];
-  return (typeof pair === 'object' && pair !== null) || typeof pair === 'function' ? [look(pair[0]), pair[1]] : pair;
+  return (typeof pair === 'object' && pair !== null) || typeof pair === 'function' ? [lookName(pair[0]), pair[1]] : pair;
 }
 
 /**
@@ -334,15 +369,20 @@ function open(): number {
 /** Says that it ends, and what came of it. After an error that the code itself takes care of, smaller ones may still be open. */
 function part(at: number, value: unknown, place?: number): unknown {
   const statement = current();
-  let label: string | undefined;
-  for (const one of statement.parts.splice(at)) label ??= one;
-  if (label === undefined) {
+  const asked = together(statement.parts.splice(at));
+  if (!asked) {
     // What has yet to finish can still ask.
     if (isLoading && types.isPromise(value)) promises.set(value, statement);
     return value;
   }
-  if (place !== undefined) (statement.numbered ??= new Map()).set(place, label);
-  return guess(label, value);
+  if (place !== undefined) (statement.numbered ??= new Map()).set(place, asked.label);
+  return decided(asked, value);
+}
+
+/** What was asked in several parts. */
+function together(parts: Statement['parts']): Asked | undefined {
+  const all = parts.filter((one) => one !== undefined);
+  return all[0] && { label: all[0].label, isName: all.every(({ isName }) => isName) };
 }
 
 /** The statements that promises come from. */
@@ -371,16 +411,15 @@ function* eachWaited(list: unknown[]): Generator<unknown> {
 }
 
 /**
- * Takes the object that Zod 4 is given for .extend(), which has to be a plain one. If a stand-in has taken its place, but a
- * field with the name of a stand-in shows that, then the object will do. What is in each field may be up to the package.
+ * Takes the object that Zod 4 is given for .extend(), which has to be a plain one. If only the name of a field is up to a
+ * package, then an object with the same fields will do. What is in each one may still be up to the package.
  */
 function fields(shape: unknown): unknown {
-  const before = actual(shape);
-  if (before === shape || typeof before !== 'object' || before === null) return shape;
-  const [label, names] = [labelOf(shape)!, Object.keys(before)];
-  if (!names.some((name) => labelIn(name) !== undefined)) return shape;
+  const before = actual(shape) as Record<string, unknown>;
+  if (before === shape || !named.get(before)) return shape;
+  const label = labelOf(shape)!;
   // A field can be a getter that needs the schema itself, so Zod reads it later.
-  return Object.defineProperties({}, Object.fromEntries(names.map((name) => [name, { get: () => guess(label, (before as Record<string, unknown>)[name]), enumerable: true, configurable: true }])));
+  return Object.defineProperties({}, Object.fromEntries(Object.keys(before).map((name) => [name, { get: () => guess(label, before[name]), enumerable: true, configurable: true }])));
 }
 
 /** Runs what is in a getter. */
@@ -391,8 +430,8 @@ function got(run: () => unknown): unknown {
 
 /** Takes a value that depends on all of a statement, once that is done. */
 export function made(value: unknown): unknown {
-  const label = current().parts.find((one) => one !== undefined);
-  return label === undefined ? value : guess(label, value);
+  const asked = together(current().parts);
+  return asked ? decided(asked, value) : value;
 }
 
 /** The same for what a statement may have changed, such as a list. Nothing changes a schema: every method makes another one. */
@@ -408,11 +447,11 @@ function changed(value: unknown, other = made(value)): unknown {
  */
 function later(value: unknown, ...places: number[]): unknown {
   const { parts, numbered } = current();
-  const label = places.flatMap((place) => (place ? [numbered?.get(place)] : parts)).find((one) => one !== undefined && one !== 'reflect-metadata');
-  return label === undefined ? value : guess(label, value);
+  const label = places.flatMap((place) => (place ? [numbered?.get(place)] : parts.map((one) => one?.label))).find((one) => one !== undefined && one !== 'reflect-metadata');
+  return label === undefined ? value : decided({ label, isName: false }, value);
 }
 
 /** And for what such a function may have changed. */
 const changedLater = (value: unknown, ...places: number[]): unknown => changed(value, later(value, ...places));
 
-Object.assign(globalThis, { __look: look, __lookIn: lookIn, __count: count, __own: own, __ownKeys: ownKeys, __lookKeys: lookKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __fields: fields, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });
+Object.assign(globalThis, { __look: look, __lookIn: lookIn, __lookName: lookName, __lookSpread: lookSpread, __count: count, __own: own, __ownKeys: ownKeys, __lookKeys: lookKeys, __items: items, __ready: ready, __field: field, __typeOf: typeOf, __fields: fields, __open: open, __part: part, __made: made, __changed: (value: unknown) => changed(value), __all: all, __got: got, __later: later, __changedLater: changedLater, __wait: wait, __waitEach: waitEach, __waitOwner: waitOwner, __dare: dare, __dared: dared });
