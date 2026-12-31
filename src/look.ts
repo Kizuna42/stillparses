@@ -1,5 +1,5 @@
 import { ask, askLater, clock, TooSlow } from './ask.ts';
-import { begin, isCopy, isMatched, isRaised, isStandIn, type Doubt } from './doubt.ts';
+import { begin, isCopy, isForgiven, isMatched, isRaised, isStandIn, type Doubt } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
@@ -118,7 +118,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const [written, steps] = [along(writer, place, payload), along(reader, place, payload)];
       // The writer only accepted this if a guess was right, or the reader rejects what may have been a wrong one.
       if (isDoubtful([writer, written], [reader, steps], issue.rule) || isAlong(writer, written, isJudged) || isAlong(reader, steps, isGuess)) continue;
-      if (isMistaken([writer, written], [reader, steps], place, payload)) continue;
+      if (isMistaken([writer, written], [reader, steps], place, payload) || isLetThrough([writer, written], issue.path)) continue;
       // The name of a field may come from a package, and be this one.
       if (steps.some(({ inner }, index) => inner && isMissing(inner) && place[index] !== STRANGER) || isUncertain(place.at(-1), at(payload, place), issue, written.at(-1), steps.at(-1))) continue;
       const path = general(place, steps).map((key, index) => {
@@ -479,6 +479,11 @@ function isDoubtful([model, steps]: Side, [other, others]: Side, culprit?: unkno
   // Everything further in passes as it is, too.
   if (models.slice(0, -1).some((one) => one && isAny(one, isMissing))) return true;
   return !isMatched(doubtsOf(models.at(-1)), doubtsOf(others.length ? others.at(-1)!.inner : other), culprit);
+}
+
+/** Whether a schema had something to say against a stand-in in this place, or in one that this is in, but left it out. */
+function isLetThrough([model, steps]: Side, path: PropertyKey[]): boolean {
+  return [model, ...steps.map(({ inner }) => inner)].some((one, index) => one && isAny(one, ({ schema }) => isForgiven(schema, path.slice(index))));
 }
 
 /** Whether a rule was left out for what is in this place. */

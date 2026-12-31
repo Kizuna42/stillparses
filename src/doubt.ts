@@ -251,11 +251,18 @@ function unread(value: unknown): unknown {
   return label === undefined ? value : standIn(label);
 }
 
-const lenient = new WeakSet<object>();
+/** Schemas that leave some issues out, the last look at a payload in which they did, and where, as a path from their value on. */
+const lenient = new WeakMap<object, { at: number; places: PropertyKey[][] }>();
+
+/** Whether a schema only accepts what is in this place because it left out an issue about it, or about something that this is in. */
+export function isForgiven(schema: object, path: PropertyKey[]): boolean {
+  const { at, places = [] } = lenient.get(schema) ?? {};
+  return at === look && places.some((place) => place.length <= path.length && place.every((key, index) => key === path[index]));
+}
 
 interface Issue {
   code?: string;
-  path?: PropertyKey[];
+  path?: PropertyKey[] | null;
   keys?: string[];
   /** What it is about. Only Zod 4 says that, and its path does not lead to an item of a Set. */
   input?: unknown;
@@ -273,7 +280,8 @@ export function acceptWithin(schema: Definition): void {
  */
 export function forgive(schema: Definition): void {
   if (!schema || isStandIn(schema) || lenient.has(schema)) return;
-  lenient.add(schema);
+  const forgiven = { at: -1, places: [] as PropertyKey[][] };
+  lenient.set(schema, forgiven);
   // Most values have none in them, and a union asks many options, so only an issue is a reason to look for one.
   if (schema._zod) {
     const { run } = schema._zod;
@@ -282,8 +290,8 @@ export function forgive(schema: Definition): void {
       const before = issues.length;
       const settle = (result: Payload) => {
         // The first ones are from what came before this schema. One that gives another payload does not have them.
-        const isLeft = pardon(result.issues, value, result.issues === issues ? before : 0);
-        if (isLeft) Object.assign(result, { value: unread(value), aborted: false });
+        const label = pardon(forgiven, result.issues, value, result.issues === issues ? before : 0);
+        if (label !== undefined) Object.assign(result, { value: standIn(label), aborted: false });
         return result;
       };
       const result = run(payload, context);
@@ -291,16 +299,19 @@ export function forgive(schema: Definition): void {
     };
   } else {
     const parse = schema._parse;
-    schema._parse = (input: { data: unknown; path: PropertyKey[]; parent: { common: { issues: Issue[] } } }) => {
+    schema._parse = (input: { data: unknown; path: PropertyKey[]; parent?: { common?: { issues: Issue[] } } }, ...more: unknown[]) => {
       const { data, path, parent } = input;
+      const { common } = parent ?? {};
+      // Versions before 3.14.1 keep their issues elsewhere, and the first ones are given the value on its own.
+      if (!common?.issues) return parse.call(schema, input, ...more);
       // Others may add theirs to the same list while this one waits.
       const issues: Issue[] = [];
       const settle = (result: unknown) => {
-        const isLeft = pardon(issues, data, 0, path.length);
-        parent.common.issues.push(...issues);
-        return isLeft ? { status: 'valid', value: unread(data) } : result;
+        const label = pardon(forgiven, issues, data, 0, path.length);
+        common.issues.push(...issues);
+        return label === undefined ? result : { status: 'valid', value: standIn(label) };
       };
-      const result = parse.call(schema, { data, path, parent: { ...parent, common: { ...parent.common, issues } } });
+      const result = parse.call(schema, { ...input, parent: { ...parent, common: { ...common, issues } } });
       return result instanceof Promise ? result.then(settle) : settle(result);
     };
   }
@@ -311,20 +322,25 @@ interface Payload {
   issues: Issue[];
 }
 
-/** Takes the issues out that may only be there because of a stand-in, from a position on. Says whether that was all there was against the value. */
-function pardon(issues: Issue[], value: unknown, from: number, depth = 0): boolean {
-  if (issues.length === from) return false;
-  const rest = issues.filter((issue, index) => index < from || !isUnsure(issue, value, depth));
-  if (rest.length === issues.length) return false;
-  for (const label of labelsWithin(value)) touch(label, true);
+/** Takes the issues out that may only be there because of a stand-in, from a position on. If there was nothing else against the value, it gives the label of one. */
+function pardon(forgiven: { at: number; places: PropertyKey[][] }, issues: Issue[], value: unknown, from: number, depth = 0): string | undefined {
+  if (issues.length === from) return undefined;
+  const [rest, open]: [Issue[], Issue[]] = [issues.slice(0, from), []];
+  for (const issue of issues.slice(from)) (isUnsure(issue, value, depth) ? open : rest).push(issue);
+  if (!open.length) return undefined;
+  if (forgiven.at !== look) Object.assign(forgiven, { at: look, places: [] });
+  forgiven.places.push(...open.map(({ path }) => (path ?? []).slice(depth)));
+  // A function in the schema may have made what the issue is about, and then it is not in the value.
+  const labels = [...labelsWithin([value, open.map(({ path, keys, input }) => [path, keys, input])])];
+  for (const label of labels) touch(label, true);
   issues.splice(0, issues.length, ...rest);
-  return rest.length === from;
+  return rest.length === from ? labels[0] : undefined;
 }
 
 /** Whether an issue may only be there because a value has a stand-in in it. "depth" is how much of its path leads to the value. */
-function isUnsure({ code, path = [], keys = [], input }: Issue, value: unknown, depth: number): boolean {
+function isUnsure({ code, path, keys = [], input }: Issue, value: unknown, depth: number): boolean {
   let here = value;
-  for (const key of path.length > depth ? placeOf(value, path.slice(depth)) : []) {
+  for (const key of path && path.length > depth ? placeOf(value, path.slice(depth)) : []) {
     // It may have this key as well, or the key may be another one.
     if (isStandIn(here) || hasStandIn(key) || (at(here, [key]) === undefined && isCopy(here))) return true;
     if (here instanceof Set) {
@@ -336,8 +352,8 @@ function isUnsure({ code, path = [], keys = [], input }: Issue, value: unknown, 
   }
   if (isStandIn(here) || isStandIn(input)) return true;
   if (code === 'unrecognized_keys') return keys.some(isStandIn);
-  // Nobody knows how many items there are if some of them come from a package. An issue about a key of a Map does not say which.
-  return /^(?:too_small|too_big|invalid_key|invalid_element)$/.test(code ?? '') && hasStandIn(input ?? here);
+  // Nobody knows how many items there are if some of them come from a package. An issue about a key of a Map does not say which, and two results only fit together if both are known.
+  return /^(?:too_small|too_big|invalid_key|invalid_element|invalid_intersection_types)$/.test(code ?? '') && hasStandIn(input ?? here);
 }
 
 /** Whether everything in a package that was not loaded has been copied into an object. Then it can have any other key as well. */
@@ -349,7 +365,7 @@ export function isCopy(value: unknown): boolean {
 export const isStandIn: Condition = (value) => standInLabel(value) !== undefined;
 
 /** The same for a list, an object, a Map or a Set with one in it. */
-const hasStandIn: Condition = (value) => labelWithin(value) !== undefined;
+export const hasStandIn: Condition = (value) => labelWithin(value) !== undefined;
 
 /** For a schema that has parts of which nobody knows what they are. */
 export const isAnything: Condition = () => true;

@@ -29,6 +29,14 @@ async function expect(older: unknown, newer: unknown, ...expected: Expected[]): 
   }
 }
 
+test('a union of a version of Zod 3 that asks its options in another way', () => {
+  const option: any = { _def: { typeName: 'ZodString' }, _parse: (...input: unknown[]) => input };
+  new Reader('3.8.2').read({ _def: { typeName: 'ZodUnion', options: [option] } } as unknown as Schema);
+  // First it was the context and the value. Later it was one object, in which the issues had another place.
+  assert.deepEqual(option._parse({ path: [] }, 'a', 'string'), [{ path: [] }, 'a', 'string']);
+  assert.deepEqual(option._parse({ data: 'a', path: [], parent: { issues: [] } }), [{ data: 'a', path: [], parent: { issues: [] } }]);
+});
+
 // What Zod 3 and Zod 4 have in common.
 for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] as [string, any][]) {
   test(version + ': the same definition is not run at all', async () => {
@@ -645,6 +653,43 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(piped([euro], z.any()), piped([euro], z.string()), ['rejected', '', '"a"']);
     await expect(piped({ all: [euro] }, z.object({})), piped({ all: [euro] }, z.object({}).strict()), ['rejected', 'all', '"a"']);
     await expect(piped([euro, 'aaaa'], z.array(z.string().max(9))), piped([yen, 'aaaa'], z.array(z.string().max(3))), ['rejected', '[]', '"a"']);
+  });
+
+  test(version + ': a value that was not loaded where a part of a schema fails', async () => {
+    const [{ euro }, { yen, all }]: any[] = [standIn('shop-kit'), standIn('shop-kit')];
+    const list = () => z.array(z.string());
+    // The two sides only fit together if both are known.
+    const both = (value: unknown) => z.object({ currency: z.string() }).or(z.object({ code: z.string() })).and(z.object({ digits: z.number() })).default(value);
+    // Zod turns anything into true, but nobody knows whether the real value would be.
+    const on = (value: unknown) => z.object({ on: z.coerce.boolean() }).default(value);
+    const rest = (value: unknown) => z.object({ currency: z.string().optional(), digits: z.number() }).default(value);
+    const pairs: [older: unknown, newer: unknown][] = [
+      [both({ currency: 'EUR', digits: 2 }), both({ currency: yen, digits: 2 })],
+      [on({ on: '' }), on({ on: yen })],
+      [rest({ currency: 'EUR', digits: 2 }), rest({ ...all, digits: 2 })],
+    ];
+    // Whether the package has a value that fits is not known, even if the one of the project does not.
+    const piped = (value: unknown, to: unknown) => z.string().transform(() => value).pipe(to);
+    for (const to of [() => list().min(2), () => z.array(z.string().max(2)), () => z.array(z.enum(['USD']))]) pairs.push([piped(['EUR'], to()), piped([yen], to())]);
+    pairs.push([piped({ all: ['EUR'] }, z.object({ all: list().min(2) }).or(z.number())), piped({ all: [yen] }, z.object({ all: list().min(2) }).or(z.number()))]);
+    pairs.push([z.object({ a: piped(['EUR'], list().min(2)).optional() }), z.object({ a: piped([yen], list().min(2)).optional() })]);
+    pairs.push([piped(new Map([['a', 'EUR']]), z.map(z.string(), z.string().max(2))), piped(new Map([['a', yen]]), z.map(z.string(), z.string().max(2)))]);
+    pairs.push([piped(new Set(['EUR']), z.set(z.string().max(2))), piped(new Set([yen]), z.set(z.string().max(2)))]);
+    if (z !== z3) {
+      // Here the function is a part of the schema, so the payload has no trace of the package.
+      const inside = (value: unknown) => (z.string() as any).transform(() => value).check((z as any).minLength(2));
+      pairs.push([z.object({ all: inside(['EUR']).catch(['a', 'b']) }), z.object({ all: inside([yen]).catch(['a', 'b']) })], [inside(['EUR']).or(z.number()), inside([yen]).or(z.number())]);
+    }
+    for (const [index, pair] of pairs.entries()) {
+      for (const [older, newer] of [pair, pair.toReversed()]) {
+        const { findings, missing } = await run(older, newer);
+        assert.deepEqual([findings, missing], [[], ['shop-kit']], String(index));
+      }
+    }
+    // A function can say anything about the path.
+    const odd = (most: number) => z.union([z.string().superRefine((text: string, context: any) => text.length > most && context.addIssue({ code: 'custom', message: 'too long', ...(z !== z3 && { path: null }) })), list()]);
+    assert.deepEqual((await run(z.object({ a: odd(5) }), z.object({ a: odd(3) }))).findings.map(({ reason, short }) => [reason, short]), [['too long', '{"a":"aaaa"}']]);
+    assert.deepEqual((await run(z.object({ a: odd(5) }).default({ a: [euro] }), z.object({ a: odd(3) }).default({ a: [yen] }))).missing, ['shop-kit']);
   });
 
   test(version + ': a very large default, and one that holds itself', { timeout: 60_000 }, async () => {
