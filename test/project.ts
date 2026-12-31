@@ -34,13 +34,10 @@ export function installZod(root: string): string {
   return root;
 }
 
-/** Installs version 3.25.76, which is made of the Zod 3 that comes with Zod 4. */
-export function installZod3(root: string): string {
-  cpSync(join(realpathSync(join(HOME, 'node_modules', 'zod')), 'v3'), join(root, 'node_modules', 'zod', 'v3'), { recursive: true });
-  return put({
-    'node_modules/zod/package.json': '{"name":"zod","version":"3.25.76","type":"module","exports":{".":"./index.js","./v3":"./v3/index.js"}}',
-    'node_modules/zod/index.js': "export * from './v3/index.js';\nexport { default } from './v3/index.js';\n",
-  }, root);
+/** Version 3.25.76, whose code also comes with version 4. */
+export function installZod3(root: string): void {
+  put({ 'package.json': '{"name":"zod","version":"3.25.76","type":"module","main":"index.js"}', 'index.js': "export * from './v3/index.js';\n" }, join(root, 'node_modules/zod'));
+  cpSync(join(HOME, 'node_modules/zod/v3'), join(root, 'node_modules/zod/v3'), { recursive: true });
 }
 
 export function git(root: string, ...args: string[]): void {

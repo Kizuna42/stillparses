@@ -22,10 +22,17 @@ export function troubles(checked: Checked[]): Trouble[] {
   const all = checked.flatMap(({ schema, through, upgraded, untouched, comparison: { findings, missing } }) => findings.map((finding): Trouble => ({ ...finding, schema, through, upgraded, untouched, missing: together(missing, finding), fields: [], also: [] })));
   // A change is easiest to understand in the file that has it, and in a short payload.
   all.sort((a, b) => +(a.through.length > 0) - +(b.through.length > 0) || a.short.length - b.short.length || (keyOf(a.schema) < keyOf(b.schema) ? -1 : 1));
+  // The message does not always say which values are gone, or which rule it comes from. If the rule is not known, all that several
+  // places have in common is what happens to this value.
+  const causeOf = ({ values, rule, there, path, reason }: Trouble) => {
+    // No data has undefined in a list or a record, so it is no difference that an optional field accepts it. An error is about all of the payload.
+    const gone = values.filter((value) => value !== 'undefined' || !/(?:\[\d*\]|\*)$/.test(path)).sort();
+    return JSON.stringify([gone, rule ?? { there: reason.startsWith('threw ') ? '' : there }]);
+  };
   // The same value has the same trouble in a field of the same name, usually because schemas share a part.
-  const shared = grouped(all, ({ kind, reason, path, there }) => [kind, reason, /[^.[\]]*(?:\[\]|\.\*)*$/.exec(path)![0], there]);
+  const shared = grouped(all, (one) => [one.kind, one.reason, /[^.[\]]*(?:\[\]|\.\*)*$/.exec(one.path)![0], one.there, causeOf(one)]);
   // Or it has it in several fields of a schema.
-  return grouped(shared, (one) => [one.kind, ...(isGeneral(one) ? [one.reason] : [one.reason.replace(/^(was dropped), is now .*/s, '$1'), one.reason.startsWith('was dropped') ? '' : one.there, keyOf(one.schema)])]);
+  return grouped(shared, (one) => [one.kind, causeOf(one), ...(isGeneral(one) ? [one.reason] : [one.reason.replace(/^(was dropped), is now .*/s, '$1'), one.reason.startsWith('was dropped') ? '' : one.there, keyOf(one.schema)])]);
 }
 
 /** What was left out for a finding. */
@@ -162,12 +169,13 @@ function entry(some: Trouble[]): string[] {
   const { schema, short: whole, through, missing } = some[0]!;
   const short = whole.length > LONGEST ? whole.slice(0, LONGEST) + '… (' + count(whole.length, 'character') + ', all of them in the output of --json)' : whole;
   const lines = ['  ' + bold(schema.name) + '  ' + dim(schema.file + ':' + schema.line), '    ' + short];
-  for (const { path, reason, values, fields, also } of some) {
+  for (const { kind, path, reason, values, rule, fields, also } of some) {
     lines.push('    ' + (path ? path + ': ' : '') + brief(reason));
     const others = values.slice(1).filter((value) => !value.includes('…'));
     if (others.length) lines.push(dim('    also ' + list(others, 4)));
-    if (fields.length) lines.push(dim('    the same for ' + list(fields, 5)));
-    if (also.length) lines.push(dim('    the same in ' + list(also.map((one) => (one.name === schema.name ? one.file : one.name)), 5)));
+    const same = rule === undefined ? 'also ' + kind : 'the same';
+    if (fields.length) lines.push(dim('    ' + same + ' for ' + list(fields, 5)));
+    if (also.length) lines.push(dim('    ' + same + ' in ' + list(also.map((one) => (one.name === schema.name ? one.file : one.name)), 5)));
   }
   if (through.length) lines.push(dim('    ' + schema.file.split('/').at(-1) + ' did not change, but ' + list(through, 2) + ' did'));
   if (missing.length) lines.push(dim('    leaving out rules that use ' + list(missing, 3)));
@@ -262,7 +270,9 @@ export function unchecked(report: Report, recorded = 0): string[] {
   if (report.unread.length) gaps.push('Files of a kind that is not read: ' + list(report.unread, 3));
   if (report.absent.length) gaps.push('Files that are not on the disk, as in a sparse checkout: ' + list(report.absent, 3));
   if (report.submodules.length) gaps.push('Submodules that changed, unless stillparses is run in there: ' + list(report.submodules, 3));
-  if (recorded && checked.length && !checked.some(({ comparison }) => comparison.recorded)) gaps.push('The recorded payloads, as the old version of no schema accepts any of them');
+  // If there was no time for all of them, the list of those schemas says so.
+  const isKnown = ({ comparison: { recorded, same, stopped } }: Checked) => recorded > 0 || (same && stopped);
+  if (recorded && checked.length && !checked.some(isKnown)) gaps.push('The recorded payloads, as no schema that was compared accepts any of them in the old version');
   const shipped = [...new Set([...zod.older, ...zod.newer].filter(({ installed }) => !installed).map(({ version }) => version))];
   if (shipped.length) gaps.push('Zod is not installed here, so this ran on the copy that comes with stillparses, version ' + shipped.join(' and '));
   return gaps;

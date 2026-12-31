@@ -16,6 +16,8 @@ export interface Tree {
   installed: string;
   /** A directory with a node_modules/zod to use instead of the installed one. */
   zod?: string;
+  /** The other version, for the Zod that is installed there if there is none around this one. */
+  lender?: Tree;
 }
 
 export interface Bundle {
@@ -210,6 +212,7 @@ function own(tree: Tree, path: string): string | undefined {
 
 function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, result: Bundle, libraries: Map<string, string>): Plugin {
   const workspace = new Workspace(tree);
+  const lending = tree.lender && new Workspace(tree.lender);
   const files = new Set(tree.files);
   const damaged = new Set([...result.unfit.keys()].map(packageAt));
   const known = new Map<string, Promise<OnResolveResult | undefined>>();
@@ -343,15 +346,27 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     return place;
   }
 
+  /** Where the other version may have a Zod for a directory. What is imported from outside of the root needs the same one as the rest. */
+  function lent(directory: string, { root }: Tree): string[] {
+    let place = join(root, relative(tree.root, directory));
+    while (!existsSync(place)) place = dirname(place);
+    return [place, root];
+  }
+
   async function zod(esbuild: PluginBuild, path: string, resolveDir: string): Promise<OnResolveResult> {
     const options = { kind: 'import-statement', pluginData: PASS } as const;
-    const places = tree.zod ? [tree.zod] : [mirrored(resolveDir), HERE];
+    const near = mirrored(resolveDir);
+    const others = tree.lender ? lent(resolveDir, tree.lender).filter((place) => place !== near) : [];
+    const places = tree.zod ? [tree.zod] : [near, ...others, HERE];
     for (const place of places) {
       // Without an installed Zod, a project that asks for version 3 gets the copy that version 4 carries.
       const three = place === HERE && path === 'zod' && workspace.wantsZod3(resolveDir);
       const found = await esbuild.resolve(three ? 'zod/v3' : path, { ...options, resolveDir: place });
       const name = found.path && version(found.path, three);
       if (!name) continue;
+      // If the versions ask for different ones, that is a part of what is compared.
+      const range = workspace.zodRange(resolveDir);
+      if (others.includes(place) && range !== lending!.zodRange(place) && !allows(range, name)) continue;
       if (place !== HERE || !result.zod.has(name)) result.zod.set(name, { version: name, installed: place !== HERE });
       if (!libraries.has(found.path)) libraries.set(found.path, 'zod' + libraries.size);
       const library = libraries.get(found.path)!;
@@ -632,11 +647,11 @@ class Workspace {
 
   /** Whether an installation would give the code in a directory version 3 of Zod. */
   wantsZod3(directory: string): boolean {
-    return isZod3(this.wanted(directory));
+    return isZod3(this.zodRange(directory));
   }
 
-  /** The range of versions that an installation would choose from for the code in a directory. */
-  wanted(directory: string): string {
+  /** The versions of Zod that the code in a directory asks for, or "any". */
+  zodRange(directory: string): string {
     return this.#zodRange(directory) || (this.#usual ??= this.#usualRange());
   }
 
@@ -729,7 +744,7 @@ export function zodRanges(tree: Tree): Map<string, string> {
 /** Tells which versions of Zod the package around a file asks for. */
 export function zodRangeFor(tree: Tree): (file: string) => string {
   const workspace = new Workspace(tree);
-  return (file) => workspace.wanted(dirname(join(tree.root, file)));
+  return (file) => workspace.zodRange(dirname(join(tree.root, file)));
 }
 
 /** The versions of Zod that a file runs on: those that it imports itself, or else, or with "all", also those of what it imports. */
@@ -763,6 +778,15 @@ export function rerouted(older: Tree, newer: Tree): (file: string, names: Iterab
 
 function isZod3(range: string): boolean {
   return range.split('||').every((one) => /^\D*3/.test(one));
+}
+
+/** Whether a range has room for the major version of an installed Zod. */
+function allows(range: string, version: string): boolean {
+  const major = parseInt(version);
+  return range.split('||').some((one) => {
+    const [, sign, first] = /^\s*(>=?)?\D*(\d+)/.exec(one) ?? [];
+    return !first || (sign ? major >= +first : major === +first);
+  });
 }
 
 /** Tells by patterns such as packages/* whether a directory belongs to a workspace. The last one that fits decides. */

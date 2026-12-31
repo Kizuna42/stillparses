@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { brief, git, installZod, installZod3, json, prefixed, put, repository, run, type Files } from './project.ts';
@@ -397,9 +397,13 @@ test('a workspace that has been installed and built', () => {
 test('a version of Zod in which two of its names lead to the same classes', () => {
   // This is how it is in 3.25. The Zod 4 in the other tests has classes of its own for each.
   const same = (root: string) => {
-    rmSync(join(root, 'node_modules/zod'), { recursive: true });
-    installZod3(root);
+    const zod = join(root, 'node_modules/zod');
+    const v3 = join(realpathSync(zod), 'v3');
+    rmSync(zod, { recursive: true });
+    cpSync(v3, join(zod, 'v3'), { recursive: true });
     put({
+      'node_modules/zod/package.json': '{"name":"zod","version":"3.25.76","type":"module","exports":{".":"./index.js","./v3":"./v3/index.js"}}',
+      'node_modules/zod/index.js': "export * from './v3/index.js';\nexport { default } from './v3/index.js';\n",
       // Like zod-to-json-schema, this one asks for zod/v3 whatever the project does.
       'node_modules/zod-to-words/package.json': '{"name":"zod-to-words","type":"module","main":"index.js"}',
       'node_modules/zod-to-words/index.js': "import { ZodFirstPartyTypeKind } from 'zod/v3';\nexport const wordFor = (schema) => (schema._def.typeName === ZodFirstPartyTypeKind.ZodObject ? 'object' : 'other');\n",
