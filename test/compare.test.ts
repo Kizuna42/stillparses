@@ -1753,6 +1753,9 @@ test('a pattern that takes ever longer for a text that it does not match', async
   // The old pattern is quick, but a text made for it is what the new one takes forever for: "/aaaa….json" with a space after it.
   const { findings: more } = await run(row(/^\/\w+\.json$/, 500, 9), row(path, 200, 5));
   assert.ok(['rejected n', 'rejected text'].every((one) => more.some(({ kind, path }) => kind + ' ' + path === one)));
+  // The same goes for a key of a record.
+  const files = (pattern: RegExp, n: number) => z.object({ files: z.record(z.string().regex(pattern).max(40), z.number()), n: z.number().max(n) });
+  assert.ok((await run(files(/^\/\w+\.json$/, 9), files(path, 5))).findings.some(({ kind, path }) => kind + ' ' + path === 'rejected n'));
 });
 
 test('a rule that does nothing but wait when a text is long', async () => {

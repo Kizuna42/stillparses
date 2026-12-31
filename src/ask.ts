@@ -169,7 +169,8 @@ function hasSuspect(value: unknown): boolean {
   return false;
 }
 
+/** With the keys, as those of a record have to pass a pattern as well. */
 function itemsOf(value: unknown): Iterable<unknown> {
   if (typeof value !== 'object' || value === null) return [];
-  return value instanceof Map ? [...value].flat() : Array.isArray(value) || value instanceof Set ? value : Object.values(value);
+  return value instanceof Map ? [...value].flat() : Array.isArray(value) || value instanceof Set ? value : [...Object.keys(value), ...Object.values(value)];
 }
