@@ -589,6 +589,41 @@ test('the exit code when a statement that a schema needs fails in one of the ver
   }
 });
 
+test('the exit code when a value that is worked out while a module loads needs several variables, and one more of them fails', () => {
+  const file = (name: string) => "import { readFileSync } from 'node:fs';\nexport const " + name + " = JSON.parse(readFileSync('words.json', 'utf8'));\n";
+  const plain = (name: string) => 'export const ' + name + " = 'root';\n";
+  const imports = "import { z } from 'zod';\nimport { page } from './page.ts';\nimport { words } from './words.ts';\n";
+  const rule = '\nexport const Name = z.string().refine((name) => !blocked && name);\n';
+  const outcome = (user: string, older: Files, newer: Files) => run(repository({ 'user.ts': user, 'page.ts': file('page'), ...older }, newer), '--base', 'main');
+  const one = { 'words.ts': plain('words') };
+  const both = { 'words.ts': file('words') };
+
+  const user = imports + "const blocked = [page, words].includes('root');" + rule;
+  const { code, out } = outcome(user, one, both);
+  assert.equal(code, 2, out);
+  assert.match(out, /\n {2}Rules that use page\.ts, where something failed \(.*\): Name\n {2}Rules that use words\.ts, where something failed \(.*\): Name\n/);
+  // Both can be in one file as well.
+  const together = user.replace(/import \{ page.*\n/, '').replace('{ words }', '{ page, words }');
+  const twice = file('page') + file('words').replace(/import.*\n/, '');
+  assert.equal(outcome(together, { 'words.ts': file('page') + plain('words') }, { 'words.ts': twice }).code, 2);
+  // Nothing is worse if both have always failed, or if the value does not need what fails now.
+  assert.equal(outcome(together, { 'words.ts': twice }, { 'words.ts': twice + 'export const more = 1;\n' }).code, 0);
+  assert.equal(outcome(user.replace('words]', "'words']").replace(rule, "\nexport const other = words === 'root';" + rule), one, both).code, 0);
+
+  // There are other ways to need two of them.
+  for (const [values, uses] of [
+    ["const blocked = page === 'x' || words === 'root';"],
+    ["let blocked = false;\nfunction find() { if (page === 'x' || words === 'root') blocked = true; }\nfind();"],
+    ["const blocked: string[] = [];\nif (page === 'x') blocked.push('a');\nif (words === 'root') blocked.push('b');", '!blocked.includes(name)'],
+    ["const blocked = await (async () => { const isPage = page === 'x'; return words === 'root' || isPage; })();"],
+    ["const isPage = page === 'x';\nconst blocked = words === 'root' && isPage;"],
+    ["const blocked = JSON.parse(page + words);"],
+  ]) {
+    const source = imports + values + (uses ? rule.replace('!blocked', uses) : rule);
+    assert.deepEqual([outcome(source, one, both).code, outcome(source, both, { 'words.ts': file('words') + 'export const more = 1;\n' }).code], [2, 0], values);
+  }
+});
+
 test('a commit without any code', () => {
   const root = repository({ 'README.md': '# app\n' }, {});
   git(root, 'rm', '-q', 'package.json');
