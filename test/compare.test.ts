@@ -1261,6 +1261,38 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     assert.deepEqual(findings.map(({ kind, reason }) => [kind, reason.replace(/\D+/, '')]), [['rejected', '12' + (version === 'Zod 3' ? ' character(s)' : ' characters')]]);
   });
 
+  test(version + ': text that is trimmed or gets another case, next to a limit or a pattern', async () => {
+    const text = z.string();
+    const kinds = async (older: unknown, newer: unknown) => (await run(older, newer)).findings.map(({ kind }) => kind);
+    await expect(text.min(8), text.trim().min(8), ['rejected', '', '"aaaaaaa "'], ['changed', '', '"aaaaaaaa "']);
+    await expect(text.trim().regex(/^\d{6}$/), text.regex(/^\d{6}$/), ['rejected', '', '" 000000"']);
+    await expect(text.length(3), text.length(3).toLowerCase(), ['changed', '', '"AAA"', /^"AAA" is now "aaa"$/]);
+    await expect(text.trim().max(50), text.max(50).trim(), ['rejected', '', '"a".repeat(50) + " "']);
+    await expect(text.min(1), text.trim().min(1), ['rejected', '', '" "'], ['changed', '', '" a "']);
+    const trimmed = (value: unknown) => (typeof value === 'string' ? value.trim() : value);
+    const forms: [unknown, unknown, Finding['kind']][] = [
+      [text.min(8).max(64), text.trim().min(8).max(64), 'rejected'],
+      [text.length(6), text.trim().length(6), 'rejected'],
+      [text.min(10), text.min(10).trim(), 'changed'],
+      [text.trim().min(8), text.min(8), 'changed'],
+      [text.trim().length(6), text.length(6), 'rejected'],
+      [text.trim().uuid(), text.uuid(), 'rejected'],
+      [text.trim().date(), text.date(), 'rejected'],
+      [text.trim().regex(/^\+[1-9]\d{1,14}$/), text.regex(/^\+[1-9]\d{1,14}$/), 'rejected'],
+      [text.length(2), text.length(2).toLowerCase(), 'changed'],
+      [text.min(30), text.min(30).toLowerCase(), 'changed'],
+      [text.length(3), text.length(3).toUpperCase(), 'changed'],
+      [text.toLowerCase().regex(/^[a-z]{2}-\d$/), text.regex(/^[a-z]{2}-\d$/), 'rejected'],
+      [text.toUpperCase().regex(/^[A-Z]{2}-\d$/), text.regex(/^[A-Z]{2}-\d$/), 'rejected'],
+      [text.trim().startsWith('sk_'), text.startsWith('sk_'), 'rejected'],
+      // The text has to be of some kind and of some length at once.
+      [text.regex(/^[\d ]+$/).min(12), text.trim().regex(/^[\d ]+$/).min(12), 'rejected'],
+      [text.trim().regex(/^\d+$/).min(12), text.regex(/^\d+$/).min(12), 'rejected'],
+      [z.preprocess(trimmed, text.regex(/^\d{6}$/)), text.regex(/^\d{6}$/), 'rejected'],
+    ];
+    for (const [index, [older, newer, kind]] of forms.entries()) assert.ok((await kinds(older, newer)).includes(kind), 'form ' + index);
+  });
+
   test(version + ': limits on text that can only grow in the middle, or in a pattern that looks ahead', async () => {
     const image = (most: number) => z.string().startsWith('https://').endsWith('.png').max(most);
     await expect(image(500), image(200), ['rejected', '', '"https://" + "a".repeat(189) + ".png"']);
@@ -1718,6 +1750,12 @@ test('a pattern that takes ever longer for a text that it does not match', async
   const path = /^\/(\w+\/?)+\.json$/;
   const { findings } = await run(row(path, 500, 9), row(path, 200, 5));
   assert.deepEqual(findings.map(({ kind, path }) => kind + ' ' + path).sort(), ['rejected n', 'rejected text']);
+  // The old pattern is quick, but a text made for it is what the new one takes forever for: "/aaaa….json" with a space after it.
+  const { findings: more } = await run(row(/^\/\w+\.json$/, 500, 9), row(path, 200, 5));
+  assert.ok(['rejected n', 'rejected text'].every((one) => more.some(({ kind, path }) => kind + ' ' + path === one)));
+  // The same goes for a key of a record.
+  const files = (pattern: RegExp, n: number) => z.object({ files: z.record(z.string().regex(pattern).max(40), z.number()), n: z.number().max(n) });
+  assert.ok((await run(files(/^\/\w+\.json$/, 9), files(path, 5))).findings.some(({ kind, path }) => kind + ' ' + path === 'rejected n'));
 });
 
 test('a rule that does nothing but wait when a text is long', async () => {
