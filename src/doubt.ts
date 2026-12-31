@@ -251,13 +251,31 @@ function unread(value: unknown): unknown {
   return label === undefined ? value : standIn(label);
 }
 
-/** Schemas that leave some issues out, the last look at a payload in which they did, and where, as a path from their value on. */
-const lenient = new WeakMap<object, { at: number; places: PropertyKey[][] }>();
+/** Schemas that leave out what they have to say against a stand-in. */
+const lenient = new WeakSet<object>();
 
-/** Whether a schema only accepts what is in this place because it left out an issue about it, or about something that this is in. */
-export function isForgiven(schema: object, path: PropertyKey[]): boolean {
-  const { at, places = [] } = lenient.get(schema) ?? {};
-  return at === look && places.some((place) => place.length <= path.length && place.every((key, index) => key === path[index]));
+/** How often something was let through although a schema would have had something to say against it. */
+let pardons = 0;
+
+/** Whether schemas say everything for now. */
+let isStrict = false;
+
+/** Whether a schema let something through while it was asked. The next question tells whether it would accept the value without that. */
+export function watchPardons(): () => boolean {
+  const before = pardons;
+  return () => pardons > before;
+}
+
+/** Asks a schema for all that it has to say, also against a stand-in. */
+export function strictly<T>(ask: () => T): T {
+  isStrict = true;
+  let result: T | undefined;
+  try {
+    result = ask();
+  } finally {
+    if (!(result instanceof Promise)) isStrict = false;
+  }
+  return result instanceof Promise ? (result.finally(() => (isStrict = false)) as T) : result;
 }
 
 interface Issue {
@@ -280,8 +298,7 @@ export function acceptWithin(schema: Definition): void {
  */
 export function forgive(schema: Definition): void {
   if (!schema || isStandIn(schema) || lenient.has(schema)) return;
-  const forgiven = { at: -1, places: [] as PropertyKey[][] };
-  lenient.set(schema, forgiven);
+  lenient.add(schema);
   // Most values have none in them, and a union asks many options, so only an issue is a reason to look for one.
   if (schema._zod) {
     const { run } = schema._zod;
@@ -290,7 +307,7 @@ export function forgive(schema: Definition): void {
       const before = issues.length;
       const settle = (result: Payload) => {
         // The first ones are from what came before this schema. One that gives another payload does not have them.
-        const label = pardon(forgiven, result.issues, value, result.issues === issues ? before : 0);
+        const label = pardon(result.issues, value, result.issues === issues ? before : 0);
         if (label !== undefined) Object.assign(result, { value: standIn(label), aborted: false });
         return result;
       };
@@ -308,7 +325,7 @@ export function forgive(schema: Definition): void {
       // Others may add theirs to the same list while this one waits.
       const issues: Issue[] = [];
       const settle = (result: unknown) => {
-        const label = pardon(forgiven, issues, data, 0, path.length);
+        const label = pardon(issues, data, 0, path.length);
         common.issues.push(...issues);
         return label === undefined ? result : { status: 'valid', value: standIn(label) };
       };
@@ -324,13 +341,12 @@ interface Payload {
 }
 
 /** Takes the issues out that may only be there because of a stand-in, from a position on. If there was nothing else against the value, it gives the label of one. */
-function pardon(forgiven: { at: number; places: PropertyKey[][] }, issues: Issue[], value: unknown, from: number, depth = 0): string | undefined {
-  if (issues.length === from) return undefined;
+function pardon(issues: Issue[], value: unknown, from: number, depth = 0): string | undefined {
+  if (isStrict || issues.length === from) return undefined;
   const [rest, open]: [Issue[], Issue[]] = [issues.slice(0, from), []];
   for (const issue of issues.slice(from)) (isUnsure(issue, value, depth) ? open : rest).push(issue);
   if (!open.length) return undefined;
-  if (forgiven.at !== look) Object.assign(forgiven, { at: look, places: [] });
-  forgiven.places.push(...open.map(({ path }) => (path ?? []).slice(depth)));
+  pardons++;
   // A function in the schema may have made what the issue is about, and then it is not in the value.
   const labels = [...labelsWithin([value, open.map(({ path, keys, input }) => [path, keys, input])])];
   for (const label of labels) touch(label, true);
@@ -366,7 +382,15 @@ export function isCopy(value: unknown): boolean {
 export const isStandIn: Condition = (value) => standInLabel(value) !== undefined;
 
 /** The same for a list, an object, a Map or a Set with one in it. */
-export const hasStandIn: Condition = (value) => labelWithin(value) !== undefined;
+const hasStandIn: Condition = (value) => labelWithin(value) !== undefined;
+
+/** The same for a schema that takes these as they are. It may not have, so this is only for as long as nobody asks for all that it has to say. */
+export const isUnread: Condition = (value) => {
+  if (isStandIn(value)) return true;
+  if (isStrict || !hasStandIn(value)) return false;
+  pardons++;
+  return true;
+};
 
 /** For a schema that has parts of which nobody knows what they are. */
 export const isAnything: Condition = () => true;

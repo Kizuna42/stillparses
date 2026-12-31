@@ -1,5 +1,5 @@
 import { ask, askLater, clock, TooSlow } from './ask.ts';
-import { begin, isCopy, isForgiven, isMatched, isRaised, isStandIn, type Doubt } from './doubt.ts';
+import { begin, isCopy, isMatched, isRaised, isStandIn, strictly, watchPardons, type Doubt } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
@@ -49,7 +49,8 @@ export interface Look {
   late?: true;
 }
 
-type Outcome = { ok: true; value: unknown; chance: boolean } | { ok: false; issues: Issue[]; late?: true };
+/** "unsure" says that a schema only accepts the payload because it left out what it has to say against a stand-in. */
+type Outcome = { ok: true; value: unknown; chance: boolean; unsure?: boolean } | { ok: false; issues: Issue[]; late?: true };
 
 export interface Conditions {
   /** Shows what depends on random numbers. */
@@ -83,7 +84,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
   if (!before.ok && !after.ok) return { accepted: false, notes, rejected: true };
   if (before.ok && after.ok) {
     const found = [...differences(before.value, after.value)].flatMap((one) => apart(one, older, payload)).filter((one) => isChange(one, older, payload));
-    if (!found.length || !(recorded || declares(older, payload))) return { accepted: true, both: true, notes };
+    if (!found.length || !(recorded || declares(older, payload))) return { accepted: !before.unsure, both: true, notes };
     for (const difference of found) {
       const steps = along(older, difference.path, payload);
       const path = general(difference.path, steps);
@@ -109,6 +110,8 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       });
     }
   } else if (before.ok !== after.ok) {
+    // The value of the package may break the same rule.
+    if ((before.ok && before.unsure) || (after.ok && after.unsure)) return { accepted: false, notes, rejected: true };
     const kind = before.ok ? 'rejected' : 'accepted';
     const [writer, reader] = before.ok ? [older, newer] : [newer, older];
     if (!recorded && !declares(writer, payload)) return { accepted: before.ok, notes };
@@ -118,7 +121,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const [written, steps] = [along(writer, place, payload), along(reader, place, payload)];
       // The writer only accepted this if a guess was right, or the reader rejects what may have been a wrong one.
       if (isDoubtful([writer, written], [reader, steps], issue.rule) || isAlong(writer, written, isJudged) || isAlong(reader, steps, isGuess)) continue;
-      if (isMistaken([writer, written], [reader, steps], place, payload) || isLetThrough([writer, written], issue.path)) continue;
+      if (isMistaken([writer, written], [reader, steps], place, payload)) continue;
       // The name of a field may come from a package, and be this one.
       if (steps.some(({ inner }, index) => inner && isMissing(inner) && place[index] !== STRANGER) || isUncertain(place.at(-1), at(payload, place), issue, written.at(-1), steps.at(-1))) continue;
       const path = general(place, steps).map((key, index) => {
@@ -149,7 +152,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       });
     }
   }
-  return { accepted: before.ok, ...(before.ok && after.ok && { both: true }), notes };
+  return { accepted: before.ok && !before.unsure, ...(before.ok && after.ok && { both: true }), notes };
 }
 
 /** Whether a schema makes undefined of a value. The key is gone then because of this value, and another one may stay. */
@@ -263,8 +266,10 @@ function runNow(schema: Schema, payload: unknown, seed: number, most?: number): 
     restart(seed);
     return copy(payload);
   };
+  const isPardoned = watchPardons();
   try {
-    return outcome(ask(schema, make, most));
+    const result = outcome(ask(schema, make, most));
+    return result.ok && isPardoned() ? { ...result, unsure: !acceptsNow(schema, make, most) } : result;
   } catch (error) {
     if (!isWaiting(error)) return threw(error);
     waits.add(schema);
@@ -272,12 +277,26 @@ function runNow(schema: Schema, payload: unknown, seed: number, most?: number): 
   }
 }
 
+/** Whether a schema accepts a payload if it leaves nothing out. */
+function acceptsNow(schema: Schema, make: () => unknown, most?: number): boolean {
+  try {
+    return strictly(() => ask(schema, make, most)).success;
+  } catch {
+    return false;
+  }
+}
+
 async function run(schema: Schema, payload: unknown, seed: number, most?: number): Promise<Outcome> {
   const now = runNow(schema, payload, seed, most);
   if (now) return now;
   restart(seed);
+  const isPardoned = watchPardons();
   try {
-    return outcome(await askLater(schema, copy(payload)));
+    const result = outcome(await askLater(schema, copy(payload)));
+    if (!result.ok || !isPardoned()) return result;
+    restart(seed);
+    const isAccepted = await strictly(() => askLater(schema, copy(payload))).then(({ success }) => success, () => false);
+    return { ...result, unsure: !isAccepted };
   } catch (error) {
     return threw(error);
   }
@@ -479,11 +498,6 @@ function isDoubtful([model, steps]: Side, [other, others]: Side, culprit?: unkno
   // Everything further in passes as it is, too.
   if (models.slice(0, -1).some((one) => one && isAny(one, isMissing))) return true;
   return !isMatched(doubtsOf(models.at(-1)), doubtsOf(others.length ? others.at(-1)!.inner : other), culprit);
-}
-
-/** Whether a schema had something to say against a stand-in in this place, or in one that this is in, but left it out. */
-function isLetThrough([model, steps]: Side, path: PropertyKey[]): boolean {
-  return [model, ...steps.map(({ inner }) => inner)].some((one, index) => one && isAny(one, ({ schema }) => isForgiven(schema, path.slice(index))));
 }
 
 /** Whether a rule was left out for what is in this place. */
