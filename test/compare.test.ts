@@ -236,7 +236,11 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
       (inner) => z.union([inner, text(inner)]),
       ...(z.codec ? [(inner: unknown) => z.codec(z.string(), inner, { decode: parse, encode: (value: unknown) => JSON.stringify(value) })] : []),
     ];
-    for (const place of places) await expect(place(row()), place(row(cc)));
+    const mail = (more = {}) => row(more).transform((one: { to: string; cc?: string }) => ({ to: one.cc ? one.cc + '!' : one.to }));
+    for (const place of places) {
+      await expect(place(row()), place(row(cc)));
+      await expect(place(mail()), place(mail(cc)));
+    }
     await expect(text(row()), text(row({ cc: z.string().default('a') })));
     // A text that may hold the same schema again has no end.
     const nested = (more: object): unknown => {
