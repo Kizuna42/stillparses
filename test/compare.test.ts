@@ -556,6 +556,30 @@ test('Zod 3 to 4: what the upgrade does to the same source', async () => {
   await expect(...both((z) => z.object({ a: z.string().optional() })));
 });
 
+test('a record that needs more than 50 keys', async () => {
+  const names = (length: number, start = 'c') => Array.from({ length }, (_, index) => start + index);
+  const written = (keys: string[], first: number) => JSON.stringify(Object.fromEntries(keys.map((key, index) => [key, index ? 1 : first])));
+  const codes = z.enum(names(160));
+  const all = written(names(160), 1);
+  const note = (most: number) => z.object({ base: codes, rates: z.record(codes, z.number()), note: z.string().max(most) });
+  await expect(note(100), note(50), ['rejected', 'note', '{"base":"c0","rates":' + all + ',"note":"a".repeat(51)}']);
+  const limited = (most: number) => z.object({ rates: z.record(codes, z.number().max(most)).optional() });
+  await expect(limited(100), limited(50), ['rejected', 'rates.*', '{"rates":' + written(names(160), 51) + '}']);
+  const either = (most: number) => z.record(z.union([codes, z.enum(names(60, 'd'))]), z.number().max(most));
+  await expect(either(100), either(50), ['rejected', '*', written([...names(160), ...names(60, 'd')], 51)]);
+
+  const { findings, stopped, hollow } = await run(z.record(z.enum(names(250)), z.number().max(100)), z.record(z.enum(names(250)), z.number().max(50)));
+  assert.deepEqual([findings.map(({ path }) => path), stopped, hollow], [['*'], false, false]);
+});
+
+test('a record that has a long list of keys but does not need them all', async () => {
+  const names = Array.from({ length: 1_000 }, (_, index) => 'c' + index) as [string, ...string[]];
+  for (const make of [(most: number) => z.partialRecord(z.enum(names), z.number().max(most)), (most: number) => z3.record(z3.enum(names), z3.number().max(most))]) {
+    const { findings, stopped } = await run(make(100), make(50));
+    assert.deepEqual([findings.map(({ payload }) => payload), stopped], [['{"c0":51}'], false]);
+  }
+});
+
 test('words that stand for yes and no', () => {
   const flag = (truthy: string[]) => z.object({ on: z.stringbool({ truthy, falsy: ['off'], case: 'sensitive' }) });
   return expect(flag(['on', 'yes']), flag(['on']), ['rejected', 'on', '{"on":"yes"}']);
