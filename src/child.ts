@@ -467,8 +467,9 @@ function prepare({ ZodType }: Record<string, any>): void {
       return this;
     };
   }
-  // This is how z.record() of Zod 3 tells a schema for the values from options. Zod 4 asks for a property.
-  if ('_parseSync' in ZodType.prototype) {
+  // This is how z.record() of Zod 3 tells a schema for the values from options. Zod 4 asks for a property. In Zod 3.25, "zod"
+  // and "zod/v3" have the same class, which is prepared already the second time. Every function inherits such a property.
+  if ('_parseSync' in ZodType.prototype && !Object.hasOwn(ZodType, Symbol.hasInstance)) {
     Object.defineProperty(ZodType, Symbol.hasInstance, {
       value(this: Function, value: unknown) {
         return (this === ZodType && typeof value === 'function' && standInLabel(value) !== undefined) || Function.prototype[Symbol.hasInstance].call(this, value);
