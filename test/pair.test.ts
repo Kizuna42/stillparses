@@ -40,6 +40,15 @@ test('moved to another file, if there is only one candidate', async () => {
   await check([named('a.ts', 'A'), named('a.ts', 'B'), named('b.ts', 'B')], [named('c.ts', 'A'), named('c.ts', 'B')], [[0, 0]], [1, 2], [1]);
 });
 
+test('moved to a file whose name only has another hash, if there are several builds', async () => {
+  const built = (one: string, two: string) => [named('dist/chunk-' + one + '.js', 'A'), named('dist/chunk-' + two + '.cjs', 'A')];
+  await check(built('B7RPS2XK', 'KQ3VW9TZ'), built('LM4NZ8YA', 'XE5TC2QD'), [[0, 0], [1, 1]]);
+  await check(built('B7RPS2XK', 'KQ3VW9TZ').slice(1), built('LM4NZ8YA', 'XE5TC2QD'), [[0, 1]], [], [0]);
+  // Two files of the same build leave a doubt, and so do names without a hash.
+  await check([...built('B7RPS2XK', 'KQ3VW9TZ'), named('dist/chunk-DA6HF3WR.js', 'A')], built('LM4NZ8YA', 'XE5TC2QD'), [[1, 1]], [0, 2], [0]);
+  await check(built('settings', 'settings'), built('accounts', 'accounts'), [], [0, 1], [0, 1]);
+});
+
 test('moved, with a name that is not its own', async () => {
   await check([named('a.ts', 'f.body', '1'), named('a.ts', 'g.body', '1')], [named('b.ts', 'f.body', '1'), named('b.ts', 'g.body', '2')], [[0, 0]], [1], [1]);
 });

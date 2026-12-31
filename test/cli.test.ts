@@ -76,6 +76,49 @@ test('two files, two directories, and two versions of a package', () => {
   assert.deepEqual(brief(json(packages, 'one', 'two')), ['rejected User dist/chunk.js:2 name {"name":"a"}']);
 });
 
+test('two directories with a package.json, of which the entry does not reach everything', () => {
+  const schema = (name: string, most: number) => "import { z } from 'zod';\nexport const " + name + ' = z.object({ name: z.string().max(' + most + ') });\n';
+  const compared = (older: Files, newer: Files) => {
+    const root = installZod(put({ ...prefixed('old', older), ...prefixed('new', newer) }));
+    return { ...run(root, 'old', 'new'), result: json(root, 'old', 'new') };
+  };
+
+  // Another script of the project. What is left out is listed as it is without a package.json.
+  const server = (most: number): Files => ({
+    'package.json': '{"name":"api","type":"module","scripts":{"start":"node index.js","worker":"node jobs/mail.js"}}',
+    'index.js': "import './routes/user.js';\n", 'routes/user.js': schema('User', 30), 'jobs/mail.js': schema('Mail', most), 'test/mail.js': schema('Sent', most), 'page.vue': schema('Page', most),
+  });
+  const scripts = compared(server(9), server(5));
+  assert.equal(scripts.code, 1, scripts.out);
+  assert.deepEqual(brief(scripts.result), ['rejected Mail jobs/mail.js:2 name {"name":"aaaaaa"}']);
+  assert.equal(scripts.result.compared, 2);
+  assert.deepEqual(scripts.result.notChecked, ['Tests and examples, unless --tests is given: test/mail.js', 'Files of a kind that is not read: page.vue']);
+
+  // A build that is older than its source, and one that is not.
+  const built = (source: number, build: number): Files => ({ 'package.json': '{"name":"api","type":"module","main":"dist/server.js"}', 'src/schemas/user.ts': schema('User', source), 'dist/server.js': schema('User', build) });
+  const stale = compared(built(9, 9), built(5, 9));
+  assert.equal(stale.code, 1, stale.out);
+  assert.deepEqual(brief(stale.result), ['rejected User src/schemas/user.ts:2 name {"name":"aaaaaa"}']);
+  const { out } = compared(built(9, 9), built(5, 5));
+  assert.deepEqual(out.split('\n\n').slice(1, -1).map((entry) => entry.split('\n').map((line) => line.trim())), [
+    ['User  dist/server.js:2', '{"name":"aaaaaa"}', 'name: Too big: expected string to have <=5 characters', 'the same in src/schemas/user.ts'],
+  ]);
+
+  // The entry of a project can be an example, and then it is not left out.
+  const example = (most: number): Files => ({ 'package.json': '{"type":"module","main":"example/index.js"}', 'example/index.js': schema('User', most) });
+  assert.deepEqual(compared(example(9), example(5)).result.notChecked, []);
+
+  // A package is often built twice, and each file that its modules share has a hash in its name.
+  const twice = (most: number, one: string, two: string): Files => ({
+    'package.json': '{"name":"x","type":"module","exports":{".":{"import":"./dist/index.js","require":"./dist/index.cjs"}}}',
+    ['dist/chunk-' + one + '.js']: schema('User', most), 'dist/index.js': "export { User } from './chunk-" + one + ".js';\n",
+    ['dist/chunk-' + two + '.cjs']: "const { z } = require('zod');\nconst User = z.object({ name: z.string().max(" + most + ') });\nexports.User = User;\n', 'dist/index.cjs': "exports.User = require('./chunk-" + two + ".cjs').User;\n",
+  });
+  const { code, result } = compared(twice(9, 'B7RPS2XK', 'KQ3VW9TZ'), twice(5, 'LM4NZ8YA', 'XE5TC2QD'));
+  assert.equal(code, 1);
+  assert.deepEqual([brief(result), result.notChecked], [['rejected User dist/chunk-LM4NZ8YA.js:2 name {"name":"aaaaaa"}', 'rejected User dist/chunk-XE5TC2QD.cjs:2 name {"name":"aaaaaa"}'], []]);
+});
+
 test('a copy outside of the project runs on the Zod of the project', () => {
   // Not the version that comes with stillparses, which reads this default in another way.
   const project = (files: Files, place = '.') => {
