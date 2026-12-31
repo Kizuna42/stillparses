@@ -124,7 +124,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     findings.push({
       kind: note.kind,
       path: visible(showPath(note.path)),
-      reason: visible(note.reason.replace(/\s+/g, ' ')),
+      reason: visible(note.kind === 'changed' ? note.reason : onOneLine(note.reason)),
       values: [...new Set([note.value, ...values])].filter((value) => value !== undefined).map(visible),
       there: show(note.there),
       payload: visible(show(payload)),
@@ -146,6 +146,11 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     rejected,
     beyond: [...payloads.beyond],
   };
+}
+
+/** Puts a message on one line. Other spaces stay, as they may be in a value that it quotes. */
+function onOneLine(message: string): string {
+  return message.replace(/[ \t\n\v\f\r\u2028\u2029]+/g, (space) => (/[^ ]/.test(space) ? ' ' : space));
 }
 
 /** Makes a payload smaller for as long as it still shows the same. */

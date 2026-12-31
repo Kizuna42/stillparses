@@ -20,7 +20,7 @@ export interface Changes {
 const [LINK, SUBMODULE] = ['120000', '160000'];
 
 /** Only these are needed to compile a schema. */
-const NEEDED = /\.(?:[cm]?[jt]sx?|json|vue|svelte|astro)$|(?:^|\/)(?:pnpm-workspace\.yaml|\.yarnrc\.yml)$/;
+const NEEDED = /\.(?:[cm]?[jt]sx?|jsonc?|vue|svelte|astro)$|(?:^|\/)(?:pnpm-workspace\.yaml|\.yarnrc\.yml)$/;
 
 export class Repository {
   readonly root: string;
