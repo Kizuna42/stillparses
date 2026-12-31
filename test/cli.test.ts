@@ -1048,6 +1048,62 @@ test('the result for other programs', () => {
   assert.deepEqual([b!.payload, b!.code], [{ n: 6 }, '{"n":6}']);
 });
 
+test('schemas that are made from another one, also from one of a package', () => {
+  const kit: Files = {
+    'node_modules/shop-kit/package.json': '{"name":"shop-kit","type":"module","main":"index.js"}',
+    'node_modules/shop-kit/index.js': `import { z } from 'zod';
+export const Email = z.string().min(3);
+export const limits = { max: (most) => ({ most }) };
+export const text = { default: (value) => ({ value }) };
+// Whoever asks a second time gets another answer.
+let count = 0;
+export const limiter = { check: () => ++count, pipe: () => ++count, count: () => count };
+`,
+  };
+  const example = (most: number) => `import { z } from 'zod';
+import { Email } from 'shop-kit';
+import { app } from './app.ts';
+const Item = z.object({ sku: z.string() });
+
+export const Recipients = Email.array().max(${most});
+app.post('/items', Item.array().max(${most}));
+`;
+  const app = 'export const app = { post: (path: string, ...rest: unknown[]) => rest };\n';
+  const more = (rule: string, most: number) => `import { z } from 'zod';
+import { app } from './app.ts';
+import { Email, limits, text, limiter } from 'shop-kit';
+export const Maybe = Email.${rule}();
+app.post('/refine', Email.refine((text) => text.length < ${most}));
+app.post('/transform', Email.transform((text) => text + ${most}));
+app.post('/default', Email.default('${'a'.repeat(most)}'));
+app.post('/and', z.object({ id: z.string() }), Email.or(
+  z.number().max(${most}),
+));
+export const size = limits.max(${most});
+export const start = text.default('a');
+app.post('/limits', limits.max(${most}), text.default('a'));
+export const range = (most: number) => limits.max(most);
+app.post('/queue', limiter.pipe(app), limiter.check(app));
+export const Count = z.number().max(limiter.count() + ${most});
+`;
+  for (const zod3 of [false, true]) {
+    const root = repository({ 'app.ts': app, 'a.ts': example(100), 'b.ts': more('optional', 9) }, { 'a.ts': example(10), 'b.ts': more('nullable', 5) });
+    if (zod3) {
+      rmSync(join(root, 'node_modules/zod'));
+      installZod3(root);
+    }
+    const without = json(root, '--base', 'main', '--only', 'a.ts');
+    assert.deepEqual(brief(without), ['rejected post("/items") a.ts:7  Array(11).fill({"sku":"a"})']);
+    assert.deepEqual(without.notChecked, ['Schemas from shop-kit, which is not installed: Recipients']);
+    put(kit, root);
+    const { findings, notChecked } = json(root, '--base', 'main');
+    assert.deepEqual([...new Set(findings.map(({ schema }) => schema))].sort(), ['Count', 'Maybe', 'Recipients', 'post("/and")', 'post("/default")', 'post("/items")', 'post("/refine")', 'post("/transform")']);
+    // Both have been asked once, by the module itself.
+    assert.equal(findings.find(({ schema }) => schema === 'Count')!.code, '8');
+    assert.deepEqual(notChecked, []);
+  }
+});
+
 test('schemas for tables, when what makes them is not installed', () => {
   const table = (length: number) => "import { pgTable, varchar } from 'drizzle-orm/pg-core';\nimport { createInsertSchema } from 'drizzle-zod';\nimport { Hono } from 'hono';\nimport { validator } from 'hono/validator';\nexport const users = pgTable('users', { name: varchar({ length: " + length + " }) });\nexport const insertUser = createInsertSchema(users).omit({ id: true });\nexport const app = new Hono().put('/', validator('json', createInsertSchema(users).partial()));\n";
   assert.deepEqual(json(repository({ 'a.ts': table(120) }, { 'a.ts': table(60) }), '--base', 'main').notChecked, ['Schemas from drizzle-zod, which is not installed: insertUser, app.put("/").validator("json")']);

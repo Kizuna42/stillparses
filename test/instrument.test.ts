@@ -284,6 +284,53 @@ test('schemas made from other schemas', async () => {
   assert.deepEqual(entries.map(([, , text]) => text), ['User.omit({ id: true })', 'list.pick(1)']);
 });
 
+test('schemas made from other schemas with a method that other things have as well', async () => {
+  const head = "import { z } from 'zod';\nimport { Email, User, limits, queue, limiter } from 'shop-kit';\nimport * as kit from 'shop-kit';\nconst { Sku } = require('shop-kit');\nconst Item = z.object({ sku: z.string() });\n";
+  const own = async (line: string) => (await read(head + line + '\n')).entries.filter(([, at]) => at > 5).map(([name, , text]) => [name, text]);
+  for (const text of [
+    'Email.array().max(100)', 'Email.refine((text) => text !== "x")', 'Email.refine(isFine)', 'Email.transform((text) => text.length)', 'Email.default("a")', 'Email.max(9)', 'Email.max(9).nullish()',
+    'Email.or(z.number())', 'Email.and(User)', 'Email.catch("a")', 'Email.trim()', 'Sku.max(9)', 'kit.Email.max(9)', 'User.shape.name.max(9)', 'Item.array().max(100)', 'Item.and(z.object({ id: z.string() }))',
+  ]) assert.deepEqual((await own(`app.post('/items', ${text});`))[0], ['post("/items")', text]);
+  assert.deepEqual(await own('export const f = (input: unknown) => Item.array().max(9).parse(input);'), [['f', 'Item.array().max(9)']]);
+  // A variable is handed over anyway, and so is what is exported without a name.
+  assert.deepEqual(await own('export const Emails = Email.array().max(9);'), [['Emails', 'Emails']]);
+  assert.deepEqual(await own('export default Email.array().max(9);'), [['default', '__stillparses_itself.default']]);
+  // These cannot be meant for a schema.
+  for (const text of ['Email.array("photos")', 'limits.max([1, 2])', 'limits.max(list, (one) => one.size)', 'queue.pipe("a")', 'limiter.check("a")', 'limits.or("a", "b")', 'Math.max(1, 2)', 'unknown.max(9)', 'Email.parse("a").trim()']) assert.deepEqual(await own(`run(${text});`), [], text);
+  // This is another "Email", and this schema depends on what is around it.
+  assert.deepEqual(await read(head + 'export function f(Email: string) { return Email.trim(); }\n').then(({ local, entries }) => [local, entries.length]), [[], 1]);
+});
+
+/** What instrument() says about each schema apart from its name. */
+async function told(source: string): Promise<{ name: string; likely: boolean; base?: string; within: string[] }[]> {
+  const result = await instrument(source, 'src/module.ts', 'src/module.ts');
+  let handed: Entry[] = [];
+  new Function('globalThis', result.slice(0, -source.length).replace(/^import .*?;/, ''))({ __stillparses: (_: string, entries: Entry[]) => (handed = entries) });
+  return handed.map(([name, , , likely, , , , base, within = []]) => ({ name, likely, base: base && String(base), within: within.map(String) }));
+}
+
+test('what has to be a schema for a copy to be made, and what must not be one', async () => {
+  const source = "import { z } from 'zod'; import { Email, User } from './user'; app.post('/', Email.max(9)); app.put('/', User.shape.name.or(z.string())); app.patch('/', z.string().max(9), User.omit({ id: true }));";
+  assert.deepEqual((await told(source)).map(({ name, base, within }) => [name, base, within]), [
+    ['post("/")', '() => (Email)', []],
+    ['put("/")', '() => (User.shape.name)', []],
+    // If the name is one of a schema, this is a part of what comes before it.
+    ['put("/").or', undefined, ['() => (User.shape.name)']],
+    ['patch("/")', undefined, []],
+    ['patch("/")', undefined, []],
+  ]);
+  // What a function does with a schema of its own is another matter.
+  const code = "import { z } from 'zod'; import { User } from './user'; app.post('/', User.transform((user) => z.string().max(9).parse(user.name)));";
+  assert.deepEqual((await told(code)).map(({ base, within }) => [base, within]), [['() => (User)', []], [undefined, []]]);
+});
+
+test('variables that look like a schema because of what they are made from', async () => {
+  const likely = async (text: string) => (await told("import { z } from 'zod'; import { Email, User, Other, limits } from 'shop-kit'; import * as kit from 'shop-kit'; import _ from 'lodash'; import { gt } from 'semver'; const Local = z.string(); const made = new Limits(); export const it = " + text + ';')).find(({ name }) => name === 'it')?.likely;
+  for (const text of ['Email.optional()', 'Email.nullable()', 'Email.array().max(9)', 'Email.max(9)', 'Email.transform((text) => text.length)', 'Email.max(9).nullish()', 'Email.catch("a")', 'Email.trim().max(9)', 'Email.describe("To").max(9)', 'Email.pipe(Other)', 'Email.pipe(z.string())', 'User.partial().refine(isFine)', 'User.extend({ to: Email })', 'User.merge(Other)', 'kit.Email.max(9)', 'Local.max(9)']) assert.equal(await likely(text), true, text);
+  // A stand-in takes the place of the package at first, so all that there is to go by is the source.
+  for (const text of ['_.max(list)', '_.merge(one)', '_.pick(one, ["a"])', 'kit.max(9)', 'User.extend({ name: "a", run() {} })', 'Email.optional(Other)', 'made.max(9)', 'limits.get("a").max(9)', 'limits.catch(() => {})', 'limits.includes("a")', 'limits.trim()', 'limits.step("one")', 'limits.meta({ route: "/" })', 'limits.meta({ route: "/" }).input(z)', '_.partial()', 'limits.name.toLowerCase().startsWith("a")', 'limits.pipe(map(run))', 'limits.duration(150)']) assert.equal(await likely(text), false, text);
+});
+
 test('syntax that a JavaScript parser alone would not take', async () => {
   assert.deepEqual(await names("import { z } from 'zod'; enum Role { Admin = 'admin' } @Injectable() export class A { @Body() body = z.nativeEnum(Role); }"), ['Role', 'A.body']);
   assert.deepEqual(await names("import { z } from 'zod'; export const Form = () => <form onSubmit={() => z.string().parse('')} />;", 'form.tsx'), ['Form.onSubmit']);
