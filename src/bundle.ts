@@ -474,6 +474,11 @@ export function isFile(path: string): boolean {
   return existsSync(path) && statSync(path).isFile();
 }
 
+/** Whether a relative path leads out of where it starts. On Windows, the way to another drive is an absolute path. */
+function isOutside(way: string): boolean {
+  return /^\.\.(?:[\\/]|$)/.test(way) || isAbsolute(way);
+}
+
 interface Manifest {
   name?: string;
   exports?: unknown;
@@ -482,6 +487,7 @@ interface Manifest {
   module?: string;
   main?: string;
   types?: string;
+  tsconfig?: string;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
@@ -634,7 +640,7 @@ class Workspace {
 
   /** Where the tsconfig.json around a directory looks for a name, in this order, and where those that it refers to do. See alias(). */
   aliased(name: string, directory: string): [string[], string[]] {
-    if (!this.#routes.has(directory)) this.#routes.set(directory, this.#routesOf(directory, true));
+    if (!this.#routes.has(directory)) this.#routes.set(directory, this.#routesOf(directory));
     const { main, others } = this.#routes.get(directory)!;
     const places = main ? [...(main.targets(name)[0] ?? []), ...(main.base ? [join(main.base, name)] : [])] : [];
     // esbuild takes no declarations for code either.
@@ -643,21 +649,21 @@ class Workspace {
   }
 
   /** The tsconfig.json around a directory, and those that it refers to. */
-  #routesOf(directory: string, withPackages: boolean): Routes {
+  #routesOf(directory: string): Routes {
     for (let here = directory; here.startsWith(this.#root); here = dirname(here)) {
       const file = ['tsconfig.json', 'jsconfig.json'].map((name) => join(here, name)).find((path) => this.#read(path));
       if (!file) continue;
       const others = [this.#read<Config>(file)?.references ?? []].flat().filter((one) => typeof one?.path === 'string');
-      return { main: this.#aliases(file, withPackages), others: others.map(({ path }) => this.#aliases(join(here, path, path.endsWith('.json') ? '' : 'tsconfig.json'), withPackages)) };
+      return { main: this.#aliases(file), others: others.map(({ path }) => this.#aliases(join(here, path, path.endsWith('.json') ? '' : 'tsconfig.json'))) };
     }
     return { others: [] };
   }
 
   /** Where a configuration file looks for a name: in the directory for all of them, and in those of each pattern that fits, the best one first. */
-  #aliases(file: string, withPackages = false): Route {
-    const { files, baseUrl, paths } = this.#config(file, withPackages);
+  #aliases(file: string): Route {
+    const { files, baseUrl, paths } = this.#config(file);
     // What this stands for is the directory of the file that extends the others.
-    const at = (directory: string, path: string) => resolve(directory, path.replace(/^\$\{configDir\}/, () => dirname(file)));
+    const at = (directory: string, path: string) => this.#here(resolve(directory, path.replace(/^\$\{configDir\}/, () => dirname(file))));
     const base = baseUrl && at(...baseUrl);
     const all = Object.entries(paths?.[1] ?? {}).map(([pattern, targets]) => [pattern, [targets].flat().filter((one) => typeof one === 'string').map((one) => at(base ?? paths![0], one))] as const);
     const rank = (pattern: string) => (pattern.includes('*') ? pattern.indexOf('*') : Infinity);
@@ -676,46 +682,68 @@ class Workspace {
     const imports = Object.entries(around?.manifest.imports ?? {}).map(([pattern, target]) => [pattern, JSON.stringify([this.#name(around!.directory), target])] as const);
     const manifest: Settings = { files: around ? [this.#name(join(around.directory, 'package.json'))] : [], whole: JSON.stringify(imports), leads: (name) => imports.filter(([pattern]) => matching(pattern, name)).sort().join() };
 
-    const { main, others } = this.#routesOf(place, false);
+    const { main, others } = this.#routesOf(place);
     if (!main) return [manifest, { files: [], whole: '', leads: () => '' }];
     const leads = (name: string) => [...(main.targets(name)[0] ?? []), ...(main.base ? [join(main.base, name)] : []), '', ...others.flatMap(({ targets }) => targets(name).flat())].filter((path) => !path || this.#has(path)).map((path) => path && this.#name(path)).join('\n');
     return [manifest, { files: [main, ...others].flatMap(({ files }) => files), whole: JSON.stringify([main, ...others].map(({ whole }) => whole)), leads }];
   }
 
-  /** What a configuration file says, together with those that it extends. Those in a package are left out unless they are asked for. The last one counts. */
-  #config(file: string, withPackages: boolean, extending: string[] = []): Aliases {
+  /** What a configuration file says, together with those that it extends. The last one counts. */
+  #config(file: string, extending: string[] = []): Aliases {
     const [directory, config] = [dirname(file), this.#read<Config>(this.#present(file))];
-    const found: Aliases = { files: [this.#name(file)] };
+    const all: Aliases = { files: [this.#name(file)] };
     for (const one of [config?.extends ?? []].flat()) {
       if (typeof one !== 'string') continue;
-      const other = !one.startsWith('.') ? withPackages && this.#packaged(one, directory) : [one, one + '.json', one + '/tsconfig.json'].map((path) => join(directory, path)).find((path) => isFile(this.#present(path)));
+      const paths = one.startsWith('.') ? [one, one + '.json', one + '/tsconfig.json'].map((path) => [join(directory, path)]) : this.#packaged(one, directory);
+      const [found, ...pointing] = paths.find(([path]) => isFile(this.#present(path!))) ?? [];
+      const other = found && !one.startsWith('.') ? this.#unlinked(found) : found;
       if (!other || other === file || extending.includes(other)) continue;
-      const { files, ...rest } = this.#config(other, withPackages, [...extending, file]);
-      found.files.push(...files);
-      Object.assign(found, rest);
+      const { files, ...rest } = this.#config(other, [...extending, file]);
+      all.files.push(...files, ...pointing.map((path) => this.#name(path)));
+      Object.assign(all, rest);
     }
     const { baseUrl, paths } = config?.compilerOptions ?? {};
-    if (typeof baseUrl === 'string') found.baseUrl = [directory, baseUrl];
-    if (paths) found.paths = [directory, paths];
-    return found;
+    if (typeof baseUrl === 'string') all.baseUrl = [directory, baseUrl];
+    if (paths) all.paths = [directory, paths];
+    return all;
   }
 
-  /** The configuration file in a package that a path such as @acme/tsconfig/base.json stands for. */
-  #packaged(path: string, directory: string): string | undefined {
+  /**
+   * The configuration files that a path such as @acme/tsconfig/base.json can mean, in the order in which esbuild looks for
+   * them. If only the package.json leads to one, the path of that comes with it.
+   */
+  #packaged(path: string, directory: string): string[][] {
     const name = packageOf(path);
-    const sub = path.slice(name.length + 1);
-    for (let here = directory; ; here = dirname(here)) {
-      const place = join(here, 'node_modules', name);
-      if (existsSync(place)) {
-        const targets = [...exported(this.#read(join(place, 'package.json'))?.exports, sub ? './' + sub : '.'), sub];
-        const file = targets.flatMap((one) => [one, one + '.json', one + '/tsconfig.json']).map((one) => join(place, one)).find(isFile);
-        if (!file) return undefined;
-        // Its paths are meant from where it really is.
-        const [real, inside] = [realpathSync.native(file), relative(realpathSync.native(this.#root), realpathSync.native(file))];
-        return inside.startsWith('..') || isAbsolute(inside) ? real : join(this.#root, inside);
-      }
-      if (here === dirname(here)) return undefined;
-    }
+    const inside = path.slice(name.length + 1);
+    const places: string[] = [];
+    // What is around the project is not the same for both versions. What is around a package from somewhere else is.
+    const isEnd = (here: string) => (directory.startsWith(this.#root) ? !here.startsWith(this.#root) : here === dirname(here));
+    for (let here = directory; !isEnd(here); here = dirname(here)) places.push(this.#unlinked(join(here, 'node_modules', name)));
+    // Without an installation it can still be a package of the workspace.
+    const own = this.#packages.get(name);
+    if (own) places.push(own.directory);
+    return places.flatMap((place) => {
+      const file = join(place, 'package.json');
+      const manifest = this.#read(this.#present(file));
+      const usual = (inside ? [inside + '/tsconfig.json', inside, inside + '.json'] : ['tsconfig.json']).map((one) => join(place, one));
+      const named = [...exported(manifest?.exports, inside ? './' + inside : '.'), ...(!inside && typeof manifest?.tsconfig === 'string' ? [manifest.tsconfig] : [])].map((one) => join(place, one));
+      return [...named.map((one) => (usual.includes(one) ? [one] : [one, file])), ...usual.map((one) => [one])];
+    });
+  }
+
+  /** Where a package, or a file in one, really is. An installed package gets the same place in both versions, although only the working tree has it. */
+  #unlinked(path: string): string {
+    const found = [path, this.#present(path)].find((one) => existsSync(one));
+    if (!found) return path;
+    return this.#here(realpathSync.native(found));
+  }
+
+  /** The place that something in the working tree has in this version. What is in neither of the two stays where it is. */
+  #here(path: string): string {
+    if (path.startsWith(this.#root + sep)) return path;
+    const ways = [this.#root, this.#tree.installed].map((root) => relative(realpathSync.native(root), path));
+    const way = ways.find((one) => !isOutside(one));
+    return way === undefined ? path : join(this.#root, way);
   }
 
   /** Where to read a file. One that a tool has generated is often not under version control, and only there in the working tree. */
@@ -732,8 +760,10 @@ class Workspace {
     });
   }
 
+  /** The same in both versions, also for what is outside of the project. */
   #name(path: string): string {
-    return relative(this.#root, path).split(sep).join('/');
+    const way = relative(this.#root, path);
+    return (isOutside(way) ? path : way).split(sep).join('/');
   }
 
   /** Whether an installation would give the code in a directory version 3 of Zod. */
