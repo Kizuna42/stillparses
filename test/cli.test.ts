@@ -374,6 +374,24 @@ test('aliases that a tsconfig.json gets from a package or from a file that git i
   assert.deepEqual(readdirSync(join(linked, 'shared')), ['a.ts']);
 });
 
+test('a package of the workspace that only an installation leads to', () => {
+  const schema = (name: string, from: string) => "import { z } from 'zod';\nimport { " + name + " } from '" + from + "';\nexport const Name = z.string().max(" + name + ');\n';
+  const source = (most: number) => 'export const most = ' + most + ';\n';
+  const root = repository({
+    // JSON, and a package that is linked under another name than its own.
+    'data.ts': schema('most', '@acme/data/limits.json'), 'packages/data/package.json': '{"name":"@acme/data"}', 'packages/data/limits.json': '{"most":9}',
+    'alias.ts': schema('most', '@acme/alias/limits'), 'packages/other/package.json': '{"name":"other"}', 'packages/other/limits.ts': source(9),
+  }, { 'packages/data/limits.json': '{"most":5}', 'packages/other/limits.ts': source(5) });
+  mkdirSync(join(root, 'node_modules/@acme'));
+  for (const [name, directory] of [['data', 'data'], ['alias', 'other']] as const) symlinkSync(join(realpathSync.native(root), 'packages', directory), join(root, 'node_modules/@acme', name), 'junction');
+  const found = (...args: string[]) => json(root, ...args).findings.map(({ file, code, through }) => [file, code, ...through].join(' ')).sort();
+  const expected = ['alias.ts "aaaaaa" packages/other/limits.ts', 'data.ts "aaaaaa" packages/data/limits.json'];
+  assert.deepEqual(found('--base', 'main'), expected);
+  git(root, 'commit', '-qam', 'two');
+  put({ 'packages/data/limits.json': '{"most":7}', 'packages/other/limits.ts': source(7) }, root);
+  assert.deepEqual(found('main..change'), expected);
+});
+
 test('the result for other programs', () => {
   const source = (rule: string) => "import { z } from 'zod';\nexport const a = z.object({ at: z.date(), text: z.string()" + rule + " });\nexport const b = z.object({ n: z.number()" + rule + ' });\n';
   const root = installZod(put({ 'old.ts': source(''), 'new.ts': source('.max(5)') }));
