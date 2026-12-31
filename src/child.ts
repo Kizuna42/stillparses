@@ -2,7 +2,7 @@
  * Runs in a process of its own, without the environment of the parent: it loads the modules of both versions and compares
  * their schemas. See run.ts for the other side.
  */
-import { install, restart } from './steady.ts';
+import { install, whileLoading } from './steady.ts';
 
 install();
 
@@ -394,8 +394,7 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
       continue;
     }
     void tell({ type: 'loading', file });
-    restart();
-    const done = start(modules[file]!).then(() => {}, (error) => void failed.set(file, reasonOf(error)));
+    const done = whileLoading(() => start(modules[file]!)).then(() => {}, (error) => void failed.set(file, reasonOf(error)));
     // A script that waits for something, say for a server, does not hold up the others.
     if (!(await settles(done, 100))) late.set(file, done);
   }
@@ -425,7 +424,7 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
         Object.assign(part, 'schema' in part ? { line, hash, code } : { line, id: hash });
         continue;
       }
-      const [known, unknown] = collect({ file, name, line, hash, own, code }, likely, () => get() ?? (unfinished.has(file) ? standIn(file) : undefined));
+      const [known, unknown] = whileLoading(() => collect({ file, name, line, hash, own, code }, likely, () => get() ?? (unfinished.has(file) ? standIn(file) : undefined)));
       schemas.push(...known);
       foreign.push(...unknown);
       for (const one of [...known, ...unknown.map(({ schema }) => schema)]) if (one.name !== name) parts.set(one.name, one);
