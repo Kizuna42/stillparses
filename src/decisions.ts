@@ -56,6 +56,11 @@ export function decider(): string | undefined {
   return current().all;
 }
 
+/** The same without the parts that are done. What was asked in there is not why another one fails. */
+export function undecided(): string | undefined {
+  return together(current().parts)?.label;
+}
+
 function note(label: string, isGuess: boolean, isName = false): void {
   touch(label, isGuess);
   credit(current(), label, isName);
@@ -116,6 +121,8 @@ function guess(label: string, value: any): unknown {
   if (own !== undefined) {
     label = both(own, label);
     if (label === own) return value;
+    // Such a text stays one, as there is more in it that counts. What it is up to as well comes after that.
+    if (typeof value === 'string') return value + textOf(label.slice(own.length + 1), true);
     value = actual(value);
   }
   let from = packages.get(label);

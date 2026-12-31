@@ -245,9 +245,14 @@ export function mentioned(message: string): string[] {
   return Array.from(message.matchAll(/\(something from (.+?)\)/g), ([, label]) => label!);
 }
 
+let latest: { text: string; label: string | undefined } = { text: '', label: undefined };
+
 /** The label of a text that code may have written. A longer one takes too long to look at each time. */
 export function labelIn(text: string): string | undefined {
-  return text.length > TEXT.length && text.length < 10_000 && text.includes(TEXT) ? standInLabel(text) : undefined;
+  if (text.length <= TEXT.length || text.length >= 10_000 || !text.includes(TEXT)) return undefined;
+  // A loop often asks for the same one.
+  if (text !== latest.text) latest = { text, label: standInLabel(text) };
+  return latest.label;
 }
 
 /** The labels of all that a value stands for, one by one. */
@@ -257,9 +262,9 @@ export function standInLabels(value: unknown): string[] {
 }
 
 function labelInText(text: string): string | undefined {
-  let label: string | undefined;
-  if (text.includes(TEXT)) for (const [, one] of text.matchAll(new RegExp(IN_TEXT, 'g'))) label = both(label, one!);
-  return label;
+  if (!text.includes(TEXT)) return undefined;
+  const all = new Set(Array.from(text.matchAll(new RegExp(IN_TEXT, 'g')), ([, one]) => one!));
+  return all.size ? [...all].join(AND) : undefined;
 }
 
 /** The source of a pattern has a backslash in front of each slash, and the project may have put more of them there. */

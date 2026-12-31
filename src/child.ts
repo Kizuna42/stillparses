@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import type { Comparison } from './compare.ts';
 import { compare, count } from './compare.ts';
 import { constants, toTry, type Constants } from './constants.ts';
-import { actual, apart, decider, end as endLoading, made } from './decisions.ts';
+import { actual, apart, decider, end as endLoading, made, undecided } from './decisions.ts';
 import type { Entry, Line } from './instrument.ts';
 import { isSchema, Reader, zodOf, type Issue, type Schema } from './model.ts';
 import { start } from './modules.ts';
@@ -378,8 +378,8 @@ async function load({ main, libraries, versions, files }: Compiled, avoid: Job['
     if (name === undefined) return standIn(first ?? file);
     const label = labelFor(by ?? file, file + '#' + name);
     losses.set(file + '#' + name, { file, name, code, label });
-    // With something else in the place of what it had asked for, it may not have failed.
-    return standIn(first === undefined ? label : both(label, first));
+    // With another answer it may not have failed, so it is up to those as well.
+    return standIn(both(label, undecided() ?? label));
   };
   // Files that esbuild could not compile.
   globalThis.__broken = (file, reason) => {

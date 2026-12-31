@@ -620,6 +620,20 @@ test('the exit code when a value that is worked out while a module loads needs s
   ]) {
     assert.equal(outcome(imports + values + rule.replace('!blocked', uses!), one, both).code, 2, values);
   }
+  // Another field may have asked for one, but that is not why this fails.
+  const field = "const both = { a: words === 'x', b: new URL(process.env.PAGE!).host };\nconst blocked = both.b;";
+  assert.equal(outcome(imports + field + rule, one, both).code, 0);
+  // A text with one of them in it is still that text if another one decides about it, so nothing else is lost.
+  const text = (older: boolean, rest: string) => imports + "const text = words === 'a' ? `^${page}/a` : `^${page}/b`;\nexport const Name = " + rest.replace('MOST', older ? '5' : '3') + ';\n';
+  for (const rest of [
+    'z.object({ url: z.string().regex(new RegExp(text)), id: z.string().max(MOST) })',
+    'z.string().refine((name) => { if (name.length > MOST) throw new Error(text); return true; })',
+  ]) {
+    const { code, out } = outcome(text(true, rest), both, { 'user.ts': text(false, rest) });
+    assert.equal(code, 1, rest + out);
+  }
+  const blocks = text(true, 'z.string().refine((name) => name !== text)');
+  assert.equal(outcome(blocks, one, both).code, 2);
   // The same goes for packages.
   const kits = "import { z } from 'zod';\nimport page from 'page';\nimport words from 'words';\nconst blocked = [page, words].includes('root');" + rule;
   const packages = outcome(kits, {}, { 'user.ts': kits + 'export const more = 1;\n' });
