@@ -53,29 +53,21 @@ interface Found {
 export async function instrument(source: string, file: string, name: string): Promise<string> {
   const { code, map } = await transform(source, { loader: loaderFor(file), jsx: 'automatic', target: 'es2024', logLevel: 'silent', sourcemap: 'external', sourcefile: file, tsconfigRaw: { compilerOptions: { experimentalDecorators: true } } });
   const program = parse(code, { ecmaVersion: 'latest', sourceType: 'module', allowReturnOutsideFunction: true, allowHashBang: true }) as unknown as Node;
-  let lines: SourceMap | undefined;
+  let positions: { lines: SourceMap; inCode: number[]; inSource: number[] } | undefined;
   const originOf = (node: Node) => {
-    lines ??= new SourceMap(JSON.parse(map));
-    const before = code.slice(0, node.start).split('\n');
-    const origin = lines.findEntry(before.length - 1, before.at(-1)!.length);
-    return 'originalLine' in origin ? origin : undefined;
+    positions ??= { lines: new SourceMap(JSON.parse(map)), inCode: startsOf(code, /\n/g), inSource: startsOf(source, /\r\n|[\n\r\u2028\u2029]/g) };
+    const line = positions.inCode.findLastIndex((start) => start <= node.start);
+    const origin = positions.lines.findEntry(line, node.start - positions.inCode[line]!);
+    return 'originalLine' in origin ? { line: origin.originalLine + 1, at: (positions.inSource[origin.originalLine] ?? source.length) + origin.originalColumn } : undefined;
   };
-  let written: string[] | undefined;
-  const sourceOf = (node: Node): string => {
-    const origin = originOf(node);
-    written ??= source.split(/\r\n|[\n\r\u2028\u2029]/);
-    return (origin && written[origin.originalLine]?.slice(origin.originalColumn)) ?? '';
-  };
+  const sourceOf = (node: Node) => source.slice(originOf(node)?.at ?? source.length);
   const { schemas, local } = find(program, code, sourceOf);
   if (!schemas.length && !local.length) return source;
 
   const roots = zodNames(program);
   const names = new Set([...declared(program)].filter((one) => !roots.has(one)));
   // Helpers of the compiler come from nowhere.
-  const lineOf = (node: Node): number | undefined => {
-    const origin = originOf(node);
-    return origin && origin.originalLine + 1;
-  };
+  const lineOf = (node: Node) => originOf(node)?.line;
   const entries = schemas.flatMap(({ name, likely, own, node, text }) => {
     const line = lineOf(node);
     if (line === undefined) return [];
@@ -86,6 +78,11 @@ export async function instrument(source: string, file: string, name: string): Pr
   // All in the first line, so that the others keep their numbers.
   const start = source.startsWith('#!') ? source.indexOf('\n') + 1 : 0;
   return source.slice(0, start) + itself + 'globalThis.__stillparses?.(' + JSON.stringify(name) + ', [' + entries.join(', ') + '], ' + JSON.stringify(local.map(lineOf).filter((line) => line !== undefined)) + ');' + source.slice(start);
+}
+
+/** Where each line of a text starts. */
+function startsOf(text: string, end: RegExp): number[] {
+  return [0, ...[...text.matchAll(end)].map((one) => one.index + one[0].length)];
 }
 
 /** The name under which a module imports itself, to get at what it exports without a name. */
@@ -115,7 +112,7 @@ export function loaderFor(file: string): Loader {
   return /^\.[cm]?ts$/.test(extension) ? 'ts' : 'jsx';
 }
 
-/** "sourceOf" gives the rest of the line in the source that a node comes from. */
+/** "sourceOf" gives the source from where a node comes from up to its end. */
 function find(program: Node, code: string, sourceOf: (node: Node) => string): { schemas: Found[]; local: Node[] } {
   const roots = zodNames(program);
   const schemas: Found[] = [];
@@ -142,21 +139,22 @@ function find(program: Node, code: string, sourceOf: (node: Node) => string): { 
   }
 
   // A class with a decorator becomes a variable, and the export of it stands somewhere else.
-  const origins = new Map<string, Node>();
+  const origins = new Map<string, { statement: Node; id: Node }>();
   for (const statement of program.body as Node[]) {
-    if (statement.type === 'VariableDeclaration') for (const { id } of statement.declarations) origins.set(id.name, statement);
-    else if (statement.type === 'ExportDefaultDeclaration' && statement.declaration.id) origins.set(statement.declaration.id.name, statement);
+    if (statement.type === 'VariableDeclaration') for (const { id } of statement.declarations) origins.set(id.name, { statement, id });
+    else if (statement.type === 'ExportDefaultDeclaration' && statement.declaration.id) origins.set(statement.declaration.id.name, { statement, id: statement.declaration.id });
   }
-  const isDefault = ({ name }: Node) => origins.has(name) && /^export\s+default\b/.test(sourceOf(origins.get(name)!));
+  const isDefault = ({ name }: Node) => origins.has(name) && /^export(?:\s|\/\*[^]*?\*\/|\/\/.*)*default\b/.test(sourceOf(origins.get(name)!.statement));
   const names: Names = {
     isDefault,
-    own: (id) => {
-      const { name } = id;
-      // The compiler puts _ before a name or a number after it. A class without a name gets one that is not in the source.
-      const [, own] = /^#?([\p{ID_Start}$_][\p{ID_Continue}$]*)/u.exec(sourceOf(id)) ?? [];
-      if (own && [own, '_' + own].some((start) => name.startsWith(start) && /^\d*$/.test(name.slice(start.length)))) return own;
-      return isDefault(id) ? undefined : name;
+    ofClass: (id) => {
+      const origin = sourceOf(origins.get(id.name)?.id ?? id);
+      // A class that uses its own name can get a _ before it. One without a name gets one that is not in the source.
+      if (id.name.startsWith('_') && wordAt(origin) === id.name.slice(1).replace(/\d+$/, '')) return id.name.slice(1);
+      return isDefault(id) && /^(?:export|default|abstract|class)\b/.test(origin) ? undefined : id.name;
     },
+    ofPrivate: (key) => wordAt(sourceOf(key)) ?? key.name,
+    isThis: (node) => /^this\b/.test(sourceOf(node)),
   };
 
   const visit = (node: Node, around: Node[]) => {
@@ -248,8 +246,16 @@ function chainOf(node: Node, roots: Set<string>): Node | undefined {
 interface Names {
   /** Whether this is the class that the module exports by default. */
   isDefault: (id: Node) => boolean;
-  /** What a class or a private property is called in the source, if it has a name there. */
-  own: (id: Node) => string | undefined;
+  /** What a class is called, if it has a name in the source. */
+  ofClass: (id: Node) => string | undefined;
+  /** What a private property is called in the source. */
+  ofPrivate: (key: Node) => string;
+  /** Whether the source has "this" in its place. */
+  isThis: (node: Node) => boolean;
+}
+
+function wordAt(source: string): string | undefined {
+  return /^#?([\p{ID_Start}$_][\p{ID_Continue}$]*)/u.exec(source)?.[1];
 }
 
 /** What the compiler makes of a static property if the class has a decorator: __publicField(Users, "create", z.object({ ... })) */
@@ -268,7 +274,7 @@ function nameOf(around: Node[], node: Node, names: Names): string {
   };
   const pushClass = (id: Node) => {
     if (names.isDefault(id)) push('default');
-    push(names.own(id));
+    push(names.ofClass(id));
   };
   for (const [index, outer] of around.entries()) {
     const inner = around[index + 1] ?? node;
@@ -277,18 +283,22 @@ function nameOf(around: Node[], node: Node, names: Names): string {
     else if (/^(?:VariableDeclarator|Property)$/.test(outer.type)) named = true;
     if (outer.type === 'VariableDeclarator' && inner.type === 'ClassExpression') pushClass(outer.id);
     else if (outer.type === 'VariableDeclarator') part = outer.id.name;
-    else if (/^(?:Property|PropertyDefinition|MethodDefinition)$/.test(outer.type) && (!outer.computed || outer.key.type === 'Literal')) part = String(outer.key.name ?? outer.key.value);
+    else if (/^(?:Property|PropertyDefinition|MethodDefinition)$/.test(outer.type) && (!outer.computed || (outer.type === 'PropertyDefinition' && outer.key.type === 'Literal'))) part = String(outer.key.name ?? outer.key.value);
     else if (outer.type === 'ClassDeclaration' && outer.id) pushClass(outer.id);
-    else if (outer.type === 'ClassExpression') part = outer.id ? names.own(outer.id) : undefined;
+    else if (outer.type === 'ClassExpression') part = outer.id ? names.ofClass(outer.id) : undefined;
     else if (/^Function(?:Declaration|Expression)$/.test(outer.type)) part = outer.id?.name;
-    else if (outer.type === 'AssignmentExpression') part = outer.left.property?.name ?? outer.left.name;
+    else if (outer.type === 'AssignmentExpression') {
+      // this.create = z.object({ ... }) in a static block is taken out of the class as well.
+      if (outer.left.object?.type === 'Identifier' && names.isThis(outer.left.object)) pushClass(outer.left.object);
+      part = outer.left.property?.name ?? outer.left.name;
+    }
     else if (outer.type === 'ObjectExpression' && around[index - 1]?.type === 'ArrayExpression') part = labelOf(outer);
-    else if (outer.type === 'CallExpression' && STATIC.test(outer.callee.name) && outer.arguments[0]?.type === 'Identifier') {
+    else if (outer.type === 'CallExpression' && STATIC.test(outer.callee.name) && outer.arguments.length === 3 && outer.arguments[0].type === 'Identifier') {
       const [owner, key] = outer.arguments as [Node, Node];
       pushClass(owner);
       // The key is a variable if it is private or computed.
       if (key.type === 'Literal') part = String(key.value);
-      else if (outer.callee.name.startsWith('__privateAdd')) part = names.own(key);
+      else if (outer.callee.name.startsWith('__privateAdd')) part = names.ofPrivate(key);
     } else if (outer.type === 'CallExpression' && outer.callee !== inner) {
       const label = textOf(outer.arguments[0]) ?? (named ? undefined : labelOf(outer.arguments[0]));
       if (/^_?jsx(?:s|DEV)?\d*$/.test(outer.callee.name)) continue;

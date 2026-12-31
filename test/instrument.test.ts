@@ -75,18 +75,20 @@ ${head} {
   static [unknown] = z.string();
   static 200 = z.string();
   static #secret = z.string();
+  static { this.late = z.string(); }
   save(input: unknown) {
     return z.string().safeParse(input);
   }
   ${more}
 }
 `;
-  const parts = (start: string) => [...['create', 'update', 'schemas.body', 'schemas.list', 'route.input', 'wrapped.wrap', 'with-dash', 'computed'].map((name) => start + '.' + name), start, start + '.200', start + '.secret', start + '.save'].sort();
+  const parts = (start: string) => [...['create', 'update', 'schemas.body', 'schemas.list', 'route.input', 'wrapped.wrap', 'with-dash', 'computed'].map((name) => start + '.' + name), start, start + '.200', start + '.secret', start + '.late', start + '.save'].sort();
   for (const [head, start, own] of [
     ['export class Users', 'Users', 'Users.create'],
     ['class _Users', '_Users', '_Users.create'],
     ['export default class Users', 'default.Users', 'Users.create'],
     ['export default class', 'default', 'z.object({})'],
+    ['export /* the */ default // one\nclass', 'default', 'z.object({})'],
     ['export default abstract class extends Base', 'default', 'z.object({})'],
   ] as const) {
     for (const source of [module(head, own), module("@Controller('users')\n" + head, own), module('@Injectable() ' + head, own, '@Get() all() {}'), module(head, own, '@Get() all() {}')]) {
@@ -94,9 +96,13 @@ ${head} {
     }
   }
   // A class that is exported in a statement of its own, and one inside of a function.
-  assert.deepEqual(await names("import { z } from 'zod';\n@Injectable() class Users { static body = z.string(); }\nexport { Users as default };\nfunction make() {\n  @Injectable() class Users { static body = z.string(); }\n}\n"), ['Users.body', 'make.Users.body']);
+  assert.deepEqual(await names("import { z } from 'zod';\n@Injectable() class Users { static body = z.string(); }\nexport { Users as default };\nfunction make() {\n  @Injectable() class Posts { static body = z.string(); }\n}\n"), ['Users.body', 'make.Posts.body']);
   // The name that the compiler makes up for a class if "this" is in it stands somewhere else.
   assert.deepEqual(await names("import { z } from 'zod';\n@Injectable() export default class { static a = z.string(); static b = this.a.optional(); }\n"), ['default.a', 'default.b']);
+  // Two classes with the same name are still told apart.
+  for (const decorator of ['', '@Injectable() ']) {
+    assert.deepEqual(await names(`import { z } from 'zod';\n${decorator}class Users { static body = z.string(); }\n{\n  ${decorator}class Users { static body = z.number(); }\n}\n`), ['Users.body', 'Users2.body']);
+  }
 });
 
 test('functions of the project that take a name and a schema', async () => {
@@ -105,7 +111,8 @@ register(Users, 'create', z.string());
 register('update', z.string());
 const __publicField = (name: string, schema: unknown) => schema;
 use(__publicField('body', z.string()));
-`), ['register', 'register("update")', '__publicField("body")']);
+use(__publicField(Users, z.string()));
+`), ['register', 'register("update")', '__publicField("body")', '__publicField']);
 });
 
 test('a schema that is used where it is written', async () => {
