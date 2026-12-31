@@ -32,6 +32,11 @@ export function isAsked(only: string[], file: string, name = ''): boolean {
   return !only.length || only.some((part) => (file + '#' + name).toLowerCase().includes(part.toLowerCase()));
 }
 
+/** The same for a file that did not load, by either of its paths, or by one of the schemas that are known to be in it. */
+export function isFileAsked(only: string[], { file, now = file, names = [] }: { file: string; now?: string; names?: string[] }): boolean {
+  return [file, now].some((path) => ['', ...names].some((name) => isAsked(only, path, name)));
+}
+
 /** The name of a file that a bundler has made, around the hash in it, as in dist/chunk-B7RPS2XK.js. */
 const HASHED = /^(.*)[-.](?=[\w-]*[A-Z\d])[\w-]{8,}(\.[cm]?js)$/;
 
