@@ -1,7 +1,7 @@
 import { hash } from 'node:crypto';
 import { ALWAYS, originalOf } from './doubt.ts';
 import type { Model } from './model.ts';
-import { show } from './show.ts';
+import { isJson, show } from './show.ts';
 import { isGuessed, standInLabel } from './stand-in.ts';
 import { unwrap } from './walk.ts';
 
@@ -81,10 +81,34 @@ export function fingerprint(model: Model, around: Model[] = []): string {
   if (!around.length) read = 0;
   if (around.includes(model) || around.length > DEEPEST || ++read > MOST) return String(identity(model.schema));
   const inner = children(model).map(([key, child]) => key + ':' + fingerprint(child(), [...around, model]));
-  const own = model.kind === 'unknown' ? [identity(model.schema)] : model.functions.map(identity);
+  const own = model.kind === 'unknown' ? [identity(model.schema)] : [...model.functions.map(identity), ...caught(model)];
   const print = hash('sha1', [model.kind, model.rules, fate(model), ...own, ...inner].join('\n'));
   prints.set(model, print);
   return print;
+}
+
+/** What Zod makes of a plain value in .catch(), and what a function looks like that only gives a variable. */
+const PLAIN = /^\(\) ?=> ?[\w$]+$/;
+
+/**
+ * What a .catch() gives. Its function looks the same for each plain value, so the value has to tell two of them apart.
+ * If that cannot be written down without a loss, or if there is more to the function, only the very same one will do.
+ */
+function caught(model: Model): (string | number)[] {
+  if (model.kind !== 'wrap' || !model.catches) return [];
+  return model.guesses.flatMap(({ rule }) => (rule ? [plainly(rule) ?? identity(rule)] : []));
+}
+
+function plainly(make: Function): string | undefined {
+  if (!PLAIN.test(Function.prototype.toString.call(make))) return undefined;
+  try {
+    const value: unknown = make();
+    const text = value === undefined || isJson(value) ? 'gives ' + show(value) : undefined;
+    return isGuessed(text) ? undefined : text;
+  } catch {
+    // Such as a value that contains itself.
+    return undefined;
+  }
 }
 
 const identities = new WeakMap<object, number>();
