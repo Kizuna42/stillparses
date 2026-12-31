@@ -32,6 +32,9 @@ export function isAsked(only: string[], file: string, name = ''): boolean {
   return !only.length || only.some((part) => (file + '#' + name).toLowerCase().includes(part.toLowerCase()));
 }
 
+/** The name of a file that a bundler has made, around the hash in it, as in dist/chunk-B7RPS2XK.js. */
+const HASHED = /^(.*)[-.](?=[\w-]*[A-Z\d])[\w-]{8,}(\.[cm]?js)$/;
+
 /**
  * Finds out which schema of the old version became which one of the new version, and which ones are gone or new. "unknown"
  * has the variables, as in old.ts#name, of which one of the versions cannot tell what they hold. "isAlike" says whether one
@@ -71,11 +74,18 @@ export async function pair(
   const [away, arrived] = left.map((some) => groups(some, ({ name, hash }) => (name.includes('.') ? name + ' ' + hash : name))) as [Map<string, Named[]>, Map<string, Named[]>];
   /** Those that only have the name in common. They are listed even if the same schema has another name as well. */
   const strangers = new Set<Named>();
-  for (const [name, ones] of away) {
-    const [[one, ...others], [two, ...more]] = [ones, arrived.get(name) ?? []];
-    if (!one || !two || others.length || more.length) continue;
-    if (one.hash === two.hash || (await isAlike(one, two))) pairs.push([one, two]);
-    else strangers.add(one).add(two);
+  for (const [name, all] of away) {
+    const those = arrived.get(name) ?? [];
+    // A package can hold several builds of one schema. Each belongs to the one in a file whose name only has another hash.
+    const isBuilt = all.length > 1 || those.length > 1;
+    const buildOf = ({ file }: Named) => (isBuilt ? HASHED.exec(file)?.slice(1).join() : '') ?? file;
+    const now = groups(those, buildOf);
+    for (const [build, ones] of groups(all, buildOf)) {
+      const [[one, ...others], [two, ...more]] = [ones, now.get(build) ?? []];
+      if (!one || !two || others.length || more.length) continue;
+      if (one.hash === two.hash || (await isAlike(one, two))) pairs.push([one, two]);
+      else strangers.add(one).add(two);
+    }
   }
 
   // One schema can have several names.
