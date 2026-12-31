@@ -360,6 +360,11 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     });
     const outer = (...all: string[]) => z.object({ x: z.union([passing(...all), z.null()]) });
     assert.deepEqual((await run(outer('a', 'b'), outer('a'), { recorded: [{ x: { b: { c: 'b' } } }] })).findings.map(({ path }) => path), ['x.b.c']);
+    // The paths look as if they went on from the outer one if a key repeats.
+    const again = (...all: string[]) => z.object({ x: z.union([z.object({ x: z.any() }).superRefine((value: unknown, context: any) => {
+      for (const issue of z.object({ x: z.union([z.object({ x: z.object({ c: z.enum(all) }) }), z.null()]) }).safeParse(value).error?.issues ?? []) context.addIssue({ ...issue, fatal: true });
+    }), z.null()]) });
+    assert.deepEqual((await run(again('a', 'b'), again('a'), { recorded: [{ x: { x: { x: { c: 'b' } } } }] })).findings.map(({ path }) => path), ['x.x.x.c']);
     // An issue of its own can have anything in it.
     const own = (most: number) => z.object({ x: z.union([z.object({ b: z.number() }).superRefine(({ b }: any, context: any) => {
       if (b > most) context.addIssue({ code: 'custom', path: ['b'], message: 'Too much', fatal: true, unionErrors: [new Error('no')] });

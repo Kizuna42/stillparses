@@ -254,7 +254,8 @@ function explain(issue: Issue, model: Model | undefined, value: unknown): Issue[
 function cut(issue: Issue, length: number): Issue {
   const { path } = issue;
   const shorter = { ...issue, path: path.slice(length) };
-  if (issue.code !== 'invalid_union' || !issue.unionErrors) return shorter;
+  // Only a function makes this one fatal.
+  if (issue.code !== 'invalid_union' || !issue.unionErrors || issue.fatal) return shorter;
   const unionErrors = (issue.unionErrors as { issues: Issue[] }[]).map(({ issues }) => ({
     issues: issues.map((one) => (path.every((key, index) => one.path[index] === key) ? cut(one, length) : one)),
   }));
