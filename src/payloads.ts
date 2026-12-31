@@ -3,7 +3,7 @@ import { ask, clock, LONG, miss, misses } from './ask.ts';
 import { constantsIn, toTry } from './constants.ts';
 import { remembered } from './doubt.ts';
 import { fileValues } from './files.ts';
-import { glance } from './look.ts';
+import { declares, glance, look } from './look.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { asTexts } from './numbers.ts';
 import { rowOf, type Row } from './rows.ts';
@@ -84,6 +84,9 @@ interface Part {
 
 /** Schemas have many parts in common, such as an address, and each one has to be tried only once. */
 const parts = new Map<string, Part>();
+
+/** Schemas for which there is an object in old data that both versions accept, as the prints of the two, with every rule around it. */
+const met = new Set<string>();
 
 /** An ordinary value for each part. */
 const ordinaries = new Map<string, Ordinary>();
@@ -206,6 +209,27 @@ export class Payloads {
     yield* takeTurns(place.later);
   }
 
+  /**
+   * Whether there is old data for an object that both versions accept. "older" and "newer" are all that has a say in this
+   * place, such as a union, and "one" and "two" are the objects in there.
+   */
+  async meet(older: Model, newer: Model, one: Model, two: Model): Promise<boolean> {
+    // What a union accepts may have been for another option.
+    if (unwrap(older) === one && met.has(pairOf(older, newer))) return true;
+    const ordinary = (['full', 'small'] as const).flatMap((size) => [this.ordinary(one, two, size, start(false)), this.ordinary(two, one, size, start(true))]);
+    for (const value of ordinary.flatMap((value) => [value, prune(one, value)])) {
+      if (!isPlain(value) || !declares(one, value)) continue;
+      const missed = misses();
+      const isFit = [older, newer].every((model) => accepts(model, value));
+      // Without an answer in time nobody knows, and the report has the schema in another list.
+      if (misses() !== missed) return true;
+      // This also asks the rules that have to be waited for.
+      const { both, late } = isFit ? await look(older, newer, value) : {};
+      if (both || late) return true;
+    }
+    return false;
+  }
+
   #part(older: Model, newer: Model, mentioned: unknown[]): Part {
     const outer = this.#busy.at(-1);
     const level = this.#busy.length;
@@ -251,6 +275,7 @@ export class Payloads {
     const before = [...touched];
     touched.clear();
     const seen = new Set<string>();
+    const pair = pairOf(older, newer);
     for (const value of takeTurns([this.values(older, newer, false, mentioned), this.values(newer, older, true, mentioned)])) {
       if (this.tried >= part.most || clock() > part.until) {
         part.stopped = true;
@@ -266,6 +291,7 @@ export class Payloads {
           return;
         }
         if (result.accepted) part.accepted++;
+        if (result.both && !met.has(pair) && isPlain(payload) && declares(older, payload)) met.add(pair);
         for (const [signature, note] of result.notes) {
           const sign = signature + note.value;
           if (isSimpler(text, part.telling.get(sign)?.text)) part.telling.set(sign, { value: payload, text });
@@ -843,6 +869,10 @@ export class Payloads {
     if (key.kind === 'union') return key.options.flatMap((option) => this.#keys(option(), place, most));
     return [this.ordinary(model, undefined, 'full', place)];
   }
+}
+
+function pairOf(older: Model, newer: Model): string {
+  return fingerprint(older) + ' ' + fingerprint(newer);
 }
 
 function* chained<T>(generators: Generator<T>[]): Generator<T> {

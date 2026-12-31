@@ -697,6 +697,71 @@ test('findings that are fine', () => {
   assert.match(rest, /\nNo other difference found in 1 schema for data that the old version accepts\.\n1 finding ignored\.\n/);
 });
 
+test('other changes behind a finding that is ignored', () => {
+  // The fields before and after, and the path that is ignored. What the new version always rejects is Job, or the place at the end.
+  const team = 'team: z.string(), ';
+  const [three, five] = ['retries: z.number().default(3)', 'retries: z.number().default(5)'];
+  const job = (fields: string) => 'z.object({ ' + fields + ' })';
+  const event = (fields: string) => "z.discriminatedUnion('type', [z.object({ type: z.literal('a'), " + fields + " }), z.object({ type: z.literal('b') })])";
+  const hiding: Record<string, [older: string, newer: string, ignored: string, place?: string]> = {
+    Default: [job('to: z.string(), ' + three), job('to: z.string(), ' + team + five), 'team'],
+    Dropped: [job('to: z.string(), note: z.string().optional()'), job('to: z.string(), ' + team), 'team'],
+    Refined: [job('to: z.string()'), job('to: z.string(), ' + team) + ".refine((job) => job.to !== 'a')", 'team'],
+    Turned: [job('to: z.string()'), job('to: z.string(), ' + team) + '.transform(({ to }) => to)', 'team'],
+    Trimmed: [job('to: z.string()'), job(team + 'to: z.string().trim()'), 'team'],
+    Typed: [job('id: z.number(), ' + three), job('id: z.string(), ' + five), 'id'],
+    Limited: [job('to: z.string().max(10), ' + three), job(team + 'to: z.string().max(5), ' + five), 'team'],
+    Ruled: [job('job: ' + job('to: z.string(), ' + three)), job('job: ' + job('to: z.string(), team: z.string().optional(), ' + five) + '.refine((job) => job.team)'), 'job', 'job'],
+    Sided: [job('job: z.intersection(' + job(three) + ', z.object({}))'), job('job: z.intersection(' + job(five) + ', ' + job('team: z.string().optional()') + '.refine((job) => job.team))'), 'job', 'job'],
+    List: [job('jobs: z.array(' + job(three) + ')'), job('jobs: z.array(' + job(team + five) + ')'), 'jobs[].team', 'jobs[]'],
+    Optional: [job('job: ' + job(three) + '.optional()'), job('job: ' + job(team + five) + '.optional()'), 'job.team', 'job'],
+    Union: [event(three), event(team + five), 'team'],
+    Pair: [job('pair: z.tuple([z.object({}), ' + job('team: z.number().default(3)') + '])'), job('pair: z.tuple([' + job('team: z.string()') + ', ' + job('team: z.number().default(5)') + '])'), 'pair[0].team'],
+    Unnamed: [job("'': z.number().default(3)") + '.catchall(z.number())', job("'': z.number().default(5), " + team) + '.catchall(z.number())', 'team'],
+    Chosen: ['z.union([' + job('n: z.number()') + '.transform(({ n }) => n + 1), z.string()])', 'z.union([' + job('n: z.number(), ' + team) + '.transform(({ n }) => n + 2), z.string()])', 'team'],
+    Awaited: [job(three), job('team: z.string().optional(), ' + five) + ".refine(async (job) => !!job.team, { path: ['team'] })", 'team'],
+    // Base has the same object without the rule, and is compared before this one.
+    Guarded: [job(three), job('team: z.string().optional(), ' + five) + ".refine((job) => job.team, { path: ['team'] })", 'team'],
+  };
+  const open: typeof hiding = {
+    Base: [job(three), job('team: z.string().optional(), ' + five), 'retries'],
+    Alone: [job('to: z.string().trim(), ' + three), job('to: z.string().trim(), ' + team + three), 'team'],
+    Inside: [job('job: ' + job('to: z.string()')), job('job: ' + job('to: z.string(), ' + team)), 'job.team'],
+    Nested: ["z.object({ to: z.string(), get jobs() { return z.array(Nested).optional(); } })", 'z.object({ to: z.string(), ' + team + "get jobs() { return z.array(Nested).optional(); } })", 'team'],
+    // The same change in another field is a finding of its own there.
+    Shared: [job('one: Part, two: Part.optional()'), job('one: Part, two: Part.optional()'), 'one.team'],
+    Asked: [job('to: z.string(), ' + three), job('to: z.string(), ' + five) + ".refine(async (job) => job.to === 'x', { path: ['to'] })", 'to'],
+    Shorter: [job('to: z.string().max(10), ' + three), job('to: z.string().max(5), ' + five), 'to'],
+    Choice: [job("to: z.enum(['a', 'b']), " + three), job("to: z.enum(['b']), " + five), 'to'],
+    Null: [job('to: z.string().nullable(), ' + three), job('to: z.string(), ' + five), 'to'],
+    Beside: [job('job: ' + job('to: z.string()') + '.optional(), ' + three), job('job: ' + job('to: z.string(), ' + team) + '.optional(), ' + five), 'job.team'],
+    Both: [job(three), job(team + 'owner: z.string(), ' + five), 'team'],
+  };
+  const all = { ...open, ...hiding };
+  const schemas = (version: string, side: 0 | 1) => 'import { z } from ' + JSON.stringify(version) + ';\nconst Part = ' + job(side ? 'team: z.string()' : 'team: z.number()') + ';\n' + Object.entries(all).map(([name, one]) => 'export const ' + name + ' = ' + one[side] + ';\n').join('');
+  const files = (side: 0 | 1): Files => ({ 'four.ts': schemas('zod', side), 'three.ts': schemas('zod/v3', side) });
+  const root = repository(files(0), files(1));
+  const left = (...entries: string[]) => json(root, '--base', 'main', ...entries.flatMap((entry) => ['--ignore', entry]));
+  const START = 'Other changes in an object that the new version always rejects because of what is ignored: ';
+  const plain = left();
+  assert.deepEqual(plain.notChecked, []);
+  const fields = Object.entries(all).map(([name, [, , path]]) => name + ':' + path);
+  const names = Object.keys(hiding);
+  // A list shows five of them.
+  for (const some of [names.slice(0, 5), names.slice(5, 10), names.slice(10, 15), names.slice(15)]) {
+    const [entries, places] = [some.map((name) => name + ':' + all[name]![2]), some.map((name) => name + (all[name]![3] ? ':' + all[name]![3] : ''))];
+    for (const file of ['four.ts', 'three.ts']) assert.deepEqual(left(...entries.map((entry) => file + '#' + entry)).notChecked, [START + places.join(', ')]);
+  }
+  const rest = left(...Object.keys(open).map((name) => name + ':' + all[name]![2]));
+  assert.deepEqual([rest.notChecked, rest.findings.length + rest.ignored], [[], plain.findings.length]);
+  assert.deepEqual(left('Both:team', 'Both:owner').notChecked, [START + 'Both, Both']);
+  // Whoever ignores a whole file or a whole schema does not want to know.
+  assert.deepEqual(left('four.ts', ...Object.keys(all).map((name) => 'three.ts#' + name), ...fields).notChecked, []);
+  const { code, out } = run(root, '--base', 'main', '--only', 'four.ts#Default', '--ignore', 'four.ts#Default:team');
+  assert.equal(code, 0);
+  assert.match(out, /\nNo other difference found in 1 schema .*\n1 finding ignored\.\n[^]*\nNot checked\n  Other changes in an object that .* is ignored: Default\n$/);
+});
+
 test('nothing that has changed, and names that nothing has', () => {
   const schema = "import { z } from 'zod';\nexport const a = z.string();\n";
   const root = repository({ 'a.ts': schema, 'b.ts': schema, 'c.ts': 'export const c = 1;\n' }, { 'c.ts': 'export const c = 2;\n' });
