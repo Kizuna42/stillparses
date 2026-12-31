@@ -730,7 +730,8 @@ export class Payloads {
       }
       case 'anything':
         yield* [...place.constants, ...written(place)];
-        yield* this.#huge(model, other, place);
+        // What a function makes is mostly no text, and one that takes a huge text for an object makes a key of each character.
+        if (!place.made) yield* this.#huge(model, other, place);
         if (full instanceof File) yield* fileValues(place.constants, place.constants);
         break;
     }
@@ -763,7 +764,12 @@ export class Payloads {
   #isWorth(keys: string[], base: Record<string, unknown>, text: string, model: Model, other: Model | undefined, { trail, tried }: Place): boolean {
     const size = text.length * keys.length;
     // The last one is the key of this field.
-    if (size > AT_ONCE || !this.#isFirst(model, other, { tried, trail: [...trail.slice(0, -1), [...keys].sort(), sketched(text)] })(text.length)) return false;
+    if (!this.#isFirst(model, other, { tried, trail: [...trail.slice(0, -1), [...keys].sort(), sketched(text)] })(text.length)) return false;
+    if (size > AT_ONCE) {
+      const inner = unwrap(along(model, [keys[0]!], base)[0]?.inner ?? model);
+      if (inner.kind === 'leaf') this.#skipped((inner.lengths ?? []).filter((limit) => Math.abs(limit - text.length) <= 1));
+      return false;
+    }
     // Without room, it is only for a rule that does not let a single one through, such as one for a new password.
     return this.#hasRoom(size, text.length) || !this.#fitting([replace(base, keys[0]!, text)], model, other).length;
   }
@@ -953,7 +959,7 @@ export class Payloads {
       yield replace(base, key, value);
       const isHuge = typeof value === 'string' && value.length > HUGE;
       if (twins.length && (!isHuge || this.#isWorth([key, ...twins], base, value, outer, other, here))) yield [key, ...twins].reduce((copy, one) => replace(copy, one, value), base);
-      if (place.refined && !isHuge && few.length < 6 && accepts(field.model, value) && !few.some((one) => show(one) === show(value))) few.push(value);
+      if (place.refined && few.length < 6 && accepts(field.model, value) && !few.some((one) => show(one) === show(value))) few.push(value);
     }
   }
 

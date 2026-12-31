@@ -331,6 +331,10 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const signUp = (most: number) => z.object({ password: z.string().max(most), repeated: z.string().max(most) }).refine((user: any) => user.password === user.repeated);
     const twice = await run(signUp(5_000_000), signUp(2_000_000));
     assert.deepEqual(twice.findings.map(({ kind, path }) => [kind, path]), [['rejected', 'password'], ['rejected', 'repeated']]);
+    // Another field has the same ordinary value, but does not take a long one.
+    const form = (most: number) => z.object({ name: z.string().min(1).max(100), password: z.string().max(most), repeated: z.string().max(most) }).refine((user: any) => user.password === user.repeated);
+    const three = await run(form(5_000_000), form(2_000_000));
+    assert.deepEqual(three.findings.map(({ kind, path }) => [kind, path]), [['rejected', 'password'], ['rejected', 'repeated']]);
     // The rule is only broken by both of them together.
     const post = z.object({ title: z.string().max(2_000_000), body: z.string().max(2_000_000) });
     const { findings: both } = await run(post, post.refine((post: any) => post.title.length + post.body.length <= 3_000_000));
@@ -377,6 +381,11 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const isLong = ({ from, to }: any) => !(Date.parse(to) - Date.parse(from) < 3_600_000);
     const { findings, stopped, beyond } = await run(booking(9).refine(isLong), booking(5).refine(isLong), mentioning(3_600_000));
     assert.deepEqual([findings.map(({ kind, path }) => [kind, path]), stopped, beyond], [[['rejected', 'note']], false, []]);
+    // What a transform gets is no text, and to spread one with millions of characters takes seconds.
+    let longest = 0;
+    const spread = (most: number) => z.object({ name: z.string().max(most), from: z.string() }).transform((event: any) => ((longest = Math.max(longest, event.length ?? 0)), { ...event, hour: 3_600_000 }));
+    const { findings: [name] } = await run(spread(9), spread(5), mentioning(3_600_000));
+    assert.deepEqual([name?.path, longest <= 1_000_000], ['name', true]);
     // With so many that there is no room for all of them, the others are listed, and nothing else is lost.
     const isOdd = ({ f0 }: any) => ![19_000_000, 18_000_000, 17_000_000, 16_000_000].includes(f0.length);
     const more = await run(booking(9).refine(isOdd), booking(5).refine(isOdd), mentioning(19_000_000, 18_000_000, 17_000_000, 16_000_000));
