@@ -1,3 +1,4 @@
+import { describe } from './same.ts';
 import { blame, caller, standIn, standInLabel, touch, within, type Call } from './stand-in.ts';
 
 /**
@@ -10,6 +11,14 @@ export interface Doubt {
   last: number;
   /** The function that decides, if the rule is one, or that makes the value. */
   rule: Function | undefined;
+  /** How the rule is defined. This is missing if it is a part of the schema that is not known, or something that makes the value. */
+  definition?: Definition | undefined;
+  /** The same as a text, once somebody has asked for it. */
+  text?: string;
+  /** What the issues of the rule have as theirs. */
+  number?: number;
+  /** The last look at a payload in which the rule was asked. */
+  asked?: number;
   /** Whether it was called a second time, to see if it asks for the same things again. */
   isTried?: boolean;
   /** If it does not, what it has asked for the first time. */
@@ -32,6 +41,36 @@ export function isRaised({ last }: Doubt): boolean {
   return last >= look;
 }
 
+/**
+ * Whether the other version leaves out a rule as well for each one that is left out here. Then these rules are no reason for
+ * a difference. If there is one less, it may have been replaced by the very rule that makes the difference. "culprit" is the
+ * number of that rule. It may have been left out for another value in the payload, but not for this one.
+ */
+export function isMatched(ours: Doubt[], theirs: Doubt[], culprit?: unknown): boolean {
+  const raised = ours.filter(isRaised);
+  if (!raised.length) return true;
+  if (raised.some(({ definition }) => !definition)) return false;
+  const rest = theirs.filter((one) => one.definition && (culprit === undefined || one.number !== culprit) && (isRaised(one) || one.asked !== look));
+  // A value of another type does not get as far as the rules, so all there is to go by is what they look like.
+  const isLike = (one: Doubt, other: Doubt) => (isRaised(other) ? kindOf(one) === kindOf(other) : textOf(one) === textOf(other));
+  return raised.every((one) => {
+    const fitting = rest.filter((other) => isLike(one, other));
+    const match = fitting.find((other) => !isRaised(other)) ?? fitting[0];
+    if (match) rest.splice(rest.indexOf(match), 1);
+    return !!match;
+  });
+}
+
+/** Tells a limit from a function, and one limit from another. */
+function kindOf({ definition }: Doubt): string {
+  return String(definition!.check ?? definition!.kind ?? definition!.type ?? Object.keys(definition!)[0]);
+}
+
+/** The definition of a rule as a text. What was compiled can have name2 where the other version has name. */
+function textOf(doubt: Doubt): string {
+  return (doubt.text ??= describe([doubt.definition!]).rules.replace(/(?<=[A-Za-z_$])\d+\b/g, ''));
+}
+
 type Definition = Record<string, any>;
 
 const doubts = new WeakMap<object, Doubt>();
@@ -52,7 +91,8 @@ function replace(owner: Definition, name: string, by: (...input: any[]) => unkno
 /** Takes the _zod property of a check of Zod 4. If its definition has a stand-in in it, then it is not known. */
 export function watchCheck(check: Definition, isKnown: boolean, isCode: boolean): Doubt {
   const number = ++last;
-  return watch(check, 'check', isKnown, isCode, (rule, payload: { issues: Definition[] }) => {
+  const definition = check.def.check === 'overwrite' ? undefined : check.def;
+  return watch(check, 'check', { definition, number }, isKnown, isCode, (rule, payload: { issues: Definition[] }) => {
     const before = payload.issues.length;
     return [() => rule(payload), (counts) => (counts ? payload.issues.slice(before).forEach((issue) => (issue.rule = number)) : (payload.issues.length = before))];
   });
@@ -64,7 +104,7 @@ let last = 0;
 /** The same for an effect of Zod 3, which is how it stores a refinement. */
 export function watchEffect(effect: Definition, isKnown: boolean): Doubt {
   const number = ++last;
-  return watch(effect, 'refinement', isKnown, true, (rule, value: unknown, context: { addIssue(issue: Definition): void }) => {
+  return watch(effect, 'refinement', { definition: effect, number }, isKnown, true, (rule, value: unknown, context: { addIssue(issue: Definition): void }) => {
     const issues: Definition[] = [];
     return [() => rule(value, { ...context, addIssue: (issue: Definition) => issues.push(issue) }), (counts) => counts && issues.forEach((issue) => context.addIssue({ ...issue, rule: number }))];
   });
@@ -73,11 +113,11 @@ export function watchEffect(effect: Definition, isKnown: boolean): Doubt {
 /** Turns one call of a rule into what has to run, and what to do once it is clear whether that counts. */
 type Trial = (rule: Function, ...input: any[]) => [run: () => unknown, settle: (counts: boolean) => void];
 
-function watch(owner: Definition, name: string, isKnown: boolean, isCode: boolean, trial: Trial): Doubt {
+function watch(owner: Definition, name: string, more: Pick<Doubt, 'definition' | 'number'>, isKnown: boolean, isCode: boolean, trial: Trial): Doubt {
   const known = doubts.get(owner);
   if (known) return known;
   const rule: Function = owner[name];
-  const doubt: Doubt = { last: isKnown ? -1 : ALWAYS, rule };
+  const doubt: Doubt = { last: isKnown ? -1 : ALWAYS, rule, ...more };
   doubts.set(owner, doubt);
   if (!isKnown) replace(owner, name, () => {});
   else if (isCode) {
@@ -138,6 +178,7 @@ export function forget(): void {
  */
 function observe(doubt: Doubt, run: () => unknown, settle: (missing: string | undefined, result: unknown, error?: [unknown]) => unknown, isApart = false): unknown {
   const at = look;
+  doubt.asked = at;
   return follow(doubt, run, (call, result, error) => {
     if (doubt.remembers) for (const label of doubt.remembers) remembered.add(label);
     // It may go by what was asked for earlier, and then that has to be listed for this schema as well.
