@@ -306,7 +306,7 @@ function nameOf(around: Node[], node: Node, names: Names): string {
     let part: string | undefined;
     if (FUNCTION.test(outer.type) || outer.type === 'ArrayExpression') named = false;
     else if (/^(?:VariableDeclarator|Property)$/.test(outer.type)) named = true;
-    if (outer.type === 'VariableDeclarator' && inner.type === 'ClassExpression') pushClass(outer.id);
+    if (outer.type === 'VariableDeclarator' && outer.id.type === 'Identifier' && inner.type === 'ClassExpression') pushClass(outer.id);
     else if (outer.type === 'VariableDeclarator') part = outer.id.name;
     else if (/^(?:Property|PropertyDefinition|MethodDefinition)$/.test(outer.type) && (!outer.computed || (outer.type === 'PropertyDefinition' && outer.key.type === 'Literal'))) part = String(outer.key.name ?? outer.key.value);
     else if (outer.type === 'ClassDeclaration' && outer.id) pushClass(outer.id);

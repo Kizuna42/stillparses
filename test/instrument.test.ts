@@ -99,6 +99,8 @@ ${head} {
   assert.deepEqual(await names("import { z } from 'zod';\n@Injectable() class Users { static body = z.string(); }\nexport { Users as default };\nfunction make() {\n  @Injectable() class Posts { static body = z.string(); }\n}\n"), ['Users.body', 'make.Posts.body']);
   // The name that the compiler makes up for a class if "this" is in it stands somewhere else.
   assert.deepEqual(await names("import { z } from 'zod';\n@Injectable() export default class { static a = z.string(); static b = this.a.optional(); }\n"), ['default.a', 'default.b']);
+  // A class that is taken apart at once has no name.
+  assert.deepEqual(await names("import { z } from 'zod';\nconst { body } = class { static body = z.string(); };\n"), ['body']);
   // Two classes with the same name are still told apart.
   for (const decorator of ['', '@Injectable() ']) {
     assert.deepEqual(await names(`import { z } from 'zod';\n${decorator}class Users { static body = z.string(); }\n{\n  ${decorator}class Users { static body = z.number(); }\n}\n`), ['Users.body', 'Users2.body']);
