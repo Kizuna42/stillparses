@@ -610,10 +610,15 @@ export class Payloads {
     const inner = unwrap(model);
     if (inner.kind !== 'leaf' || !inner.lengths) return;
     const lengths = new Set([...inner.lengths.flatMap((limit) => [limit, limit + 1, limit - 1]), ...counts(place, LONGEST_TEXT)]);
-    const texts = this.#fitting([...new Set([full, ...REALISTIC])], model, other).filter((text) => typeof text === 'string' && text !== '').slice(0, 3) as string[];
-    const fits = (text: string) => this.#fitting([text], model, other).length > 0;
+    const outer = this.#busy.at(-1);
+    // A rule that takes its time may reject all of these, and then nobody else gets to look at the clock.
+    const isLate = () => clock() > (outer?.until ?? this.#until) && ((outer ?? this).stopped = true);
+    const fits = (text: string) => !isLate() && this.#fitting([text], model, other).length > 0;
+    const texts: string[] = [];
+    for (const text of new Set([full, ...REALISTIC])) if (texts.length < 3 && typeof text === 'string' && text && fits(text)) texts.push(text);
     for (const length of [...lengths].filter((one) => one > 0 && one <= LONGEST_TEXT).sort((a, b) => a - b)) {
       for (const text of texts) {
+        if (isLate()) return;
         const next = resized(text, length, fits);
         if (next !== undefined) yield next;
       }
