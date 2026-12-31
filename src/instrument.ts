@@ -19,7 +19,7 @@ const DERIVE = new Set((
 const TELLING = new Set('extend safeExtend merge pick omit partial deepPartial required strict strip passthrough catchall superRefine nullish optional nullable'.split(' '));
 
 /** The ones that run a schema. */
-const USE = /^(?:safe)?(?:parse|decode|encode)(?:Async)?$/;
+const USE = /^(?:parse|decode|encode|safeParse|safeDecode|safeEncode)(?:Async)?$/;
 
 /** Zod itself, and packages whose functions make Zod schemas out of tables. */
 const ZOD = /^(?:zod|@zod\/mini|drizzle-zod|drizzle-orm\/zod)(?:\/|$)/;
@@ -131,13 +131,22 @@ function find(program: Node, code: string): { schemas: Found[]; local: Node[] } 
 
   const visit = (node: Node, around: Node[]) => {
     const outer = around.at(-1);
-    const schema = chain(node, outer, roots);
+    // A longer chain is looked at before its parts.
+    const schema = chainOf(node, roots);
     if (schema) {
+      // Zod may be given more schemas after this one, as in schema.parse(other.parse(input)).
+      const after = [...links(node, schema)];
+      const visitArguments = (some: Node[]) => some.forEach((link) => (link.arguments ?? []).forEach((one: Node) => visit(one, [...around, link])));
+      const names = after.map(({ property }) => property?.name);
+      const isUsed = names.some((name) => USE.test(name));
+      // The fields of a shape have been added along with the variable that they are in. Only their lines are still missing.
+      if (!isUsed && names.includes('shape') && isInVariable(around)) return visitArguments([...links(node)]);
       // A module-level variable has been added by its name already, unless it is for what the schema returns.
-      const isVariable = outer?.type === 'VariableDeclarator' && outer.id.type === 'Identifier' && !USE.test(node.callee.property?.name);
-      if (isVariable && !around.some(({ type }) => BLOCK.test(type) || FUNCTION.test(type))) return;
-      if (isClosed(schema, around)) schemas.push({ name: nameOf(around, node) || 'schema', likely: isLikely(schema, known), own: false, node: schema, text: code.slice(schema.start, schema.end) });
-      else local.push(schema);
+      const isVariable = outer?.type === 'VariableDeclarator' && outer.id.type === 'Identifier' && node.type === 'CallExpression' && !isUsed;
+      const isAdded = isVariable && !around.some(({ type }) => BLOCK.test(type) || FUNCTION.test(type));
+      if (!isAdded && isClosed(schema, around)) schemas.push({ name: nameOf(around, node) || 'schema', likely: isLikely(schema, known), own: false, node: schema, text: code.slice(schema.start, schema.end) });
+      else if (!isAdded) local.push(schema);
+      visitArguments(after);
       return;
     }
     for (const child of children(node)) visit(child, [...around, node]);
@@ -173,16 +182,17 @@ function zodNames(program: Node): Set<string> {
   return names;
 }
 
-/** The schema that a chain of calls builds, without a final .parse() or anything else that is not a schema. */
-function chain(node: Node, parent: Node | undefined, roots: Set<string>): Node | undefined {
-  if (node.type !== 'CallExpression') return undefined;
-  if (parent && ((parent.type === 'MemberExpression' && parent.object === node) || (parent.type === 'CallExpression' && parent.callee === node))) {
-    // Part of a longer chain, which was looked at first.
-    if (chainOf(parent, roots)) return undefined;
-  }
-  return chainOf(node, roots);
+/** Whether something is what a variable of the module holds, or stands in an object that it holds. */
+function isInVariable(around: Node[]): boolean {
+  return /^(?:VariableDeclarator|Property|SpreadElement)$/.test(around.at(-1)?.type ?? '') && around.every(({ type }) => /^(?:Export(?:Named|Default)Declaration|VariableDeclarat(?:ion|or)|ObjectExpression|Property|SpreadElement)$/.test(type));
 }
 
+/** The calls and properties that a chain consists of, from the last one back to "end", which is not part of them. */
+function* links(chain: Node, end?: Node): Generator<Node> {
+  for (let here = chain; here !== end && /^(?:Call|Member)Expression$/.test(here.type); here = here.callee ?? here.object) yield here;
+}
+
+/** The schema that a chain of calls builds, without a final .parse(), .shape or anything else that is not a schema. */
 function chainOf(node: Node, roots: Set<string>): Node | undefined {
   const calls: { node: Node; method: string }[] = [];
   let here = node;
@@ -210,7 +220,8 @@ function chainOf(node: Node, roots: Set<string>): Node | undefined {
     let last = fromZod ? first : first + 1;
     while (last > 0 && DERIVE.has(calls[last - 1]!.method)) last--;
     const schema = calls[last]?.node;
-    return schema && !/^(?:config|setErrorMap|toJSONSchema|registry|treeifyError|prettifyError|flattenError|formatError|locales)$/.test(calls[first]!.method) ? schema : undefined;
+    // What z.parse(schema, input) returns is no schema, but there is one in it.
+    return schema && !USE.test(calls[first]!.method) && !/^(?:config|setErrorMap|toJSONSchema|registry|treeifyError|prettifyError|flattenError|formatError|locales)$/.test(calls[first]!.method) ? schema : undefined;
   }
   return undefined;
 }
