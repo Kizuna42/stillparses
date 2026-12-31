@@ -384,6 +384,36 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(z.map(z.string(), z.object(shape)), z.map(z.string(), z.object(shape).strict()), ['rejected', '*', 'new Map([["a",{"a":"a","undeclaredKey":1}]])', rejected]);
   });
 
+  test(version + ': a change inside of an undeclared key', async () => {
+    const [text, number] = [z.string(), z.number()];
+    const env = (others: any) => z.object({ PORT: text }).catchall(others);
+    const inner = (shape: object) => env(z.object(shape));
+    const payload = (value: string) => '{"PORT":"a","undeclaredKey":' + value + '}';
+    await expect(env(text), env(text.trim()), ['changed', 'undeclaredKey', payload('" "'), /^" " is now ""$/]);
+    await expect(inner({ on: z.boolean().default(true) }), inner({ on: z.boolean().default(false) }), ['changed', 'undeclaredKey.on', payload('{}'), /^true is now false$/]);
+    const both = (value: number) => inner({ x: number.default(value), y: number.default(value) });
+    await expect(both(1), both(2), ['changed', 'undeclaredKey.x', payload('{}'), /^1 is now 2$/], ['changed', 'undeclaredKey.y', payload('{}'), /^1 is now 2$/]);
+    await expect(inner({ text, color: text.optional() }), inner({ text }), ['changed', 'undeclaredKey.color', payload('{"text":"a","color":"a"}'), /^is now dropped$/]);
+    // Here it is true, but only for the object in the key.
+    const [some, all] = [z.object({ x: number }), z.object({ x: number }).passthrough()];
+    await expect(env(some), env(all), ['changed', 'undeclaredKey', payload('{"x":1,"undeclaredKey":1}'), /^undeclared keys are now kept$/]);
+    await expect(env(all), env(some), ['changed', 'undeclaredKey', payload('{"x":1,"undeclaredKey":1}'), /^undeclared keys are now dropped$/]);
+    // Both versions keep the key, and only this value is gone.
+    const filled = text.transform((value: string) => value || undefined);
+    await expect(env(text), env(filled), ['changed', 'undeclaredKey', payload('""'), /^is now dropped$/]);
+    await expect(env(filled), env(text), ['changed', 'undeclaredKey', payload('""'), /^was dropped, is now ""$/]);
+    // A new field is an addition, as in any other object.
+    await expect(inner({ text }), inner({ text: text.trim(), size: number.default(1) }), ['changed', 'undeclaredKey.text', payload('{"text":" "}'), /^" " is now ""$/]);
+    await expect(z.set(inner({ text })), z.set(inner({ text, size: number.default(1) })));
+  });
+
+  test(version + ': .catchall() that is added or removed', async () => {
+    const [without, others] = [z.object({ a: z.string() }), z.object({ a: z.string() }).catchall(z.string())];
+    const payload = '{"a":"a","undeclaredKey":"a"}';
+    await expect(without, others, ['rejected', 'undeclaredKey', '{"a":"a","undeclaredKey":1}'], ['changed', '', payload, /^undeclared keys are now kept$/]);
+    await expect(others, without, ['accepted', 'undeclaredKey', '{"a":"a","undeclaredKey":1}'], ['changed', '', payload, /^undeclared keys are now dropped$/]);
+  });
+
   test(version + ': a field that is gone from an object that keeps other keys', async () => {
     type Pair = [older: unknown, newer: unknown];
     const [shape, only, kept] = [{ a: z.string() }, z.object({ id: z.string() }), (object: any) => object.passthrough()];
