@@ -15,7 +15,7 @@ export function addConfigs(tree: Tree): void {
   for (const file of configs) {
     if (!existsSync(join(root, file))) continue;
     // Links can give a file any number of names.
-    const real = realpathSync(join(root, file));
+    const real = realpathSync.native(join(root, file));
     if (seen.has(real)) continue;
     seen.add(real);
     const config = read<{ extends?: unknown; references?: unknown }>(join(root, file));
@@ -45,8 +45,9 @@ export function addConfigs(tree: Tree): void {
   function addPackage(modules: string, path: string): void {
     const name = nameOf(path);
     const source = join(installed, modules, name);
-    const real = existsSync(source) ? realpathSync(source) : undefined;
-    const own = real === undefined ? undefined : slashed(relative(realpathSync(installed), real));
+    // On Windows, a link may use the short name of a directory, as in RUNNER~1.
+    const real = existsSync(source) ? realpathSync.native(source) : undefined;
+    const own = real === undefined ? undefined : slashed(relative(realpathSync.native(installed), real));
     const isForeign = own !== undefined && /^\.\.(?:\/|$)|(?:^|\/)node_modules\/|^\w:/.test(own);
     // A package of the workspace can have been somewhere else in this version. It can also be linked under another name than its own.
     const isThere = own !== undefined && existsSync(join(root, own));
@@ -76,7 +77,7 @@ export function addConfigs(tree: Tree): void {
     let around = dirname(place);
     while (isFree(around)) around = dirname(around);
     try {
-      const way = relative(realpathSync(root), realpathSync(around));
+      const way = relative(realpathSync.native(root), realpathSync.native(around));
       if (/^\.\.(?:[\\/]|$)/.test(way) || isAbsolute(way) || !isFree(place)) return;
       mkdirSync(dirname(place), { recursive: true });
       make(place);

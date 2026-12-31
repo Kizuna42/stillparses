@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -307,7 +307,8 @@ test('aliases that a tsconfig.json gets from a package or from a file that git i
     const root = repository(Object.assign({ '.gitignore': 'node_modules\n.gen\n/whole/tsconfig.json\n', ...more }, ...apps), ignored);
     for (const [name, directory] of Object.entries(links)) {
       mkdirSync(dirname(join(root, name)), { recursive: true });
-      symlinkSync(join(root, directory), join(root, name), 'junction');
+      // A package manager uses the path that git has as well, and not the short name of the temporary directory on Windows.
+      symlinkSync(realpathSync.native(join(root, directory)), join(root, name), 'junction');
     }
     return root;
   };
