@@ -438,6 +438,12 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
         assert.deepEqual([findings, missing], [[], ['shop-kit']], String(index));
       }
     }
+    // Each package is listed, as the first one may not be installed.
+    const { usd }: any = standIn('bank-kit');
+    for (const [older, newer] of [[price({ currency: euro }), price({ currency: yen, more: [usd] })], [list().catch(['EUR']), list().catch([yen, usd])], [list().catch([euro]), list().catch([usd])]]) {
+      const { findings, missing } = await run(older, newer);
+      assert.deepEqual([findings, missing.toSorted()], [[], ['bank-kit', 'shop-kit']]);
+    }
     // The rest is still compared.
     const field = (value: unknown, most: number) => z.object({ currencies: list().default(value), n: z.number().max(most) });
     await expect(field(['EUR'], 9), field([yen], 5), ['rejected', 'n', '{"n":6}']);

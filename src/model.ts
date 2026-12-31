@@ -4,7 +4,7 @@ import { LONGEST, stringValues, type StringRules } from './strings.ts';
 import { numberValues, type NumberRules } from './numbers.ts';
 import { describe } from './same.ts';
 import { standIn, standInLabel } from './stand-in.ts';
-import { isPlain, labelWithin } from './walk.ts';
+import { isPlain, labelsWithin } from './walk.ts';
 
 /** The part of a Zod schema that Zod 3, Zod 4 and Zod Mini have in common. */
 export interface Schema {
@@ -112,9 +112,9 @@ export class Reader {
   /** The same for values to try. One with a stand-in in it is not one of them. Nor is an instance of a class that only one version has. */
   #real(values: unknown[]): unknown[] {
     return values.filter((value) => {
-      const label = labelWithin(value);
-      if (label) this.standIns.add(label);
-      return label === undefined && !isInstance(value);
+      const labels = [...labelsWithin(value)];
+      for (const label of labels) this.standIns.add(label);
+      return !labels.length && !isInstance(value);
     });
   }
 

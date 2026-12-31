@@ -427,14 +427,19 @@ export function isPlain(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
-/** The package that a stand-in replaces, also if it is somewhere in a list or in a plain object. Such a value can hold itself. */
+/** The package that a stand-in replaces, also if it is somewhere in a list or in a plain object. */
 export function labelWithin(value: unknown): string | undefined {
+  return labelsWithin(value).next().value;
+}
+
+/** The same for all that are in there. Such a value can hold itself. */
+export function* labelsWithin(value: unknown): Generator<string, undefined> {
   // A set also goes through what is added to it on the way.
   const all = new Set([value]);
   for (const one of all) {
     const label = standInLabel(one);
-    if (label !== undefined) return label;
-    if (Array.isArray(one) || isPlain(one)) for (const item of Object.values(one)) all.add(item);
+    if (label !== undefined) yield label;
+    else if (Array.isArray(one) || isPlain(one)) for (const item of Object.values(one)) all.add(item);
   }
   return undefined;
 }

@@ -5,7 +5,7 @@ import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
 import { blame, explained, standInLabel, touch } from './stand-in.ts';
 import { isByChance, restart } from './steady.ts';
-import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, labelWithin, own, ranked, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, labelsWithin, own, ranked, set, STRANGER, unwrap } from './walk.ts';
 
 /**
  * rejected: the old version accepts a payload that the new one rejects. Data written before the change is at risk.
@@ -596,8 +596,8 @@ export function* differences(before: unknown, after: unknown, path: PropertyKey[
     yield* whole(before, after, path, [{ place: 'fields', index: 0, differences: [...differences({ ...before }, { ...after })] }]);
   } else {
     // What a package would have made of the value is not known without the package, nor how many items it would have added to a list.
-    const label = labelWithin(before) ?? labelWithin(after);
-    if (label !== undefined) touch(label, true);
+    const labels = new Set([...labelsWithin(before), ...labelsWithin(after)]);
+    if (labels.size) for (const label of labels) touch(label, true);
     else if (before === undefined) yield { path, after };
     else if (after === undefined) yield { path, before };
     else if (typeof before === 'function' && typeof after === 'function') return;
