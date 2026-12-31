@@ -212,7 +212,8 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     if (full === 'Object.fromEntries') return given.slice(0, 1).forEach((one) => asked.set(one, '__lookKeys'));
     if (KEYED.test(full)) return given.slice(0, 1).forEach((one) => asked.set(one, '__ownKeys'));
     if (CONVERT.test(full)) return passed.has(node) ? undefined : given.forEach(askEach);
-    if (isNative(callee)) given.forEach((one) => ask(one, OWN));
+    if (isAssign(node) && isNative(callee) && !passed.has(node)) asked.set(callee, '__assign');
+    else if (isNative(callee)) given.forEach((one) => ask(one, OWN));
     if (name !== undefined && MASK.test(name)) given.forEach(askEach);
     // How often something is called can be all that comes of it.
     if (name === 'reduce' || name === 'reduceRight') askOwner(callee.object, '__count');
@@ -233,7 +234,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     for (const one of given) {
       // The rule that uses a pattern shows what is in it.
       if (name === 'regex' && one.type === 'NewExpression') passed.add(one);
-      if (one.type === 'ObjectExpression' && FIELDS.test(name ?? '')) passed.add(one);
+      if ((one.type === 'ObjectExpression' || isAssign(one)) && FIELDS.test(name ?? '')) passed.add(one);
       if (one.type === 'ArrayExpression' && isOut && CHOICES.test(name ?? '')) passed.add(one);
       if (isOut && !owner && !WHOLE.test(name ?? '')) divide(one);
     }
@@ -571,6 +572,9 @@ function rootFinder(): (node: Node) => Node {
 }
 
 const OWN = '__own';
+
+/** Whether it is a call of Object.assign(). */
+const isAssign = ({ type, callee }: Node): boolean => type === 'CallExpression' && callee.object?.name === 'Object' && !callee.computed && callee.property.name === 'assign';
 
 const isLength = ({ type, computed, property }: Node): boolean => type === 'MemberExpression' && !computed && /^(?:length|size)$/.test(property.name);
 
