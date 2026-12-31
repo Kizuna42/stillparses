@@ -86,6 +86,22 @@ function holder(outer: Model | undefined, key: string | number | typeof EACH, or
   return found.find((one) => one.kind === 'object' && one.keys.has(key as string)) ?? found[0];
 }
 
+/**
+ * What an intersection is compared with: if that is a union, the option that has the most in common with all of it. One
+ * side alone may not know the type of the event. If a side is a union, its options can be those of the other version.
+ */
+export function opposite(both: Model, other: Model): Model {
+  const inner = unwrap(other);
+  if (inner.kind !== 'union' || !isObject(both)) return other;
+  return like(both)(optionsOf(inner))[0] ?? other;
+}
+
+/** Whether a schema is an object, or an intersection of nothing but objects. */
+function isObject(model: Model, depth = 0): boolean {
+  const inner = unwrap(model);
+  return inner.kind === 'object' || (inner.kind === 'both' && depth < 20 && inner.sides.every((side) => isObject(side(), depth + 1)));
+}
+
 /** The same intersection, with the parts first that have the most in common with one side of another. */
 export function facing(side: Model, other: Model): Model {
   const both = unwrap(other);
@@ -141,30 +157,107 @@ export function like(model: Model): Order {
   return (options) => options.map((option) => ({ option, score: likeness(model, option) })).sort((a, b) => b.score - a.score).map(({ option }) => option);
 }
 
-const scores = new WeakMap<Model, WeakMap<Model, number>>();
+/** How far to look into two schemas to tell how much they have in common. */
+const DEEPEST = 4;
 
-function likeness(one: Model, two: Model): number {
-  const known = scores.get(one) ?? scores.set(one, new WeakMap()).get(one)!;
-  let score = known.get(two);
-  if (score !== undefined) return score;
+/** What it counts if two literals differ, such as the types of two events. This outweighs everything else. */
+const OTHER_TYPE = -1_000;
+
+/** For each depth, as one schema can be in several places of another. */
+const scores = new WeakMap<Model, WeakMap<Model, number[]>>();
+
+function likeness(one: Model, two: Model, depth = DEEPEST): number {
   const [a, b] = [unwrap(one), unwrap(two)];
-  score = kinship(a, b);
-  if (a.kind === 'object' && b.kind === 'object') {
-    for (const [key, inner] of a.keys) score += b.keys.has(key) ? kinship(unwrap(inner()), unwrap(b.keys.get(key)!())) : -1;
-    for (const key of b.keys.keys()) if (!a.keys.has(key)) score--;
-  }
-  known.set(two, score);
+  const known = scores.get(a) ?? scores.set(a, new WeakMap()).get(a)!;
+  const all = known.get(b) ?? known.set(b, []).get(b)!;
+  return (all[depth] ??= measure(a, b, depth));
+}
+
+function measure(a: Model, b: Model, depth: number): number {
+  if (a.kind === 'union' || b.kind === 'union') return choice(optionsOf(a), optionsOf(b), depth) - (a.kind === b.kind ? 0 : 1);
+  if (depth === 0) return kinship(a, b);
+  // Another type of event is not worth a closer look. Without this, each of many large options would get one at each of the others.
+  const near = depth > 1 ? likeness(a, b, 1) : 0;
+  if (near < OTHER_TYPE / 2) return near;
+  const [ones, twos] = [partsOf(a), partsOf(b)];
+  let score = kinship(a, b);
+  if (a.kind !== b.kind && !(fieldsOf(a) && fieldsOf(b))) return score;
+  // What is further in counts a little less, so that the type of the event itself comes first.
+  for (const [key, inner] of ones) score += twos.has(key) ? likeness(inner(), twos.get(key)!(), depth - 1) * 0.9 : -1;
+  for (const key of twos.keys()) if (!ones.has(key)) score--;
   return score;
 }
 
-/** The same without a look at what is further in. Two literals that differ, such as the types of two events, outweigh everything else. */
+/** What two unions have in common: for each option of the first, what the best one of the second has. */
+function choice(ones: Model[], twos: Model[], depth: number): number {
+  const best = ones.map((one) => Math.max(...twos.map((two) => likeness(one, two, depth))));
+  if (best.every((score) => score < OTHER_TYPE / 2)) return OTHER_TYPE;
+  return best.reduce((sum, score) => sum + Math.max(score, -10), 0) / best.length;
+}
+
+/** A function can make a new union each time that it is asked for what is inside. */
+const MOST_OPTIONS = 1_000;
+
+/** All options of a union, also of those in it. */
+function optionsOf(model: Model, found = new Set<Model>()): Model[] {
+  const inner = unwrap(model);
+  if (found.has(inner) || found.size >= MOST_OPTIONS) return [];
+  found.add(inner);
+  if (inner.kind === 'union') for (const option of inner.options) optionsOf(option(), found);
+  return [...found].filter(({ kind }) => kind !== 'union');
+}
+
+/** What is in a schema, by its place. */
+function partsOf(model: Model): Map<string | number, () => Model> {
+  switch (model.kind) {
+    case 'array':
+    case 'set':
+      return new Map([['item', model.item]]);
+    case 'tuple':
+      return new Map<string | number, () => Model>([...model.items.entries(), ...(model.rest ? [['rest', model.rest] as const] : [])]);
+    case 'record':
+    case 'map':
+      return new Map([['key', model.key], ['value', model.value]]);
+    default:
+      return fieldsOf(model) ?? new Map();
+  }
+}
+
+/** The fields of an object, or of both sides of an intersection. If both have the same one, a literal says more. */
+function fieldsOf(model: Model, depth = 0): Map<string, () => Model> | undefined {
+  if (model.kind === 'object') return model.keys;
+  if (model.kind !== 'both' || depth > 20) return undefined;
+  const all = model.sides.map((side) => fieldsOf(unwrap(side()), depth + 1)).filter((one) => one !== undefined);
+  if (!all.length) return undefined;
+  const result = new Map(all[0]);
+  for (const [key, inner] of all[1] ?? []) {
+    const known = result.get(key);
+    if (!known || !isLiteral(unwrap(known()))) result.set(key, inner);
+  }
+  return result;
+}
+
+function isLiteral(model: Model): boolean {
+  return model.kind === 'leaf' && model.values.length === 1;
+}
+
+/** The same without a look at what is further in. */
 function kinship(a: Model, b: Model): number {
   if (a.kind !== b.kind) return -2;
   if (a.rules === b.rules) return 2;
   if (a.kind !== 'leaf' || b.kind !== 'leaf') return 1;
-  if (a.values.slice(0, 50).some((value) => accepts(a, value) && accepts(b, value))) return 1;
-  return a.values.length === 1 || b.values.length === 1 ? -100 : -2;
+  // Large options have the same few kinds of text and number over and over again.
+  const known = a.code || b.code ? undefined : (leaves.get(a.rules) ?? leaves.set(a.rules, new Map()).get(a.rules)!);
+  let score = known?.get(b.rules);
+  if (score === undefined) {
+    const isShared = a.values.slice(0, 50).some((value) => accepts(a, value) && accepts(b, value));
+    score = isShared ? 1 : isLiteral(a) || isLiteral(b) ? OTHER_TYPE : -2;
+    known?.set(b.rules, score);
+  }
+  return score;
 }
+
+const leaves = new Map<string, Map<string, number>>();
 
 /** Asks the option first that accepts a value, or else the one that was most likely meant by it. */
 export function fit(value: unknown): Order {

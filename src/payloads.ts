@@ -10,7 +10,7 @@ import { equal, fingerprint } from './same.ts';
 import { EACH, made, show } from './show.ts';
 import { touched } from './stand-in.ts';
 import { REALISTIC } from './strings.ts';
-import { accepts, along, at, complaints, facing, ignores, inside, isPlain, like, prune, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, complaints, facing, ignores, inside, isPlain, like, opposite, prune, set, STRANGER, unwrap } from './walk.ts';
 
 /** Tried in every position, whatever the schema asks for. In an object, undefined means that the key is left out. */
 const WRONG: unknown[] = [undefined, null, true, 0, '', 'a', '1', [], {}];
@@ -518,8 +518,9 @@ export class Payloads {
         yield* takeTurns(model.options.map((option) => this.#vary(option(), other, place)));
         break;
       case 'both': {
+        const its = other && opposite(model, other);
         for (const side of model.sides) {
-          for (const value of this.#vary(side(), other && facing(side(), other), place)) yield isPlain(value) && isPlain(full) ? joined(full, side(), value) : value;
+          for (const value of this.#vary(side(), its && facing(side(), its), place)) yield isPlain(value) && isPlain(full) ? joined(full, side(), value) : value;
         }
         break;
       }
