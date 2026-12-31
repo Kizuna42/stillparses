@@ -87,6 +87,20 @@ test('several schemas in one place', () => {
   assert.equal(found.compared, 4);
 });
 
+test('static schemas of a class with a decorator', () => {
+  const users = (...lines: string[]) => "import { z } from 'zod';\nimport { Controller } from '@nestjs/common';\n\n@Controller('users')\nexport class UsersController {\n" + lines.map((line) => '  static readonly ' + line + ';\n').join('') + '}\n';
+  const [create, update, invite] = ['create = z.object({ email: z.string() })', 'update = z.object({ name: z.string().max(80) })', 'invite = z.object({ token: z.string() })'] as const;
+  const root = installZod(put({ 'a/users.ts': users(create, update), 'b/users.ts': users(create, update.replace('80', '50'), invite), 'c/users.ts': users(invite, update) }));
+  assert.deepEqual(brief(json(root, 'a', 'b')), ['rejected UsersController.update users.ts:7 name {"name":"a".repeat(51)}']);
+  assert.equal(json(root, 'a', 'b', '--only', 'UsersController').findings.length, 1);
+  const { code, out } = run(root, 'a', 'b');
+  assert.equal(code, 1);
+  assert.doesNotMatch(out, /removed or renamed|__publicField/);
+  // One that is gone is not compared with a new one.
+  assert.deepEqual(brief(json(root, 'a', 'c')), []);
+  assert.match(run(root, 'a', 'c').out, /removed or renamed: UsersController\.create\n/);
+});
+
 test('a schema that is used right where it is written', () => {
   for (const zod of ['zod', 'zod/v3']) {
     const source = (user: string, env: string, shape: string) => `import { z } from '${zod}';

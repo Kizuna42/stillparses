@@ -316,8 +316,8 @@ function wait(value: unknown): unknown {
   return (value as Promise<unknown>).then((item) => (statement.first === undefined ? item : guess(statement.first, item)));
 }
 
-/** The same for a list of them. */
-const waitEach = (value: unknown): unknown => (Array.isArray(value) && value.some((one) => types.isPromise(one) && promises.has(one)) ? value.map(wait) : value);
+/** The same for a list of them, which is read only once, like the code itself would do it. */
+const waitEach = (value: unknown): unknown => (Array.isArray(value) ? Array.from(value, (one) => wait(one)) : value);
 
 /** Runs what is in a getter. */
 function got(run: () => unknown): unknown {

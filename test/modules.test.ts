@@ -242,6 +242,7 @@ test('schemas that a package only seems to have a say in', () => {
     read: (most) => `const forms = { S: z.string().max(${most}) };\nexport const names = Object.entries(forms).map(([name]) => (flags.wide ? name : 1));\nexport const S = forms.S.min(0);`,
     handed: (most) => `const forms = { S: z.string().max(${most}) }, list = (all) => Object.keys(all).filter(() => flags.wide);\nexport const names = list(forms);\nexport const S = forms.S.min(0);`,
     once: (most) => `let reads = 0;\nconst limits = [];\nObject.defineProperty(limits, 0, { get: () => ++reads });\nexport const S = z.string().max(limits.reduce((sum, one) => sum + one, ${most} - 1));`,
+    onceEach: (most) => `let reads = 0;\nconst limits = [];\nObject.defineProperty(limits, 0, { get: () => Promise.resolve(++reads) });\nexport const S = z.string().max((await Promise.all(limits))[0] + ${most} - 1);`,
     promise: (most) => `const start = () => Object.assign(Promise.resolve(1), { most: ${most} }), started = start();\nexport const S = z.string().max(started.most);`,
     rule: (most) => `const limits = { get most() { return Promise.resolve(${most}); } };\nexport const other = z.string().refine((text) => !flags.wide || text !== 'x');\nexport const S = z.string().refine(async (text) => text.length <= await limits.most);`,
   };
