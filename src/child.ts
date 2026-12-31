@@ -13,7 +13,7 @@ import module, { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import type { Comparison } from './compare.ts';
-import { compare } from './compare.ts';
+import { compare, count } from './compare.ts';
 import { constants, toTry, type Constants } from './constants.ts';
 import { actual, apart, decider, made } from './decisions.ts';
 import type { Entry } from './instrument.ts';
@@ -51,6 +51,8 @@ export interface Job {
   hopeless: string[];
   /** Schemas that are done, or that took too long in an earlier attempt. */
   skip: string[];
+  /** Schemas that an earlier attempt found to be the same, but for which it did not get to count the recorded payloads. */
+  uncounted: string[];
   /** Which part of the work is for this process, for example the first of four. */
   share: [index: number, count: number];
   recorded?: string[];
@@ -65,6 +67,8 @@ export type Message =
   | { type: 'start'; schema: Name }
   | ({ type: 'result' } & Result)
   | { type: 'stuck'; schema: Name; reason: string }
+  | { type: 'counting' }
+  | ({ type: 'counted'; schema: Name } & Pick<Comparison, 'recorded' | 'stopped'>)
   | { type: 'done' };
 
 declare global {
@@ -113,6 +117,9 @@ export interface Foreign {
 
 /** Milliseconds for the schemas of one process. Only a very large change needs more, and then each schema that is left gets a second. */
 const TOTAL = 60_000;
+
+/** The same for counting the recorded payloads that the schemas accept which are the same in both versions. */
+const COUNTING = 8_000;
 
 const { exit, send } = process;
 const tell = (message: Message) => new Promise<void>((resolve) => send!.call(process, message, () => resolve()));
@@ -191,9 +198,11 @@ async function work(job: Job): Promise<void> {
   };
   const mentions = (schema: Schema) => mentioned(schema).values;
   const untried = (schema: Schema) => mentioned(schema).rest;
-  const [index, count] = job.share;
+  const [index, processes] = job.share;
   const end = performance.now() + TOTAL;
-  for (const [older, newer] of some.filter((_, at) => at % count === index)) {
+  const mine = some.filter((_, at) => at % processes === index);
+  const uncounted = new Set(job.uncounted);
+  for (const [older, newer] of mine) {
     const schema = nameOf(newer);
     if (job.skip.includes(keyOf(schema))) continue;
     await tell({ type: 'start', schema });
@@ -201,10 +210,19 @@ async function work(job: Job): Promise<void> {
     try {
       const comparison = await compare(older.schema, newer.schema, { recorded, first: wanted?.get(keyOf(schema))?.flatMap(remade), constants: changed && toTry(changed), cut: changed?.cut, mentions, untried, most: job.most, time: Math.min(8_000, Math.max(1_000, (end - performance.now()) / 4)), zod: job.zod });
       const upgraded = zodOf(older.schema, job.zod[0]) !== zodOf(newer.schema, job.zod[1]);
+      if (comparison.same && comparison.stopped) uncounted.add(keyOf(schema));
       await tell({ type: 'result', schema, comparison, upgraded, untouched: older.hash === newer.hash });
     } catch (error) {
       await tell({ type: 'stuck', schema, reason: reasonOf(error) });
     }
+  }
+  if (!recorded || !uncounted.size) return;
+  // This only says which schema the payloads are for, so it takes no time from the search.
+  await tell({ type: 'counting' });
+  const until = performance.now() + COUNTING;
+  for (const [older, newer] of mine) {
+    const schema = nameOf(newer);
+    if (uncounted.has(keyOf(schema))) await tell({ type: 'counted', schema, ...(await count(older.schema, recorded, until, job.zod[0])) });
   }
 }
 
