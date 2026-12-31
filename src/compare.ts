@@ -165,15 +165,14 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
 /** Whether a rule may compare with a constant that is not tried. What both versions have in common makes no difference. */
 function isCut(older: Model, newer: Model, { constants = [], cut = false, mentions = () => [], untried = () => [] }: Hints): boolean {
   let coded = false;
-  const tried = new Set(constants.map((value) => show(value)));
+  const schemas = new Set<Schema>();
   const [one, two] = [older, newer].map((model) => {
     const all = new Set([model]);
     const rest = new Set<string>();
     for (const model of all) {
       for (const fn of model.functions) if (constantsIn(fn).cut) rest.add(Function.prototype.toString.call(fn));
-      const more = untried(model.schema);
-      if (more.length) for (const value of mentions(model.schema)) tried.add(show(value));
-      for (const text of more) rest.add(text);
+      for (const text of untried(model.schema)) rest.add(text);
+      schemas.add(model.schema);
       if (model.functions.some((fn) => !OF_ZOD.test(Function.prototype.toString.call(fn)))) coded = true;
       for (const [, child] of children(model)) if (all.size < MOST) all.add(child());
     }
@@ -182,7 +181,11 @@ function isCut(older: Model, newer: Model, { constants = [], cut = false, mentio
     return rest;
   }) as [Set<string>, Set<string>];
   if (cut && coded) return true;
-  return [...one, ...two].some((text) => one.has(text) !== two.has(text) && !tried.has(text));
+  const news = [...one, ...two].filter((text) => one.has(text) !== two.has(text));
+  if (!news.length) return false;
+  // What is among the first items of a list in one version is tried on both.
+  const tried = new Set([...constants, ...[...schemas].flatMap(mentions)].map((value) => show(value)));
+  return news.some((text) => !tried.has(text));
 }
 
 /** Puts a message on one line. Other spaces stay, as they may be in a value that it quotes. */

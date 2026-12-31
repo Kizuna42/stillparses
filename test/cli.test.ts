@@ -113,10 +113,10 @@ test('it says so if more values changed than can be tried', () => {
   assert.deepEqual(json(root, '--base', 'main').notChecked, ['Schemas with a rule that may compare with a value that was not tried, as there are too many: Title, Post']);
 
   // Of a list in a rule, the first items are tried. The lines that changed do not help if they are not code.
-  const names = (last: string, ...first: string[]) => JSON.stringify([...first, ...Array.from({ length: 60 }, (_, index) => 'name' + index), last]);
+  const names = (last: string, length = 60, ...first: string[]) => JSON.stringify([...first, ...Array.from({ length }, (_, index) => 'name' + index), last]);
   const rule = (name: string) => "import { z } from 'zod';\nimport NAMES from './" + name + ".json';\nimport './limit';\nexport const " + name + ' = z.string().refine((text) => !NAMES.includes(text));\n';
   // What was among the first items in one version, and is behind them now, has been tried.
-  const lists = (last: string, limit: number): Files => ({ 'moved.ts': rule('moved'), 'moved.json': limit === 1 ? names('root') : names('root', 'admin'), 'changed.ts': rule('changed'), 'changed.json': names(last), 'same.ts': rule('same'), 'same.json': names('root'), 'limit.ts': 'export const LIMIT = ' + limit + ';\n' });
+  const lists = (last: string, limit: number): Files => ({ 'moved.ts': rule('moved'), 'moved.json': limit === 1 ? names('root') : names('root', 60, 'admin'), 'longer.ts': rule('longer'), 'longer.json': limit === 1 ? names('root', 49) : names('root', 49, 'admin'), 'changed.ts': rule('changed'), 'changed.json': names(last), 'same.ts': rule('same'), 'same.json': names('root'), 'limit.ts': 'export const LIMIT = ' + limit + ';\n' });
   assert.deepEqual(json(repository(lists('admin', 1), lists('owner', 2)), '--base', 'main').notChecked, ['Schemas with a rule that may compare with a value that was not tried, as there are too many: changed']);
 });
 
