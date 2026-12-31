@@ -335,6 +335,38 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     assert.match(findings[0]!.reason, /"created"\|"moved"\|"sent"$/);
   });
 
+  test(version + ': a union in a field that is inside another union', async () => {
+    const found = async (older: unknown, newer: unknown) => (await run(older, newer)).findings.map(({ path, short }) => [path, short]);
+    const size = (...sizes: string[]) => z.object({ content: z.union([z.string(), z.object({ size: z.union([z.enum(sizes), z.null()]) })]) });
+    assert.deepEqual((await found(size('s', 'm', 'l'), size('s'))).map(([path]) => path), ['content.size']);
+    // Each .or() makes another union around the last one.
+    const status = (...all: string[]) => z.object({ status: z.enum(all).or(z.number()).or(z.null()) });
+    assert.deepEqual(await found(status('a', 'b'), status('a')), [['status', '{"status":"b"}']]);
+    const role = (...all: string[]) => z.object({ users: z.array(z.object({ role: z.enum(all).or(z.number()).or(z.null()) })) });
+    assert.deepEqual(await found(role('a', 'b'), role('a')), [['users[].role', '{"users":[{"role":"b"}]}']]);
+    const record = (...all: string[]) => z.record(z.string(), z.union([z.object({ v: z.union([z.object({ n: z.enum(all) }), z.string()]) }), z.null()]));
+    assert.deepEqual((await found(record('a', 'b'), record('a'))).map(([path]) => path), ['*.v.n']);
+    const three = (...all: string[]) => z.object({ a: z.union([z.object({ b: z.union([z.object({ c: z.union([z.object({ d: z.enum(all) }), z.literal(0)]) }), z.string()]) }), z.null()]) });
+    assert.deepEqual((await found(three('x', 'y'), three('x'))).map(([path]) => path), ['a.b.c.d']);
+    const several = (...all: string[]) => z.object({ a: z.union([z.object({ b: z.union([z.object({ c: z.union([z.enum(all), z.literal(0)]) }), z.object({ d: z.string() })]) }), z.null()]) });
+    const gone = (await run(several('x', 'y', 'z'), several('x'))).findings;
+    assert.deepEqual(gone.map(({ path, values }) => [path, values.toSorted()]), [['a.b.c', ['"y"', '"z"']]]);
+  });
+
+  test(version + ': a function in a union that passes on the issues of another schema', async () => {
+    const inner = (...all: string[]) => z.object({ b: z.union([z.object({ c: z.enum(all) }), z.null()]) });
+    const passing = (...all: string[]) => z.object({ b: z.any() }).superRefine((value: unknown, context: any) => {
+      for (const issue of inner(...all).safeParse(value).error?.issues ?? []) context.addIssue({ ...issue, fatal: true });
+    });
+    const outer = (...all: string[]) => z.object({ x: z.union([passing(...all), z.null()]) });
+    assert.deepEqual((await run(outer('a', 'b'), outer('a'), { recorded: [{ x: { b: { c: 'b' } } }] })).findings.map(({ path }) => path), ['x.b.c']);
+    // An issue of its own can have anything in it.
+    const own = (most: number) => z.object({ x: z.union([z.object({ b: z.number() }).superRefine(({ b }: any, context: any) => {
+      if (b > most) context.addIssue({ code: 'custom', path: ['b'], message: 'Too much', fatal: true, unionErrors: [new Error('no')] });
+    }), z.null()]) });
+    assert.deepEqual((await run(own(9), own(5), { recorded: [{ x: { b: 7 } }] })).findings.map(({ path, reason }) => [path, reason]), [['x.b', 'Too much']]);
+  });
+
   test(version + ': all values of the wrong type are one finding', async () => {
     const { findings } = await run(z.object({ body: z.any() }), z.object({ body: z.record(z.string(), z.any()) }));
     assert.equal(findings.length, 1);
