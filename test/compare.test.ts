@@ -572,6 +572,13 @@ test('a record that needs more than 50 keys', async () => {
   assert.deepEqual([findings.map(({ path }) => path), stopped, hollow], [['*'], false, false]);
 });
 
+test('records in records that need many keys leave time for the rest', async () => {
+  const names = Array.from({ length: 250 }, (_, index) => 'c' + index);
+  const nested = z.record(z.enum(names), z.record(z.enum(names), z.record(z.enum(names), z.number())));
+  const note = (most: number) => z.object({ deep: nested.optional(), note: z.string().max(most) });
+  await expect(note(100), note(50), ['rejected', 'note', '{"note":"a".repeat(51)}']);
+});
+
 test('a record that has a long list of keys but does not need them all', async () => {
   const names = Array.from({ length: 1_000 }, (_, index) => 'c' + index) as [string, ...string[]];
   for (const make of [(most: number) => z.partialRecord(z.enum(names), z.number().max(most)), (most: number) => z3.record(z3.enum(names), z3.number().max(most))]) {

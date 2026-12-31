@@ -38,6 +38,9 @@ const MOST_PAIRS = 2_000;
 /** How many keys of a list a record gets, and how many if it is not accepted without the others. */
 const [FEW_KEYS, ALL_KEYS] = [50, 1_000];
 
+/** Characters in an ordinary record. It is in every payload for what is around it, and records in records multiply. */
+const LARGEST_RECORD = 200_000;
+
 /** The share of the time that the search for ordinary values may take, which comes before everything else. */
 const PREPARATION = 3 / 8;
 
@@ -350,8 +353,12 @@ export class Payloads {
       case 'map': {
         const item = child(model.value(), EACH);
         const [few, all] = [FEW_KEYS, ALL_KEYS].map((most) => this.#keys(model.key(), place, most)) as [unknown[], unknown[]];
+        const each = show(item).length;
+        const fits = (keys: unknown[]) => keys.length * each <= LARGEST_RECORD;
         // Every payload gets longer with all of the keys, so they are only for a record that needs them.
-        for (const some of [few, ...(all.length > few.length ? [all] : []), few.slice(0, 1), []]) yield collect(model.kind, some.map((key) => [key, item]));
+        const more = all.length > few.length && fits(all) ? [all] : [];
+        const less = [few.slice(0, 1), []];
+        for (const some of fits(few) ? [few, ...more, ...less] : [...less, few]) yield collect(model.kind, some.map((key) => [key, item]));
         return;
       }
       case 'union':
