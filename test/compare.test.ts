@@ -1134,12 +1134,12 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
 
   test(version + ': a slow rule in code that rejects a text of any other length', async () => {
     const isSlow = (text: string) => {
-      if (text.length > 100 && text.startsWith('http')) for (const began = performance.now(); performance.now() - began < 10;);
+      if (text.length > 100 && text.startsWith('http')) for (const began = performance.now(); performance.now() - began < 20;);
       return text === 'https://example.com';
     };
     const link = (most: number) => z.string().max(most).refine(isSlow);
     const began = performance.now();
-    const { stopped } = await run(link(5_000), link(4_000), { constants: Array.from({ length: 60 }, (_, index) => 200 + index), time: 300 });
+    const { stopped } = await run(link(5_000), link(4_000), { constants: Array.from({ length: 60 }, (_, index) => 200 + index), time: 100 });
     assert.deepEqual([stopped, performance.now() - began < 2_000], [true, true]);
   });
 

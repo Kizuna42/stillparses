@@ -616,13 +616,21 @@ export class Payloads {
     const fits = (text: string) => !isLate() && this.#fitting([text], model, other).length > 0;
     const texts: string[] = [];
     for (const text of new Set([full, ...REALISTIC])) if (texts.length < 3 && typeof text === 'string' && text && fits(text)) texts.push(text);
-    for (const length of [...lengths].filter((one) => one > 0 && one <= LONGEST_TEXT).sort((a, b) => a - b)) {
-      for (const text of texts) {
-        if (isLate()) return;
+    const inOrder = [...lengths].filter((one) => one > 0 && one <= LONGEST_TEXT).sort((a, b) => a - b);
+    // What is allowed goes from the length of the text to a limit, so after a few that are not, the next ones will not be either.
+    const resize = function* (text: string, some: number[]): Generator<string> {
+      let missed = 0;
+      for (const length of some) {
+        if (missed === MOST_MISSED || isLate()) return;
         const next = resized(text, length, fits);
+        missed = next === undefined ? missed + 1 : 0;
         if (next !== undefined) yield next;
       }
-    }
+    };
+    yield* takeTurns(texts.flatMap((text) => [
+      resize(text, inOrder.filter((length) => length < text.length).reverse()),
+      resize(text, inOrder.filter((length) => length >= text.length)),
+    ]));
   }
 
   /** The same object with one key changed, or two if a refinement may compare them. */
@@ -853,6 +861,9 @@ function written(place: Place): string[] {
 /** The longest text and the longest list to make because some code mentions their length. */
 const LONGEST_TEXT = 1_000_000;
 const MANY = 1_000;
+
+/** How many lengths in a row a rule may reject before a text is not made any longer or shorter. */
+const MOST_MISSED = 5;
 
 /** How large a list may be in which all items differ, in characters and with something for each item: to be tried before other things, and at all. */
 const SOON = 20_000;
