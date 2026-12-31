@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { candidates, check } from '../src/check.ts';
+import { candidates, check, type Report } from '../src/check.ts';
 import { unchecked } from '../src/report.ts';
 import { brief, git, installZod, installZod3, json, prefixed, put, repository, run, type Files } from './project.ts';
 
@@ -313,6 +313,58 @@ export const both = z.intersection(z.object({ [PREFIX]: z.string() }), z.object(
   }
 });
 
+test('an object whose keys are constants of a package', () => {
+  const source = (zod: string, most: number) => `import { z } from '${zod}';
+import { Role } from 'shop-kit';
+const SEATS = { [Role.User]: 5, [Role.Admin]: ${most} };
+export const seats = z.number().max(SEATS.admin);
+const NAMED = { [\`\${Role.Admin}_seats\`]: ${most} };
+export const named = z.number().max(NAMED.admin_seats);
+const role = z.enum(['user', 'admin']), CONFIG = { levels: { [Role.User]: 1, [Role.Admin]: ${most} } };
+export const nested = role.transform((one) => CONFIG.levels[one] ?? 0);
+const LEVELS = { [Role.User]: 1, [Role.Admin]: ${most} };
+export const level = z.string().transform((one) => LEVELS[one] ?? 0);
+const WRITTEN = {};
+WRITTEN[Role.User] = 1;
+WRITTEN[Role.Admin] = ${most};
+export const written = z.string().transform((one) => WRITTEN[one] ?? 0);
+const PAIRS = Object.fromEntries([[Role.User, 1], [Role.Admin, ${most}]]);
+export const pairs = z.string().transform((one) => PAIRS[one] ?? 0);
+const COPY = Object.fromEntries(new Map([[Role.User, 1], [Role.Admin, ${most}]]));
+export const copy = z.string().transform((one) => COPY[one] ?? 0);
+const CHOSEN = Object.fromEntries([Role.User === 'user' ? ['admin', ${most}] : ['admin', 1]]);
+export const chosen = z.string().transform((one) => CHOSEN[one] ?? 0);
+const ALLOWED = { [Role.User]: ['read'], [Role.Admin]: ['read', 'write${most}'] };
+export const allowed = z.object({ role, action: z.enum(['read', 'write9', 'write5']) }).refine((one) => ALLOWED[one.role]?.includes(one.action));
+const map = new Map([[Role.User, 1], [Role.Admin, ${most}]]);
+export const inMap = z.string().transform((one) => map.get(one) ?? 0);
+export const inside = z.string().transform((one) => ({ [Role.User]: 1, [Role.Admin]: ${most} })[one] ?? 0);
+`;
+  // The first one is the same in both versions, and no schema uses the labels.
+  const others = (zod: string, most: number) => `import { z } from '${zod}';
+import { Role } from 'shop-kit';
+const INVITED = { [Role.User]: true, [Role.Admin]: false };
+export const Invite = z.object({ role: z.enum(['user', 'admin']) }).refine((invite) => ${most === 9 ? "invite.role === 'user'" : 'INVITED[invite.role]'});
+export const LABELS = { [Role.User]: 'User', [Role.Admin]: 'Admin' };
+export const plain = z.string().max(${most});
+export const fields = z.object({ [Role.User]: z.string(), name: z.string().max(${most}) });
+`;
+  for (const zod of ['zod', 'zod/v3']) {
+    const files = (most: number) => ({ 'a.js': source(zod, most), 'b.js': others(zod, most) });
+    const root = repository(files(9), files(5));
+    const missing = json(root, '--base', 'main');
+    assert.deepEqual(brief(missing), ['rejected fields b.js:7 name {"name":"aaaaaa"}', 'rejected plain b.js:6  "aaaaaa"']);
+    // All eleven of the first file, and two of the other one.
+    assert.deepEqual(missing.notChecked, ['Rules that use shop-kit, which is not installed: seats, named, nested and 10 more']);
+    put({ 'node_modules/shop-kit/index.js': "exports.Role = { User: 'user', Admin: 'admin' };\n" }, root);
+    const { findings, notChecked } = json(root, '--base', 'main');
+    assert.deepEqual([findings.map(({ kind, schema, code }) => [kind, schema, code].join(' ')).sort(), notChecked], [[
+      'changed chosen "admin"', 'changed copy "admin"', 'changed inMap "admin"', 'changed inside "admin"', 'changed level "admin"', 'changed nested "admin"', 'changed pairs "admin"', 'changed written "admin"',
+      'rejected allowed {"role":"admin","action":"write9"}', 'rejected fields {"user":"a","name":"aaaaaa"}', 'rejected named 6', 'rejected plain "aaaaaa"', 'rejected seats 6',
+    ], []]);
+  }
+});
+
 test('packages that are not installed, and code that has yet to be generated', () => {
   const schemas = (most: number) => `import { z } from 'zod';
 import { base, Color, shape } from '@acme/schemas';
@@ -599,6 +651,52 @@ test('a project that moves to another version of Zod', () => {
   // Without any other change, there was nothing to compare.
   const alone = repository({ ...packages('^3.23.8'), 'a/a.ts': schema }, packages('^4.1.0'));
   assert.match(json(alone, '--base', 'main').notChecked.join(), /^The upgrade of Zod from \^3\.23\.8 to \^4\.1\.0\. To compare them: --zod 3\.23\.8\.\.4[\d.]+$/);
+
+  const commandOf = ({ notChecked }: { notChecked: string[] }) => /--zod (\S+)$/.exec(notChecked[0]!)?.[1];
+  const app = (range: string, note = ''): Files => ({ 'package.json': '{"name":"app","dependencies":{"zod":"' + range + '"}}', 'a.ts': schema + note });
+  // The new version is not installed yet.
+  const early = repository(app('^3.23.8'), app('^4.6.0', '// changed\n'));
+  rmSync(join(early, 'node_modules/zod'), { recursive: true });
+  installZod3(early);
+  assert.equal(commandOf(json(early, '--base', 'main')), '3.23.8..4.6.0');
+  // Two commits from before the version that is installed now.
+  const past = repository(app('^3.22.4'), app('^3.23.8', '// changed\n'));
+  git(past, 'commit', '-qam', 'two');
+  assert.equal(commandOf(json(past, 'main..change')), '3.22.4..3.23.8');
+  // Another package stays on Zod 3, and changes as well.
+  const files = (range: string, note = ''): Files => ({ ...packages(range), 'b/package.json': '{"name":"b","dependencies":{"zod":"^3.23.8"}}', 'a/a.ts': schema + note, 'b/b.ts': schema + note });
+  const both = repository(files('^3.23.8'), files('^4.1.0', '// changed\n'));
+  installZod3(join(both, 'b'));
+  const { zod, notChecked } = json(both, '--base', 'main');
+  const four = zod.newer.map(({ version }) => version).find((version) => version !== '3.25.76');
+  assert.deepEqual([zod.newer.length, commandOf({ notChecked })], [2, '3.23.8..' + four]);
+});
+
+test('the version that is proposed for an upgrade of Zod fits the new range', () => {
+  const proposed = (range: string, ...versions: string[]) => {
+    const report: Report = {
+      only: [], modules: 1, affected: 1, checked: [], failed: [], lost: [], gone: [], added: [], foreign: [], stuck: [], local: [], tests: [], unread: [], absent: [], submodules: [], available: new Set(),
+      zod: { older: [], newer: versions.map((version) => ({ version, installed: true })) }, ranges: { older: '^3.22.4', newer: range },
+    };
+    return /--zod 3\.22\.4\.\.(\S+)$/.exec(unchecked(report)[0]!)?.[1];
+  };
+  // Which one is first depends on the file that esbuild gets to first.
+  for (const versions of [['3.25.76', '4.1.12', '4.6.7'], ['4.6.7', '4.1.12', '3.25.76']]) {
+    const cases: [range: string, version: string][] = [
+      ['^4.1.0', '4.6.7'], ['^4.6.8', '4.6.8'], ['~4.1.0', '4.1.12'], ['~4.2.0', '4.2.0'], ['4.1.0', '4.1.0'], ['4.1.12', '4.1.12'], ['=v4.1.12', '4.1.12'], ['4', '4.6.7'], ['4.1', '4.1.12'], ['4.1.x', '4.1.12'], ['~3', '3.25.76'],
+      ['>=3.25.0', '4.6.7'], ['>=3.25.0 <4', '3.25.76'], ['>=3.25.0 <=4.1', '4.1.12'], ['>4.1 <5', '4.6.7'], ['3.25.0 - 4.2.0', '4.1.12'], ['^3.25.0 || ^4.0.0', '4.6.7'], ['^3.24.0||~4.1.0', '4.1.12'],
+      ['npm:zod@^3.25.0', '3.25.76'], ['workspace:^4.1.0', '4.6.7'], ['latest', '4.6.7'], ['*', '4.6.7'],
+    ];
+    assert.deepEqual(cases.map(([range]) => [range, proposed(range, ...versions)]), cases);
+  }
+  // npm only takes a version from before a release if the range names one of the same release.
+  const early: [range: string, installed: string[], version: string][] = [
+    ['^4.0.0', ['4.0.0-beta.2'], '4.0.0'], ['>=3.25.0', ['4.0.0-beta.2'], '3.25.0'], ['^4.0.0-beta.1', ['4.1.0-beta.2'], '4.0.0-beta.1'], ['^4.0.0-beta.1 || ^3.25.0', ['4.0.0-beta.2'], '4.0.0-beta.2'],
+    ['^4.0.0-beta.2', ['4.0.0-beta.1'], '4.0.0-beta.2'], ['4.0.0-beta.1', ['4.0.0-beta.2'], '4.0.0-beta.1'], ['<=4.0.0-beta.2', ['4.0.0-beta.1', '4.0.0-beta.3'], '4.0.0-beta.1'],
+    ['^4.0.0-beta.1', ['4.0.0-beta.2', '4.0.0-beta.10'], '4.0.0-beta.10'], ['^4.0.0-beta.1', ['4.0.0', '4.0.0-beta.2'], '4.0.0'],
+    ['canary', ['4.0.0-beta.2'], '4.0.0-beta.2'],
+  ];
+  for (const sorted of [(all: string[]) => all, (all: string[]) => all.toReversed()]) assert.deepEqual(early.map(([range, installed]) => [range, installed, proposed(range, ...sorted(installed))]), early);
 });
 
 test('an upgrade of Zod in one package of a monorepo, while another one stays on Zod 3', () => {
