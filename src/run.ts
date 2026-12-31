@@ -1,7 +1,8 @@
 import { fork, type ForkOptions } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Failure, Foreign, Job, Message, Result } from './child.ts';
+import type { Doubtful, Failure, Foreign, Job, Message, Result, Slow } from './child.ts';
+import type { Finding } from './compare.ts';
 import { keyOf, type Name } from './pair.ts';
 import { stopAll, tracked } from './processes.ts';
 
@@ -23,6 +24,8 @@ export interface Outcome {
   stuck: Stuck[];
   /** Modules of packages that failed. If there are any, nothing has been compared yet. */
   unfit: Failure[];
+  /** Set if a module took other random numbers than in the old version, so that a result may have changed only for that. */
+  slow?: Slow;
 }
 
 /** A schema that could not be compared. */
@@ -31,8 +34,11 @@ export interface Stuck {
   reason: string;
 }
 
-/** How long one schema may take before its process is stopped, how long one module, and how long it may count recorded payloads. A pathological regular expression can take for ever. */
-const PATIENCE = { schema: 30_000, module: 60_000, counting: 12_000 };
+/**
+ * How long one schema may take before its process is stopped, how long one module, how long it may count recorded payloads, and
+ * how long it may look at doubtful results before it is done with the first one. A pathological regular expression can take for ever.
+ */
+const PATIENCE = { schema: 30_000, module: 60_000, counting: 12_000, settling: 40_000 };
 
 /** How often a process may fail before there is a schema to blame. */
 const ATTEMPTS = 10;
@@ -61,6 +67,10 @@ export async function run(job: Omit<Job, 'share' | 'avoid' | 'skip' | 'uncounted
     // Every process finds out by itself which schemas there are. If a slow module was ready in time for only some of them,
     // they did not divide the work evenly, and one may have relied on another that did not know the schema.
     if (left().length) await part({ ...job, wanted: Object.fromEntries(left().map((schema) => [keyOf(schema), job.wanted?.[keyOf(schema)] ?? []])), share: [0, 1], avoid, skip: [], uncounted: [] }, resources, outcome, seen, report);
+    if (outcome.slow) {
+      const pairs = outcome.results.map(({ before, schema, comparison }): Doubtful => ({ before, schema, findings: comparison.findings.filter(({ kind }) => kind === 'changed') })).filter(({ findings }) => findings.length);
+      if (pairs.length) await part({ ...job, doubtful: { pairs, slow: outcome.slow }, share: [0, 1], avoid, skip: [], uncounted: [] }, resources, outcome, seen, report);
+    }
   } finally {
     // If one of them fails, the others have nothing to do any more.
     stopAll();
@@ -89,12 +99,13 @@ async function part(job: Job, { memory, readable }: Resources, outcome: Outcome,
       let current: Name | undefined;
       let timer: NodeJS.Timeout | undefined;
       let late = false;
-      let counting = false;
+      /** The schemas are compared. What this process still does is of use, but nothing depends on it. */
+      let ending = job.doubtful !== undefined;
       const watch = (time: number) => {
         clearTimeout(timer);
         timer = setTimeout(() => (late = child.kill('SIGKILL')), time);
       };
-      watch(PATIENCE.module);
+      watch(ending ? PATIENCE.settling : PATIENCE.module);
       child.on('message', (message: Message) => {
         if (message.type === 'loading') {
           module = message.file;
@@ -115,11 +126,21 @@ async function part(job: Job, { memory, readable }: Resources, outcome: Outcome,
           if (result.comparison.same && result.comparison.stopped) job.uncounted.push(keyOf(message.schema));
           report(outcome.results.length, seen.size);
         } else if (message.type === 'counting') {
-          counting = true;
+          ending = true;
           watch(PATIENCE.counting);
         } else if (message.type === 'counted') {
           const { type: _, schema, ...counted } = message;
           Object.assign(outcome.results.find((one) => keyOf(one.schema) === keyOf(schema))!.comparison, counted);
+        } else if (message.type === 'settled') {
+          watch(PATIENCE.settling);
+          const { comparison } = outcome.results.find((one) => keyOf(one.schema) === keyOf(message.schema))!;
+          const { findings } = job.doubtful!.pairs.find((one) => keyOf(one.schema) === keyOf(message.schema))!;
+          const gone = new Set(message.gone.map((index) => findings[index]));
+          const kept = comparison.findings.filter((one) => !gone.has(one));
+          // Those that have stayed are among the others as well, but the random numbers in them are not the same.
+          const isKnown = ({ path, payload }: Finding) => kept.some((one) => one.kind === 'changed' && one.path === path && one.payload === payload);
+          comparison.findings = [...kept, ...message.findings.filter((one) => !isKnown(one))];
+          comparison.stopped ||= message.stopped;
         } else if (message.type === 'stuck') {
           outcome.stuck.push({ schema: message.schema, reason: message.reason });
           job.skip.push(keyOf(message.schema));
@@ -131,8 +152,8 @@ async function part(job: Job, { memory, readable }: Resources, outcome: Outcome,
       child.on('error', reject);
       child.on('exit', (code, signal) => {
         clearTimeout(timer);
-        // All schemas are compared by then. For those that are left, the result already says that not every payload was tried.
-        if (counting) return resolve(true);
+        // For those that are not counted, the result already says that not every payload was tried.
+        if (ending) return resolve(true);
         const how = signal ?? 'code ' + code;
         // Another process goes on without the module, or with the next schema.
         if (!current) {
