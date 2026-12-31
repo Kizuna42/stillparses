@@ -25,29 +25,44 @@ export function forgiving(code: string, labelOf: (path: string) => string | unde
   const variables = (program.body as Node[]).filter(({ type }) => type === 'VariableDeclaration').map(({ declarations }) => declarations[0] as Node);
   const modules = modulesIn(program, labelOf);
   const [names, circular] = [namesOf(modules, code), circles([...modules.values()], code)];
-  const ids = new Set([...modules.values()].map(({ id }) => id));
+  const byId = new Map([...modules.values()].map((module) => [module.id, module]));
+  // With CommonJS it is no error to ask too early, and what comes of it is what the project gets.
+  const isCircular = (module: Module) => circular.has(module) && module.label !== undefined && !module.isCommon;
   /** Which module of a circle gives a variable its value. */
-  const owners = new Map([...circular].flatMap(({ id, variables }) => variables.map((name) => [name, id])));
+  const owners = new Map([...circular.keys()].filter(isCircular).flatMap(({ id, variables }) => variables.map((name) => [name, id])));
+  // One that goes on early cannot wait. So whatever a circle has to wait for, and that is not a part of it, comes before all of it.
+  const ahead = new Map<Set<Module>, { name: string; ids: Set<string> }>();
+  for (const [{ statements }, circle] of circular) {
+    for (const statement of statements) {
+      const id = isImport(statement, byId) && statement.expression.type === 'AwaitExpression' ? statement.expression.argument.callee.name : undefined;
+      if (id === undefined || circle.has(byId.get(id)!)) continue;
+      if (!ahead.has(circle)) ahead.set(circle, { name: '__ahead' + ahead.size, ids: new Set() });
+      ahead.get(circle)!.ids.add(id);
+    }
+  }
   for (const { id, init } of variables) {
     const module = modules.get(init);
     if (module?.label !== undefined) {
-      const [file, isCircular] = [JSON.stringify(module.label), circular.has(module)];
-      const known: Names = { ...names(module), early: isCircular ? owners : NOBODY };
-      if (isCircular && module.exported) replace(module.exported, questions(module.exported, code, known).source(module.exported));
+      const [file, isEarly] = [JSON.stringify(module.label), isCircular(module)];
+      const known: Names = { ...names(module), early: isEarly ? owners : NOBODY, own: module.id };
+      if (isEarly && module.exported) replace(module.exported, questions(module.exported, code, known).source(module.exported));
       // The functions are there from the start, so others can call them before the module itself has run.
       for (const one of module.functions) replace(one, questions(one, code, known).source(one));
-      if (isCircular) known.early = { get: (name) => (owners.get(name) === module.id ? undefined : owners.get(name)) };
-      let isWaiting = isCircular;
+      if (isEarly) known.early = { get: (name) => (owners.get(name) === module.id ? undefined : owners.get(name)) };
+      let isWaiting = isEarly;
+      let first = isEarly && ahead.has(circular.get(module)!) ? 'if (!' + module.id + '.isEarly()) await ' + ahead.get(circular.get(module)!)!.name + '(); ' : '';
       for (const statement of module.statements) {
-        const text = protect(statement, code, file, known);
+        let text = protect(statement, code, file, known);
         if (text === undefined) continue;
-        if (isWaiting && !isImport(statement, ids)) {
+        if (isWaiting && !isImport(statement, byId)) {
           isWaiting = false;
-          replace(statement, 'if (' + module.id + '.isDone()) return ' + module.id + '.result(); ' + text);
+          text = 'if (' + module.id + '.isDone()) return ' + module.id + '.result(); ' + text;
         } else if (isWaiting && statement.expression.type === 'AwaitExpression') {
-          const { start, end } = statement.expression.argument;
-          replace(statement, 'if (' + module.id + '.isEarly()) { try { globalThis.__step(); ' + code.slice(start, end) + '; } catch {} } else { ' + text + ' }');
-        } else replace(statement, text);
+          const { name } = statement.expression.argument.callee;
+          text = 'if (' + module.id + '.isEarly()) { try { globalThis.__step(); ' + name + '(); } catch {} } else { ' + text.replace(name + '()', () => module.id + '.waitFor(' + name + ')') + ' }';
+        }
+        replace(statement, first + text);
+        first = '';
       }
       continue;
     }
@@ -59,7 +74,8 @@ export function forgiving(code: string, labelOf: (path: string) => string | unde
       if (callee.object.callee?.object?.name === 'Promise') replace(value.body, '(' + code.slice(then.body.start, then.body.end) + ')');
     }
   }
-  return pieces.join('') + code.slice(done);
+  const functions = [...ahead.values()].map(({ name, ids }) => '\nasync function ' + name + '() { ' + [...ids].map((id) => 'try { await ' + id + '(); } catch {}').join(' ') + ' }');
+  return pieces.join('') + code.slice(done) + functions.join('');
 }
 
 interface Module {
@@ -98,37 +114,46 @@ function modulesIn(program: Node, labelOf: (path: string) => string | undefined)
   return found;
 }
 
-/**
- * Finds the modules of the project that import each other, directly or not. Those on the way from one such circle to
- * another are in here as well. CommonJS is not: there it is no error to ask too early, and what comes of it is what the project gets.
- */
-function circles(modules: Module[], code: string): Set<Module> {
+/** Finds the modules that import each other, directly or not. For each of them, the result has all that are in the same circle. */
+function circles(modules: Module[], code: string): Map<Module, Set<Module>> {
   const byId = new Map(modules.map((module) => [module.id, module]));
-  const [imports, users] = [new Map<Module, Set<Module>>(), new Map<Module, Set<Module>>(modules.map((module) => [module, new Set()]))];
+  const [imports, users] = [new Map<Module, Module[]>(), new Map<Module, Module[]>(modules.map((module) => [module, []]))];
   for (const module of modules) {
     const [first, last] = [module.statements[0], module.statements.at(-1)];
     const text = first ? code.slice(first.start, last!.end) : '';
-    const others = Array.from(text.matchAll(RUNS), ([, id]) => byId.get(id!)).filter((one) => one !== undefined && one !== module) as Module[];
-    imports.set(module, new Set(others));
-    for (const one of others) users.get(one)!.add(module);
+    const others = Array.from(text.matchAll(RUNS), ([, id]) => byId.get(id!)).filter((one) => one !== undefined);
+    imports.set(module, others);
+    for (const one of others) users.get(one)!.push(module);
   }
-  // A module that imports nothing is in no circle. Without it, others import nothing. The same goes for one that nobody imports.
-  const left = new Set(modules);
-  for (const [these, those] of [[imports, users], [users, imports]] as const) {
-    const waiting = [...left].filter((module) => !these.get(module)!.size);
-    for (const module of waiting) {
-      left.delete(module);
-      for (const one of those.get(module)!) if (these.get(one)!.delete(module) && !these.get(one)!.size && left.has(one)) waiting.push(one);
+  // Each one behind all that it imports, except for those in its own circle.
+  const [begun, order] = [new Set<Module>(), new Set<Module>()];
+  const waiting = [...modules];
+  while (waiting.length) {
+    const module = waiting.at(-1)!;
+    if (begun.has(module)) order.add(waiting.pop()!);
+    else {
+      begun.add(module);
+      for (const one of imports.get(module)!) if (!begun.has(one)) waiting.push(one);
     }
   }
-  return new Set([...left].filter(({ label, isCommon }) => label !== undefined && !isCommon));
+  // From the end, whoever leads to a module and has no circle yet is in the same one.
+  const found = new Map<Module, Set<Module>>();
+  for (const module of [...order].reverse()) {
+    if (found.has(module)) continue;
+    const circle = new Set([module]);
+    for (const one of circle) {
+      found.set(one, circle);
+      for (const user of users.get(one)!) if (!found.has(user)) circle.add(user);
+    }
+  }
+  return new Map([...found].filter(([, circle]) => circle.size > 1));
 }
 
 /** Where a module runs another one, other than by import(). */
 const RUNS = /(?<!\.then\(\(\)=>\()\b((?:init|require)_[\w$]+)\(\)(?!\.then\()/g;
 
 /** Tells what the names in a module of the project stand for. */
-function namesOf(modules: Map<Node, Module>, code: string): (module: Module) => Omit<Names, 'early'> {
+function namesOf(modules: Map<Node, Module>, code: string): (module: Module) => Omit<Names, 'early' | 'own'> {
   const own = [...modules.values()].filter(({ label }) => label !== undefined);
   const local = new Set(own.map(({ id }) => id));
   const native = new Set([...modules.values()].filter(({ isNative }) => isNative).map(({ id }) => id));
@@ -157,7 +182,7 @@ function importIn(node: Node | null): string | undefined {
 }
 
 /** Whether a statement only runs a module that this one imports. esbuild puts these first, and to do that again changes nothing. */
-function isImport({ type, expression }: Node, ids: ReadonlySet<string>): boolean {
+function isImport({ type, expression }: Node, ids: Pick<ReadonlySet<string>, 'has'>): boolean {
   if (type !== 'ExpressionStatement') return false;
   const call = expression.type === 'AwaitExpression' ? expression.argument : expression;
   return ids.has(call.callee?.name) || ids.has(importIn(expression.right ?? null) ?? '') || /^__reExport\d*$/.test(call.callee?.name);

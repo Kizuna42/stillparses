@@ -194,9 +194,11 @@ export function aside<T>(run: () => T): T {
   }
 }
 
+const EARLY = /\(([\w$]+) \?\? (?:\([\w$]+\.early(?:\(\.\.\.\))? , \1\)|[\w$]+\.early(?:\(\.\.\.\))?)\)/g;
+
 /** Says what the stand-ins in a message are. An error can also name the code that it comes from, with what questions.ts puts around a variable. */
 export function explained(message: string): string {
-  return message.replace(/\(([\w$]+) \?\? \(\w+\.early(?:\(\.\.\.\))? , \1\)\)/g, '$1').replace(new RegExp(IN_TEXT, 'g'), '(something from $1)');
+  return message.replace(EARLY, '$1').replace(new RegExp(IN_TEXT, 'g'), '(something from $1)');
 }
 
 /** The packages that such a message has in it. */

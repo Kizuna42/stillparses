@@ -618,3 +618,15 @@ export const Sale = z.object({ price: Price.optional() });
     }
   }
 });
+
+test('modules that import each other, and one with a top-level await', () => {
+  const files = (most: number, isCircle = true): Files => ({
+    'post.ts': `import { z } from 'zod';\n${isCircle ? "import { Comment } from './comment.ts';" : ''}\nimport { MOST } from './config.ts';\nexport const LONGEST = 50;\nexport const Post = z.object({ name: z.string().max(MOST) });\n${isCircle ? 'export const All = z.object({ comments: z.lazy(() => Comment.array()) });' : ''}\n`,
+    'comment.ts': "import { z } from 'zod';\nimport { LONGEST } from './post.ts';\nexport const Comment = z.string().max(LONGEST);\n",
+    'config.ts': `export const MOST = await Promise.resolve(${most});\n`,
+  });
+  const found = json(repository(files(9), files(5)), '--base', 'main');
+  assert.deepEqual([brief(found), found.notChecked], [['rejected Post post.ts:5 name {"name":"aaaaaa"}'], []]);
+  const same = json(repository(files(9, false), files(9)), '--base', 'main');
+  assert.deepEqual([same.findings, same.notChecked], [[], []]);
+});

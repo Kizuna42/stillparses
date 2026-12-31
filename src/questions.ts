@@ -20,6 +20,8 @@ export interface Names {
   judges: Pick<ReadonlySet<string>, 'has'>;
   /** Variables that may be asked for before their module has run, and the name of the function that runs it. See forgiving.ts. */
   early: Pick<ReadonlyMap<string, string>, 'get'>;
+  /** The same function for the module itself. */
+  own: string;
 }
 
 interface Edit {
@@ -91,7 +93,7 @@ const CHOICES = /^(?:enum|nativeEnum|literal|union|discriminatedUnion)$/;
 const ZOD = /^z(?:od)?\d*$/i;
 
 /** Finds the questions in a statement, in a function or in an expression. In a function, a value is not divided into parts. */
-export function questions(root: Node, code: string, { packages, natives, variables, judges: known, early }: Names): Questions {
+export function questions(root: Node, code: string, { packages, natives, variables, judges: known, early, own: itself }: Names): Questions {
   const all: { node: Node; parent: number }[] = [];
   /** Which function to call with a value: __look() if a stand-in would not show in what comes of it, and otherwise __own(). */
   const asked = new Map<Node, string>();
@@ -353,7 +355,7 @@ export function questions(root: Node, code: string, { packages, natives, variabl
     const isType = operator === 'typeof' && argument.type === 'Identifier';
     if (isType || asked.has(node) || ((callee ?? tag) && !isForeign(callee ?? tag))) isOpen[index] = true;
     const module = moduleOf(index);
-    if (module) ends.push({ at: end, text: '??(' + module + '.early(),' + node.name + '))' });
+    if (module) ends.push({ at: end, text: '??' + (module === itself ? '(' + module + '.early(),' + node.name + ')' : module + '.early(()=>' + node.name + ')') + ')' });
     // A variable that does not exist has a type, but it cannot be read.
     if (isType) ends.push({ at: end, text: ',()=>' + argument.name + ')' });
     if (asked.has(node) || isPart(index)) ends.push({ at: end, text: '))' });
@@ -400,7 +402,7 @@ function isRead(node: Node, parent: Node, around: Node | undefined): boolean {
     case 'ForOfStatement':
       return parent.left !== node;
   }
-  return !/^(?:UpdateExpression|ArrayPattern|RestElement|LabeledStatement|BreakStatement|ContinueStatement)$/.test(parent.type);
+  return !/^(?:UpdateExpression|ArrayPattern|RestElement|MetaProperty|LabeledStatement|BreakStatement|ContinueStatement)$/.test(parent.type);
 }
 
 /** What takes a value apart. All that it finds there depends on whatever has decided about the value. */

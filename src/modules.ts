@@ -26,12 +26,19 @@ interface Running {
 /** Runs a module. The rest is for one that is in a circle of imports. See forgiving.ts. */
 interface Lazy {
   (): unknown;
-  /** Called by whoever needs a value of it that is not there. If it still waits for the modules that it imports, it goes on now. */
-  early: () => void;
+  /**
+   * Called by whoever needs a value of it that is not there, with a way to read that. If it still waits for the modules that it
+   * imports, it goes on now. For what comes after a top-level await that is too early as well, so the result is a stand-in.
+   */
+  early: (get?: () => unknown) => unknown;
   /** Whether that is why it runs. Then it cannot wait for anything. */
   isEarly: () => boolean;
   /** Called once it has what it imports. If it has gone on without that, there is nothing left to do. */
   isDone: () => boolean;
+  /** Loads another one, and waits for it if it has a top-level await, unless that one waits for this one already. */
+  waitFor: (other: Lazy) => unknown;
+  /** The one that it waits for. */
+  next: () => Lazy | undefined;
   /** What came of it then: a promise, if it has a top-level await. */
   result: () => unknown;
 }
@@ -41,8 +48,9 @@ function lazily(definition: Record<string, () => unknown>): Lazy {
   const [path, run] = Object.entries(definition)[0]!;
   const isPackaged = path.includes('node_modules/');
   const endless = new Set<number>();
-  let [begun, passed, isEarly] = [false, false, false];
+  let [begun, passed, isEarly, waits] = [false, false, false, false];
   let [result, ahead]: unknown[] = [];
+  let next: Lazy | undefined;
   let failure: [error: unknown] | undefined;
   const fail = (reason: unknown) => {
     // A text can be thrown as well, but it cannot be told from another one.
@@ -53,11 +61,17 @@ function lazily(definition: Record<string, () => unknown>): Lazy {
   };
   const go = () => {
     running.push({ step: 0, endless, reset: () => {
-      begun = passed = isEarly = false;
-      ahead = undefined;
+      begun = passed = isEarly = waits = false;
+      ahead = next = undefined;
     }, ...(isPackaged && { end: (error) => (failure = [error]) }) });
     try {
-      return apart(run);
+      const result = apart(run);
+      if (result instanceof Promise) {
+        waits = true;
+        const done = () => void (waits &&= !passed);
+        result.then(done, done);
+      }
+      return result;
     } finally {
       running.pop();
     }
@@ -76,9 +90,13 @@ function lazily(definition: Record<string, () => unknown>): Lazy {
       return fail(error);
     }
   };
-  const early = () => {
-    if (passed) return;
-    if (!begun) return void load();
+  const early = (get?: () => unknown) => {
+    if (!begun) load();
+    else if (!passed) goOn();
+    const value = get?.();
+    return get && waits && (value === undefined || value === null) ? globalThis.__lost(path, new Error('a value of it is needed before its top-level await is over')) : value;
+  };
+  const goOn = () => {
     const before = isEarly;
     isEarly = true;
     try {
@@ -89,7 +107,18 @@ function lazily(definition: Record<string, () => unknown>): Lazy {
       isEarly = before;
     }
   };
-  return Object.assign(load, { early, isEarly: () => isEarly, isDone: () => passed || !(passed = true), result: () => ahead });
+  const waitFor = (other: Lazy) => {
+    next = other;
+    const result = other();
+    let one: Lazy | undefined = other;
+    // One that goes on early has run this one on its way, so it is not done before this one is.
+    while (one && one !== self && !one.isEarly()) one = one.next();
+    if (!one && result instanceof Promise) return result.finally(() => (next = undefined));
+    next = undefined;
+    return undefined;
+  };
+  const self: Lazy = Object.assign(load, { early, waitFor, next: () => next, isEarly: () => isEarly, isDone: () => passed || !(passed = true), result: () => ahead });
+  return self;
 }
 
 /** The same for CommonJS. */

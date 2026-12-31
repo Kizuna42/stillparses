@@ -280,6 +280,46 @@ test('the same with a top-level await', async () => {
   assert.deepEqual(exports, { one: 1, two: 2, b: 2 });
 });
 
+test('what a module that goes on early has to wait for comes first', async () => {
+  const { exports, failures } = await load({
+    'a.ts': "import { b } from 'b.ts';\nimport { c } from 'c.ts';\nimport { most } from 'config.ts';\nexport const one = most + c;\nexport { b };\n",
+    'b.ts': "import { one } from 'a.ts';\nexport const b = one + 1;\n",
+    'c.ts': "import { b } from 'b.ts';\nimport { least } from 'other.ts';\nexport const c = least, later = () => b;\n",
+    'config.ts': "import 'other.ts';\nexport const most = await Promise.resolve(9);\n",
+    'other.ts': 'export const least = await Promise.resolve(20);\n',
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(exports, { one: 29, b: 30 });
+});
+
+test('modules with a top-level await that wait for each other', async () => {
+  const { exports, failures } = await load({
+    'a.ts': "import { b } from 'b.ts';\nimport { c } from 'c.ts';\nexport const one = 1;\nexport const two = await Promise.resolve(2);\nexport { b, c };\n",
+    'b.ts': "import { one } from 'a.ts';\nexport const b = one + 1;\n",
+    'c.ts': "import { one } from 'a.ts';\nexport const c = await Promise.resolve(one + 2);\n",
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(exports, { one: 1, two: 2, b: 2, c: 3 });
+});
+
+test('a value from behind a top-level await that is needed too early is not known', async () => {
+  const { exports, failures } = await load({
+    'a.ts': "import { b } from 'b.ts';\nexport const one = 1, two = await Promise.resolve(2);\nexport { b };\n",
+    'b.ts': "import { one, two } from 'a.ts';\nexport const b = [one, two];\n",
+  });
+  assert.deepEqual(failures, ['test:a.ts: a value of it is needed before its top-level await is over'].map((text) => text.replace('test:', '')));
+  assert.deepEqual(exports, { one: 1, two: 2, b: [1, 'stand-in'] });
+});
+
+test('names in such a module that are no variables', async () => {
+  const { exports, failures } = await load({
+    'a.ts': "import { b } from 'b.ts';\nexport const meta = 1, target = 2;\nexport function A() { return [new.target === A, target]; }\nexport { b };\n",
+    'b.ts': "import { meta, target } from 'a.ts';\nfunction B() { this.own = new.target === B; }\nexport const b = [typeof import.meta.url, new B().own, meta, target];\n",
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual([exports.b, (exports.A as Function)()], [['string', true, 1, 2], [false, 2]]);
+});
+
 test('an error names a variable of such a module as the code does', async () => {
   const { failures } = await load({
     'a.ts': "import { b } from 'b.ts';\nexport const none = undefined;\nexport { b };\n",
