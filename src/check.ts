@@ -1,12 +1,14 @@
 import { stop } from 'esbuild';
 import { lstatSync, realpathSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
+import { isBuiltin } from 'node:module';
 import { availableParallelism, totalmem } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bundle, packageName, zodRanges, type Bundle, type Tree, type Zod } from './bundle.ts';
 import type { Failure, Foreign, Result } from './child.ts';
 import type { Finding } from './compare.ts';
+import { DERIVE } from './instrument.ts';
 import { keyOf, type Name } from './pair.ts';
 import { run, type Stuck } from './run.ts';
 import { mentioned } from './stand-in.ts';
@@ -89,20 +91,39 @@ export const TEST = new RegExp([
 ].join('|'));
 
 /** An import of Zod, something that is called on it, and methods that hardly anything else has. */
-const LIKELY = /from\s*['"](?:zod|@zod\/mini|@hono\/zod-openapi|zod-openapi|drizzle-zod)['"/]|require\(\s*['"]zod|\b[zZ](?:od)?\s*\.\s*\w+\s*\(|\.(?:extend|safeExtend|merge|pick|omit|partial|deepPartial|superRefine|safeParse|strictObject)\s*\(/;
+const LIKELY = /from\s*['"](?:zod|@zod\/mini|@hono\/zod-openapi|zod-openapi|drizzle-zod)['"/]|require\(\s*['"]zod|\b[zZ](?:od)?\s*\.\s*(?:(?:coerce|iso)\s*\.\s*)?\w+\s*\(|\.(?:extend|safeExtend|merge|pick|omit|partial|deepPartial|superRefine|safeParse|strictObject)\s*\(/;
 
-/** Other methods that make a schema out of the one that they are called on. Anything may have methods of these names. */
-const DERIVING = '\\.\\s*(?:refine|check|transform|pipe|and|or|array|optional|nullable|nullish|default|prefault|brand|readonly|required|strict|strip|loose|passthrough|catchall|unwrap|extract|exclude|keyof|min|max|length|nonempty|regex)\\s*\\(';
-const DERIVED = new RegExp('(?<!\\bMath)' + DERIVING);
-const ROOT = new RegExp('(?<![\\w$.])([A-Za-z_$][\\w$]*)(?:\\s*\\.\\s*[\\w$]+(?:\\(\\s*\\))?)*?\\s*' + DERIVING, 'g');
-const IMPORTED = /\bimport\b([^'"();]*?)\bfrom\b|\b(?:const|let|var)\b([^=;]*?)=\s*(?:await\s+import|require)\s*\(/g;
+/**
+ * Other methods that make a schema out of the one that they are called on. Anything may have methods of these names, so they
+ * only count on something that is imported. A list has includes() too, but there it is mostly asked about a variable. A
+ * promise has catch(), and what a function returns may be one. Servers have register(), which leaves a schema as it is.
+ */
+const DERIVING = [...DERIVE].filter((name) => !/^(?:catch|includes|normalize|register|with)$/.test(name)).join('|');
+const DERIVED = new RegExp('\\.\\s*(?:' + DERIVING + '|catch|includes|normalize)\\b');
+// The limits keep a file with a very long line from taking forever.
+const [NAME, DOT, FIELD] = ['(?<![\\w$.])([A-Za-z_$][\\w$]*)', '[\\s!?]*\\.\\s*', '\\s*(?:\\?\\.\\s*)?\\[[^\\]]{0,200}\\]'];
+const ROOTS = [
+  new RegExp(NAME + '(?:' + DOT + '[\\w$]+(?:\\(\\s*\\))?|' + FIELD + ')*?' + DOT + '(?:(?:' + DERIVING + ')\\s*(?:<[^()]{0,300}>\\s*)?\\(|(?:includes|normalize)\\s*\\(\\s*[\'"`)])', 'g'),
+  new RegExp(NAME + '(?:' + DOT + '[\\w$]+|' + FIELD + ')*?' + DOT + 'catch\\s*\\(', 'g'),
+];
+const IMPORTED = /\bimport\b([^'"();]*?)\bfrom\b(?:\s*['"]([^'"\n]*))?|\b(?:const|let|var)\b([^=;]*?)=\s*(?:await\s+import|require)\s*\((?:\s*['"]([^'"\n]*))?/g;
+
+/** Packages with methods of the same names, such as semver.gt(), faker.internet.url() and test.describe(). */
+const OTHERS = /^(?:semver|@?faker(?:-js)?(?:\/.*)?|@playwright\/test)$/;
+
+/** Comments, and strings, in which something can look like a comment. */
+const COMMENT = /'[^'\\\n]*(?:\\[^][^'\\\n]*)*'|"[^"\\\n]*(?:\\[^][^"\\\n]*)*"|`[^`\\]*(?:\\[^][^`\\]*)*`|\/\*[^]*?\*\/|\/\/.*/g;
 
 /** Whether a file seems to hold schemas. One that only builds on what it imports does not have to mention Zod. */
-function isLikely(text: string): boolean {
-  if (LIKELY.test(text)) return true;
-  if (!DERIVED.test(text)) return false;
-  const imported = new Set([...text.matchAll(IMPORTED)].flatMap(([, one, two]) => (one ?? two ?? '').match(/[\w$]+/g) ?? []));
-  return imported.size > 0 && [...text.matchAll(ROOT)].some(([, name]) => imported.has(name!));
+function isLikely(source: string): boolean {
+  if (LIKELY.test(source)) return true;
+  if (!DERIVED.test(source)) return false;
+  // Nobody knows for sure what is a comment without understanding the rest, so the text counts as it is, too.
+  return [source, source.replace(COMMENT, (one) => (one.startsWith('/') ? ' ' : one))].some((text) => {
+    const names = [...text.matchAll(IMPORTED)].filter(([, , one, , two]) => !OTHERS.test(one ?? two ?? '') && !isBuiltin(one ?? two ?? ''));
+    const imported = new Set(names.flatMap(([, one, , two]) => (one ?? two ?? '').match(/[\w$]+/g) ?? []));
+    return imported.size > 0 && ROOTS.some((root) => [...text.matchAll(root)].some(([, name]) => imported.has(name!)));
+  });
 }
 
 /** Files that seem to contain schemas. */

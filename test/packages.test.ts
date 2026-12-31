@@ -25,6 +25,55 @@ test('a module that only builds on the schemas of another one', () => {
   assert.deepEqual(brief(json(root, '--base', 'main')), ['rejected Adult adult.ts:2  {"name":"a","age":18}', 'rejected Team adult.ts:3  Array(11).fill({"name":"a","age":1})']);
 });
 
+test('a module that only calls a method on a schema that it imports, however that is written', () => {
+  const base = (zod: string) => `import { z } from '${zod}';
+export { z };
+export const Count = z.number();
+export const Name = z.string();
+export const User = z.object({ name: z.string(), age: z.number() });
+`;
+  // What each file has, with a gap for what changes. None of them mentions Zod.
+  const forms: Record<string, [code: string, before: string, after: string]> = {
+    catch: ["import { Count } from './base';\nexport const Page = Count.catch(_);", '1', '0'],
+    describe: ["import { Count } from './base';\nexport const Page = Count.describe('Page of the list').max(_);", '100', '50'],
+    positive: ["import { Count } from './base';\nexport const Page = Count_;", '.describe("1")', '.positive()'],
+    trim: ["import { Name } from './base';\nexport const Page = Name_;", '.toLowerCase()', '.trim()'],
+    starts: ["import { Name } from './base';\nexport const Page = Name.startsWith(_);", "'a'", "'b'"],
+    includes: ["import { Name } from './base';\nexport const Page = Name.includes(_);", "'a'", "'b'"],
+    field: ["import { User } from './base';\nexport const Page = User.shape.name.catch(_);", "'x'", "'y'"],
+    line: ["import { User } from './base';\nexport const Page = User\n  // Same rule as in the user's form\n  .refine((user) => user.age >= _);", '18', '21'],
+    block: ["import { User /* it's a person */ } from './base';\nexport const Page = User /* 'as is' */ .refine((user) => user.age >= _);", '18', '21'],
+    typed: ["import { User } from './base';\nexport const Page = User.transform<string>((user) => user.name + _);", "'a'", "'b'"],
+    brackets: ["import * as all from './base';\nexport const Page = all['Name'].max(_);", '80', '50'],
+    coerce: ["import { z } from './base';\nexport const Page = z.coerce.number()_;", '.int()', '.positive()'],
+    limit: ["import { Count } from './base';\nimport { most } from './most';\nexport const Page = Count.multipleOf(most);", '', ''],
+  };
+  const files = (at: 1 | 2): Files => Object.fromEntries(['zod', 'zod/v3'].flatMap((zod) => {
+    const directory = zod.replace('/', '-') + '/';
+    return [[directory + 'base.ts', base(zod)], [directory + 'most.ts', 'export const most = ' + at + ';\n'], ...Object.entries(forms).map(([name, form]) => [directory + name + '.ts', form[0].replace('_', () => form[at]) + '\n'])];
+  }));
+  const root = repository(files(1), files(2));
+  const { findings, notChecked } = json(root, '--base', 'main');
+  assert.deepEqual([...new Set(findings.map(({ schema, file }) => file + ' ' + schema))].sort(), Object.keys(files(1)).filter((file) => !/base|most/.test(file)).map((file) => file + ' Page').sort());
+  assert.deepEqual(notChecked, []);
+});
+
+test('a script that only looks as if it built on a schema is not loaded', () => {
+  const scripts = (text: string): Files => Object.fromEntries([
+    "import { main } from './lib';\nmain().catch(() => process.exit(1));",
+    "import { client } from './lib';\nclient.connect().catch(() => process.exit(1));",
+    "import { client } from './lib';\nclient.connect('a')\n  // It is over then\n  .catch(() => process.exit(1));",
+    "import { roles } from './lib';\nconst [role] = process.argv;\nif (!roles.includes(role)) process.exit(1);",
+    "import path from 'node:path';\npath.normalize('a');",
+    "import semver from 'semver';\nsemver.gt('1.0.0', '2.0.0');",
+  ].map((code, index) => ['script' + index + '.ts', code + '\nthrow new Error(' + JSON.stringify(text) + ');\n']));
+  const lib = 'export const main = async () => {};\nexport const client = { connect: async (name?: string) => name };\nexport const roles = ["admin"];\n';
+  const user = (most: number) => "import { z } from 'zod';\nexport const Name = z.string().max(" + most + ');\n';
+  const root = repository({ 'lib.ts': lib, 'user.ts': user(9), ...scripts('one') }, { 'user.ts': user(5), ...scripts('two') });
+  const result = json(root, '--base', 'main');
+  assert.deepEqual([brief(result), result.notChecked], [['rejected Name user.ts:2  "aaaaaa"'], []]);
+});
+
 test('packages are found for a folder that is not there any more', () => {
   const slug = (most: number) => "import { z } from 'zod';\nimport { isSlug } from '@acme/slug';\nexport const slug = z.string().max(" + most + ').refine((text) => isSlug(text));\n';
   const root = repository({ 'old/slug.ts': slug(9) }, { 'new/slug.ts': slug(5) });
