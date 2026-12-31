@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import type { Comparison } from './compare.ts';
 import { compare, count } from './compare.ts';
 import { constants } from './constants.ts';
-import { actual, apart, decider, made } from './decisions.ts';
+import { actual, apart, decider, end as endLoading, made } from './decisions.ts';
 import type { Entry } from './instrument.ts';
 import { isSchema, Reader, zodOf, type Issue, type Schema } from './model.ts';
 import { start } from './modules.ts';
@@ -152,6 +152,7 @@ async function work(job: Job): Promise<void> {
   const losses = onesided(older, newer, job.renamed);
   globalThis.__absent = standIn;
   loaded = true;
+  endLoading();
   const unfit = [...[...older.unfit].map(([file, reason]) => ({ file, reason, older: true })), ...[...newer.unfit].map(([file, reason]) => ({ file, reason }))].filter(({ file }) => !job.hopeless.includes(file));
   const before = (file: string) => job.renamed[file] ?? file;
   const unknown = new Map(older.foreign.map(({ schema: { file, name }, from }) => [file + '#' + name, from]));
@@ -243,8 +244,15 @@ async function work(job: Job): Promise<void> {
 /** Keeps what the modules do to themselves. The permissions of this process cover files and other programs, but not everything else. */
 function isolate(): void {
   for (const method of ['log', 'info', 'warn', 'error', 'debug', 'trace', 'dir', 'table'] as const) console[method] = () => {};
-  process.on('unhandledRejection', () => {});
-  process.on('uncaughtException', () => {});
+  // An error that nobody caught does no harm here. What a module does about it, such as to end the process, would.
+  const { emit } = process;
+  const uncaught = ['uncaughtException', 'uncaughtExceptionMonitor', 'unhandledRejection'];
+  Object.assign(process, {
+    emit: (...input: unknown[]) => uncaught.includes(input[0] as string) || Reflect.apply(emit, process, input),
+    setUncaughtExceptionCaptureCallback: () => {},
+  });
+  // Some packages end the process themselves if nobody listens.
+  for (const name of uncaught) process.on(name, () => {});
   // The last one starts the debugger in another process, with which one can do anything there.
   for (const name of ['exit', 'abort', 'kill', '_debugProcess']) {
     Object.assign(process, {
@@ -480,7 +488,7 @@ function reasonOf(error: unknown): string {
   if (code === 'ERR_ACCESS_DENIED' || (code === 'MODULE_NOT_FOUND' && resource)) return 'it needs ' + (resource ? access + resource.replace(/^\\\\\?\\/, '') : permission);
   if (Array.isArray(issues) && issues[0]) return (issues[0].path.length ? showPath(issues[0].path) + ': ' : '') + issues[0].message;
   // An error can name the code that it comes from. The calls in there are from questions.ts.
-  return explained(String((error as Error)?.message ?? error).split('\n')[0]!).replace(/(')?\b__(?:count|items|look|lookIn|own|ownKeys|part)(?:\(\.\.\.\)\1| is not a function or its return value(?= is not iterable))/g, 'it').slice(0, 200);
+  return explained(String((error as Error)?.message ?? error).split('\n')[0]!).replace(/(')?\b__(?:all|count|items|look|lookIn|own|ownKeys|part|wait|waitEach|waitOwner)(?:\(\.\.\.\)\1| is not a function or its return value(?= is not iterable))/g, 'it').slice(0, 200);
 }
 
 function settles(promise: Promise<void>, time: number): Promise<boolean> {
