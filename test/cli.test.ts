@@ -492,6 +492,34 @@ test('a file that was moved, whether git has been told or not', () => {
   assert.deepEqual(brief(json(split, '--base', 'main')), ['rejected User models.ts:2  "aaaaaa"']);
 });
 
+test('a schema that is gone, and a new one in another file with the same name', () => {
+  for (const zod of ['zod', 'zod/v3']) {
+    const route = (method: string, schema: string) => `import { z } from '${zod}';\nconst bodySchema = ${schema};\nexport const ${method} = async (request: Request) => bodySchema.parse(await request.json());\n`;
+    const status = (choices: string) => `import { z } from '${zod}';\nexport const statusSchema = z.enum([${choices}]);\nexport const same = z.string();\n`;
+    const root = repository(
+      { 'api/avatar/route.ts': route('DELETE', 'z.object({ email: z.string() })'), 'posts.ts': status("'draft', 'published'") },
+      { 'api/avatar/route.ts': null, 'api/invoices/route.ts': route('POST', 'z.object({ customer: z.string(), amount: z.number() })'), 'posts.ts': `import { z } from '${zod}';\nexport const same = z.string();\n`, 'tickets.ts': status("'open', 'closed'").replace('same', 'other') },
+    );
+    const { code, out } = run(root, '--base', 'main');
+    assert.match(out, /Schemas that were removed or renamed: (?:bodySchema, statusSchema|statusSchema, bodySchema)\n/);
+    assert.deepEqual([code, json(root, '--base', 'main').findings], [0, []]);
+    // The schema is still there, but not under this name. This method returns the same one.
+    const alias = repository({ 'base.ts': status("'a'"), 'old.ts': `import { z } from '${zod}';\nimport { same } from './base';\nexport const bodySchema = same.openapi('Body');\n` }, { 'base.ts': status("'a'") + '\n', 'old.ts': null, 'new.ts': route('POST', 'z.object({ a: z.string() })') });
+    assert.deepEqual(json(alias, '--base', 'main').notChecked, ['Schemas that were removed or renamed: bodySchema']);
+    // One that has moved and changed is still found.
+    const moved = repository({ 'user.ts': route('POST', 'z.object({ a: z.string(), b: z.string() })') }, { 'user.ts': 'export {};\n', 'body.ts': route('POST', 'z.object({ a: z.string(), b: z.string(), c: z.string() })') });
+    assert.deepEqual(brief(json(moved, '--base', 'main')), ['rejected bodySchema body.ts:2 c {"a":"a","b":"a"}']);
+  }
+});
+
+test('a schema in another file that ends the process when it is read', () => {
+  const source = (most: number) => `import { z } from 'zod';\nexport const code = z.string().max(${most}).default(() => (process as any).reallyExit(3));\n`;
+  const more = (most: number) => `import { z } from 'zod';\nexport const more = z.string().max(${most});\n`;
+  const root = repository({ 'old.ts': source(9), 'more.ts': more(9) }, { 'old.ts': null, 'new.ts': source(5), 'more.ts': more(5) });
+  const result = json(root, '--base', 'main');
+  assert.deepEqual([brief(result), result.notChecked], [['rejected more more.ts:2  "aaaaaa"'], ['Schemas that could not be compared, because its process ran out of memory or crashed: code']]);
+});
+
 test('links, submodules, and names with a space', () => {
   const files = (most: number): Files => ({ 'shared/my limits.ts': 'export const MAX = ' + most + ';\n' });
   const schema = (from: string) => "import { z } from 'zod';\nimport { MAX } from '" + from + "/my limits';\nexport const a = z.string().max(MAX);\n";
