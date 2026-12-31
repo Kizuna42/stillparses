@@ -23,13 +23,13 @@ These are settled:
 - The bench runs the code of twenty other projects, so it runs on GitHub and not on your machine. Start `bench.yml` by hand.
 - A cloud session may not be able to read the log of a job. The tests that failed in CI, and the table of each bench job, are also in `gh api repos/Kizuna42/stillparses/check-runs/<job id>/annotations`.
 - The ruleset on `main` asks for the four CI jobs by name. If one is renamed, nothing can be merged until the owner changes the ruleset.
-- In a cloud session of Claude Code, Node 24 is in `/opt/node24/bin`.
+- In a cloud session of Claude Code, Node 24 is in `/opt/node24/bin`. Before a session that changed something may stop, `scripts/check.sh` has to pass.
 
 ## A change
 
 1. Write a test that is red without it.
-2. Run `npm run check` once at the end. It takes about two minutes.
-3. Open a pull request with one topic. Its title becomes the commit on `main`, so it says in one sentence what is different for a user. It is ready when CI is green on all four machines.
+2. If it changes what the tool finds, prints or exits with, use it like a user does. `.claude/skills/verify/SKILL.md` says how. Then run `npm run check` once at the end. It takes about five minutes.
+3. Open a pull request with one topic. Its title becomes the commit on `main`, so it says in one sentence what is different for a user. It is ready when CI is green on all four machines, a review that has started is done, and every comment has a fix or an answer. `REVIEW.md` says what a review looks for.
 
 People install what is on `main`, so a merge is a release. Merges, tags, GitHub releases and npm are up to the owner.
 
