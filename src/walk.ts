@@ -331,7 +331,7 @@ export function ranked(reasons: Issue[][], options: Model[], value: unknown): nu
   return [...reasons.keys()].sort((a, b) => ranks[a]!.map((rank, index) => rank - ranks[b]![index]!).find(Boolean) ?? 0);
 }
 
-/** Whether a schema treats all values of a key or an item alike, since it has no such place or drops them. */
+/** Whether a schema treats all values of a key or an item alike, since it has no such place. It may still keep them, see keeps(). */
 export function ignores(outer: Model | undefined, key: string | number | typeof EACH, depth = 0): boolean {
   if (!outer) return true;
   if (outer.functions.length || depth > 20) return false;
@@ -356,6 +356,14 @@ export function ignores(outer: Model | undefined, key: string | number | typeof 
     default:
       return false;
   }
+}
+
+/** Whether a schema may leave what is under a key as it is, although it does not declare the key. */
+export function keeps(outer: Model, key: string, depth = 0): boolean {
+  const model = unwrap(outer);
+  if (model.kind === 'object') return model.others === 'kept' && !model.keys.has(key);
+  const further = depth > 20 ? [] : model.kind === 'union' ? model.options : model.kind === 'both' ? model.sides : [];
+  return further.some((one) => keeps(one(), key, depth + 1));
 }
 
 /** Leaves out the keys that a schema does not know. Returns the value itself if there are none. */
