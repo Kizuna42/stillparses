@@ -118,7 +118,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
 
   // A payload can have a word in common with a message by chance, which makes that look like another one.
   for (const [signature, one] of found) {
-    if ([...found.values()].some((other) => isSimpler(other.text, one.text) && isSame(one.note, other.note, [one.payload, other.payload]))) found.delete(signature);
+    if ([...found.values()].some((other) => isSame(one.note, other.note, [one.payload, other.payload]) && isSimpler(other.text, one.text))) found.delete(signature);
   }
 
   let findings: Finding[] = [];

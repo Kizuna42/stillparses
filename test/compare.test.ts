@@ -172,6 +172,42 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(z.map(z.string(), z.object(shape)), z.map(z.string(), z.object(shape).strict()), ['rejected', '*', 'new Map([["a",{"a":"a","undeclaredKey":1}]])', rejected]);
   });
 
+  test(version + ': a field that is gone from an object that keeps other keys', async () => {
+    type Pair = [older: unknown, newer: unknown];
+    const [shape, only, kept] = [{ a: z.string() }, z.object({ id: z.string() }), (object: any) => object.passthrough()];
+    const gone = (b: any, make = kept): Pair => [make(z.object({ ...shape, b: b.optional() })), make(z.object(shape))];
+    await expect(kept(z.object({ ...shape, b: z.coerce.date() })), kept(z.object(shape)), ['accepted', 'b', '{"a":"a"}'], ['changed', 'b', '{"a":"a","b":1}', /^new Date\(.*\) is now 1$/]);
+    await expect(...gone(z.coerce.date()), ['changed', 'b', '{"a":"a","b":1}']);
+    await expect(...gone(z.coerce.number()), ['changed', 'b', '{"a":"a","b":""}', /^0 is now ""$/]);
+    await expect(...gone(z.string().trim()), ['changed', 'b', '{"a":"a","b":" "}', /^"" is now " "$/]);
+    await expect(...gone(z.string().toLowerCase()), ['changed', 'b', '{"a":"a","b":"A"}', /^"a" is now "A"$/]);
+    await expect(...gone(only), ['changed', 'b', '{"a":"a","b":{"id":"a","undeclaredKey":1}}', /^undeclared keys are now kept$/]);
+    await expect(...gone(z.array(kept(z.object({ at: z.coerce.date() })))), ['changed', 'b[].at', '{"a":"a","b":[{"at":1}]}']);
+    // Without a conversion the value stays what it was. A new field is not in what the old version wrote.
+    for (const b of [z.string(), z.number().max(5), z.array(z.enum(['a', 'b'])), kept(only)]) await expect(...gone(b));
+    for (const b of [z.string(), z.coerce.date(), only]) await expect(...(gone(b).reverse() as Pair));
+    // Where the key is dropped or rejected, that is all there is to say.
+    for (const b of [z.string(), z.coerce.date(), only]) {
+      for (const [make, kind] of [[(object: any) => object, 'changed'], [(object: any) => object.strict(), 'rejected']] as const) {
+        const { findings } = await run(...gone(b, make));
+        assert.deepEqual(findings.map((one) => [one.kind, one.path]), [[kind, 'b']]);
+      }
+    }
+  });
+
+  test(version + ': fields that are gone leave enough room for what is still there', async () => {
+    const address = (most: number) => z.object(Object.fromEntries(Array.from({ length: 9 }, (_, index) => ['line' + index, z.string().max(most)])));
+    const item = (most: number) => z.object({ name: z.string().max(most), note: z.string().min(2).max(most) });
+    const all = (length: number, make: (index: number) => [string, unknown]) => Object.fromEntries(Array.from({ length }, (_, index) => make(index)));
+    const rejected = async (make: (object: any) => unknown, from: number) => {
+      const row = (less: number, more = {}) => make(z.object({ ...more, ...all(8, (index) => ['item' + index, item(from + index - less)]) }));
+      const { findings } = await run(row(0, all(12, (index) => ['address' + index, address(from + index).optional()])), row(9), { most: 700 });
+      return findings.filter(({ kind }) => kind === 'rejected').length;
+    };
+    // An object that drops these fields has nothing more to try. The limits differ, since what is known about a part is kept.
+    assert.equal(await rejected((object) => object.passthrough(), 20), await rejected((object) => object, 50));
+  });
+
   test(version + ': a type that no data has', () => expect(z.object({ a: z.string() }), z.object({ a: z.symbol() }), ['rejected', 'a', '{"a":"a"}']));
 
   test(version + ': refinements that compare two fields', () =>
