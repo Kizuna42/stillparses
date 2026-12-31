@@ -442,7 +442,7 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
   });
 
   test(version + ': the same random default after another one that is new', async () => {
-    const more = { token: z.string().default(() => crypto.randomUUID()).transform(() => 't').optional() };
+    const more = { token: z.string().default(() => crypto.randomUUID()) };
     const makes: (() => unknown)[] = [
       () => crypto.randomUUID(),
       () => Date.now() + '-' + Math.random(),
@@ -455,6 +455,19 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
       const { findings } = await run(post({}), post(more));
       assert.deepEqual(findings.filter(({ path }) => path === 'id'), [], String(make));
     }
+  });
+
+  test(version + ': a record with a random key', async () => {
+    const token = { token: z.string().default(() => crypto.randomUUID()) };
+    const post = (make: () => object, more = {}) => z.object({ ...more, m: z.record(z.string(), z.number()).default(make), n: z.number().default(1) });
+    const random = () => ({ [crypto.randomUUID()]: 1 });
+    const about = async (older: unknown, newer: unknown) => (await run(older, newer)).findings.map(({ path, reason }) => path.replace(/[\w-]{36}/, 'ID') + ' ' + reason).filter((text) => text.startsWith('m'));
+    assert.deepEqual(await about(post(random), post(random, token)), []);
+    assert.equal((await about(post(random), post(() => ({})))).length, 1);
+    assert.equal((await about(post(() => ({})), post(random))).length, 1);
+    // Something else that comes and goes in the same place is no reason to drop this one.
+    const coin = (more: object) => () => ({ ...(Math.random() < 0.5 && { a: 1 }), ...more });
+    assert.deepEqual(await about(post(coin({ b: 1 })), post(coin({}))), ['m.b was 1, is now missing']);
   });
 
   test(version + ': a function that sees the whole object', async () => {
@@ -782,6 +795,21 @@ test('a default that depends on chance, with a rule that is slow the second time
   const post = (more: object) => z.object({ text: z.string().min(50_000), ...more, id: id() }).refine(({ text }) => Math.random() >= 0.1 || !/\w+@\w+/.test(text));
   const { findings, stopped } = await run(post({}), post({ token: id() }), { recorded: [{ text: 'a'.repeat(50_000) }] });
   assert.deepEqual([findings.map(({ path, short }) => path + ' ' + short), stopped], [[], true]);
+});
+
+test('a slow function that draws a random number does not hold up the other findings', async () => {
+  let calls = 0;
+  const slow = z.string().transform((text) => {
+    calls++;
+    const salt = crypto.randomUUID();
+    for (const until = performance.now() + 100; performance.now() < until; );
+    return salt + text;
+  });
+  const post = (count: number) => z.object({ password: slow, ...Object.fromEntries(Array.from({ length: 4 }, (_, index) => ['n' + index, z.number().default(count + index)])) });
+  const { findings } = await run(post(10), post(50), { time: 1, recorded: [{ password: '' }] });
+  assert.equal(findings.length, 4);
+  // With each finding tried with all the random numbers there would be 83 calls. There is time for ten of these 28.
+  assert.ok(calls < 75, String(calls));
 });
 
 test('one rule is one finding, whatever its message quotes', async () => {

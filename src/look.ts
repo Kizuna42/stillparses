@@ -1,4 +1,4 @@
-import { ask, askLater, TooSlow } from './ask.ts';
+import { ask, askLater, clock, TooSlow } from './ask.ts';
 import { begin, isRaised } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
@@ -260,27 +260,45 @@ const SEEDS = [2, ...Array.from({ length: 8 }, (_, index) => Math.imul(index + 1
 
 /**
  * Whether a difference comes and goes with the random numbers, in which case it says nothing about the schema. If one of the
- * versions has the same value each time, the difference is there whatever the numbers are.
+ * versions has the same value each time, the difference is there whatever the numbers are. "budget" is the time in
+ * milliseconds for more than two of them. Several differences share it, as a function can be slow.
  */
-export async function isRandom(older: Model, newer: Model, payload: unknown, note: Note): Promise<boolean> {
-  return note.kind === 'changed' && (await varies(older, older, payload, note)) && (await varies(newer, older, payload, note));
+export async function isRandom(older: Model, newer: Model, payload: unknown, note: Note, budget: { left: number }): Promise<boolean> {
+  if (note.kind !== 'changed') return false;
+  const before = await varies(older, older, payload, note, budget);
+  const after = before && (await varies(newer, older, payload, note, budget));
+  return !!after && (before === 'here' || after === 'here');
 }
 
-/** Whether a version has another value with other random numbers, in the place that the note is about. That has its name from the old version. */
-async function varies(version: Model, older: Model, payload: unknown, note: Note): Promise<boolean> {
-  // If the value is gone now, it makes no difference that it was another one each time.
-  const isGone = note.reason.startsWith('was ') || note.reason === 'is now dropped';
+/**
+ * Whether a version has another value with other random numbers, in the place that the note is about. If the value is only
+ * there in one version, its key may be random, and the other version never has it. All that can be seen there is that another
+ * key next to it comes and goes. Places have their names from the old version, like the one in the note.
+ */
+async function varies(version: Model, older: Model, payload: unknown, note: Note, budget: { left: number }): Promise<'here' | 'nearby' | undefined> {
+  // Then it makes no difference that it was another one each time.
+  const isOneSided = note.reason.startsWith('was ') || note.reason === 'is now dropped';
+  const [place, parent] = [showPath(note.path), showPath(note.path.slice(0, -1))];
+  let found: 'nearby' | undefined;
   const one = await run(version.schema, payload, 1);
   for (const seed of SEEDS) {
+    if (seed !== SEEDS[0] && budget.left <= 0) break;
+    const start = clock();
     const two = await run(version.schema, payload, seed);
+    if (seed !== SEEDS[0]) budget.left -= clock() - start;
     // Without an answer in time nobody knows. It can only be chance if there was some in the first place.
-    if ([one, two].some((each) => !each.ok && each.late)) return !!note.chance;
-    if (one.ok !== two.ok) return true;
-    if (!one.ok || !two.ok) return false;
-    if ([...differences(one.value, two.value)].some(({ path, ...sides }) => !(isGone && 'before' in sides && 'after' in sides) && showPath(general(path, along(older, path, payload), payload)) === showPath(note.path))) return true;
-    if (!one.chance && !two.chance) return false;
+    if ([one, two].some((each) => !each.ok && each.late)) return note.chance ? 'here' : undefined;
+    if (one.ok !== two.ok) return 'here';
+    if (!one.ok || !two.ok) return undefined;
+    for (const { path, ...sides } of differences(one.value, two.value)) {
+      if (isOneSided && 'before' in sides && 'after' in sides) continue;
+      const named = general(path, along(older, path, payload), payload);
+      if (showPath(named) === place) return 'here';
+      if (isOneSided && named.length === note.path.length && showPath(named.slice(0, -1)) === parent) found = 'nearby';
+    }
+    if (!one.chance && !two.chance) break;
   }
-  return false;
+  return found;
 }
 
 /** Whether a payload could have been written with this version in mind: every key in it is one that the version knows. */
