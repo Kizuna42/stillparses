@@ -71,6 +71,9 @@ const BUILDERS = /^(?:drizzle-zod|drizzle-orm|zod-[\w-]+|@asteasolutions\/zod-to
 
 const SOURCE = /\.[cm]?[jt]sx?$/;
 
+/** Types without code. Neither esbuild nor whoever asks for a package gets anything out of them. */
+const DECLARATION = /\.d\.[cm]?ts$/;
+
 /** What a child process may not load. */
 const NATIVE = /\.(?:node|wasm)$/;
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -662,7 +665,7 @@ class Workspace {
     const { main, others } = this.#routesFor(directory);
     const places = main ? [...(main.targets(name)[0] ?? []), ...(main.base ? [join(main.base, name)] : [])] : [];
     // esbuild takes no declarations for code either.
-    const isPossible = (path: string) => !/\.d\.[cm]?ts$/.test(path) && this.#has(path);
+    const isPossible = (path: string) => !DECLARATION.test(path) && this.#has(path);
     return [places.filter(isPossible), others.flatMap(({ targets }) => targets(name).flat()).filter(isPossible)];
   }
 
@@ -670,7 +673,7 @@ class Workspace {
   isPresent(name: string, directory: string): boolean {
     const { main, others } = this.#routesFor(directory);
     const places = [main ?? [], others].flat().flatMap(({ base, targets }) => [...targets(name).flat(), ...(base ? [join(base, name)] : [])]);
-    return places.some((path) => isFile(this.#present(path)) || this.#tree.unread?.has(this.#name(path)));
+    return places.some((path) => !DECLARATION.test(path) && (isFile(this.#present(path)) || this.#tree.unread?.has(this.#name(path))));
   }
 
   #routesFor(directory: string): Routes {
