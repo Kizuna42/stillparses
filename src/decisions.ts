@@ -391,7 +391,7 @@ function part(at: number, value: unknown, place?: number): unknown {
   const asked = together(statement.parts.splice(at));
   if (!asked) {
     // What has yet to finish can still ask.
-    if (isLoading && types.isPromise(value)) comesFrom(value, [statement]);
+    if (isLoading && types.isPromise(value)) promises.set(value, statement);
     return value;
   }
   if (place !== undefined) (statement.numbered ??= new Map()).set(place, asked.label);
@@ -403,24 +403,18 @@ function together(parts: Statement['parts']): Asked | undefined {
   return parts.reduce((one, other) => (one && other ? { label: both(one.label, other.label), isName: one.isName && other.isName } : one ?? other), undefined);
 }
 
-/** The statements that promises come from. One that is given back again comes from several. */
-const promises = new WeakMap<object, Statement[]>();
+/** The statements that promises come from. */
+const promises = new WeakMap<object, Statement>();
 
-const statementsOf = (value: unknown): Statement[] | undefined => (types.isPromise(value) ? promises.get(value) : undefined);
-
-function comesFrom(promise: object, statements: Statement[]): void {
-  const known = promises.get(promise);
-  if (!known) promises.set(promise, [...statements]);
-  else for (const one of statements) if (!known.includes(one)) known.push(one);
-}
+const statementOf = (value: unknown): Statement | undefined => (types.isPromise(value) ? promises.get(value) : undefined);
 
 /** What is awaited next. Nothing else runs before awaited() gives it back. */
 let coming: unknown;
 
 /** Takes what is about to be awaited. The await gets the promise itself, since it would go on a turn later with another one. */
-function wait(value: unknown): Statement[] | undefined {
+function wait(value: unknown): Statement | undefined {
   coming = value;
-  return statementsOf(value);
+  return statementOf(value);
 }
 
 function awaited(): unknown {
@@ -429,42 +423,32 @@ function awaited(): unknown {
   return value;
 }
 
-/** Takes what came of a promise. By now, the statements that it is from have asked for all that it depends on. */
-function waited(statements: Statement[] | undefined, item: unknown): unknown {
-  const label = statements?.reduce<string | undefined>((one, { all }) => (one === undefined || all === undefined ? one ?? all : both(one, all)), undefined);
-  return label === undefined ? item : guess(label, item);
-}
+/** Takes what came of a promise. By now, the statement that it is from has asked for all that it depends on. */
+const waited = (statement: Statement | undefined, item: unknown): unknown => (statement?.all === undefined ? item : guess(statement.all, item));
 
 /** Takes the place of a promise that somebody calls then() on, and passes that on to it at once. So it takes no longer, and a then() of its own is asked as well. */
-function passing(value: object, statements: Statement[], thenOf: () => unknown): object {
+function passing(value: Promise<unknown>, statement: Statement, thenOf = (): unknown => value.then): Promise<unknown> {
   // For everything else, it is the same as the promise. Promise.all() also looks at the constructor.
-  return Object.defineProperty(Object.setPrototypeOf(Promise.resolve(), value), 'then', {
+  return Object.defineProperty(Object.setPrototypeOf(Promise.resolve(), value) as Promise<unknown>, 'then', {
     get: () => {
       const then = thenOf();
       if (typeof then !== 'function') return then;
-      return (use: unknown, ...others: unknown[]) => then.call(value, (item: unknown) => (typeof use === 'function' ? use(waited(statements, item)) : waited(statements, item)), ...others);
+      return (use: unknown, ...others: unknown[]) => then.call(value, (item: unknown) => (typeof use === 'function' ? use(waited(statement, item)) : waited(statement, item)), ...others);
     },
   });
 }
 
 /** Takes a promise that a method is called on, unless it has a then() of its own. */
 function waitOwner(value: unknown): unknown {
-  const { then } = Promise.prototype;
-  const statements = statementsOf(value);
-  if (!statements || (value as Promise<unknown>).then !== then) return value;
-  const owner = passing(value as object, statements, () => then);
+  const statement = statementOf(value);
+  const [promise, { then }] = [value as Promise<unknown>, Promise.prototype];
+  if (!statement || promise.then !== then) return value;
+  const owner = passing(promise, statement, () => then);
+  const plain = async () => waited(statement, await promise);
   for (const name of ['catch', 'finally'] as const) {
-    const method: unknown = (value as Promise<unknown>)[name];
-    if (method === Promise.prototype[name] || typeof method !== 'function') continue;
-    // One of its own can do anything with the promise. So it gets that itself, and what comes of it depends on the same.
-    Object.defineProperty(owner, name, {
-      value: (...input: unknown[]) => {
-        const result: unknown = method.apply(value, input);
-        if (!types.isPromise(result)) return waited(statements, result);
-        comesFrom(result, statements);
-        return result;
-      },
-    });
+    if (promise[name] === Promise.prototype[name]) continue;
+    // One of its own could get at the value in a way that does not show who has decided about it. So the one of the language runs.
+    Object.defineProperty(owner, name, { value: (use: () => void) => plain()[name](use) });
   }
   return owner;
 }
@@ -474,8 +458,8 @@ const waitEach = (value: unknown): unknown => (Array.isArray(value) ? eachWaited
 
 function* eachWaited(list: unknown[]): Generator<unknown> {
   for (const one of list) {
-    const statements = statementsOf(one);
-    yield statements ? passing(one as object, statements, () => (one as Promise<unknown>).then) : one;
+    const statement = statementOf(one);
+    yield statement ? passing(one as Promise<unknown>, statement) : one;
   }
 }
 

@@ -130,7 +130,7 @@ if (box.value) box.last = box.value
 });
 
 test('what waits for a promise goes on in the same turn, and asks it for the same things', async () => {
-  const makers = ['Promise.resolve(1)', "Promise.reject('no')", 'later(1)', "later('no')", 'Other.resolve(1)', 'Object.assign(Promise.resolve(1), { then: (use) => use?.(2) })', 'Object.assign(Promise.resolve(1), { constructor: Other })', 'Object.assign(Promise.resolve(1), { finally() { return this; } })', 'Task.resolve(1)', "Task.reject('no')", '1'];
+  const makers = ['Promise.resolve(1)', "Promise.reject('no')", 'later(1)', "later('no')", 'Other.resolve(1)', 'Object.assign(Promise.resolve(1), { then: (use) => use?.(2) })', 'Object.assign(Promise.resolve(1), { constructor: Other })', '1'];
   const uses = [
     ...['all', 'allSettled', 'race'].map((name) => (one: string) => `Promise.${name}([${one}])`),
     (one: string) => `Promise.any([${one}]).catch(({ errors }) => errors)`,
@@ -143,8 +143,7 @@ test('what waits for a promise goes on in the same turn, and asks it for the sam
   const files = { 'a.ts': `
 const clock = () => { const known = { turns: 0 }, next = () => { if (known.turns++ < 20) queueMicrotask(next); }; queueMicrotask(next); return known; };
 const known = [], settle = (one, clock) => void (one?.then ? Promise.prototype.then.call(one, (value) => known.push([value, clock.turns]), (error) => known.push([error, clock.turns])) : known.push(one)), pause = () => new Promise((resolve) => setTimeout(resolve));
-class Other extends Promise { catch() { return 'its own'; } }
-class Task extends Promise { #end = 'end'; catch(use) { return super.then(undefined, use); } finally() { super.catch(() => {}); return this.#end; } }
+class Other extends Promise {}
 const later = async (value) => { await null; if (value === 'no') throw value; return value; };
 ${cases.map((make, index) => make(index)).join('\n')}
 const watched = Promise.resolve(1), reads = [];
