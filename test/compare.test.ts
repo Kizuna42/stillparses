@@ -53,6 +53,34 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     assert.deepEqual([findings.map(({ payload }) => payload), missing], [['{"id":"aaaaaa"}'], ['tables']]);
   });
 
+  test(version + ': another value in .catch(), next to a field of the same type that has one, too', async () => {
+    const field = (make: (value: any) => unknown, value: unknown) => z.object({ same: make(value), other: make(value) });
+    const cases: [make: (value: any) => unknown, before: unknown, after: unknown][] = [
+      [(value) => z.boolean().optional().catch(value), true, false],
+      [(value) => z.number().nullish().catch(value), 20, 50],
+      [(value) => z.number().default(1).catch(value), 1, 50],
+      [(value) => z.number().catch(value).optional(), 20, 50],
+      [(value) => z.coerce.number().int().min(1).optional().catch(value), 20, 50],
+      [(value) => z.enum(['new', 'old']).optional().catch(value), 'new', 'old'],
+      [(value) => z.array(z.string().catch(value)), 'x', 'y'],
+      [(value) => z.record(z.string(), z.number().catch(value)), 1, 50],
+      // Values that JSON does not have, or does not tell apart.
+      [(value) => z.number().nullish().catch(value), undefined, null],
+      [(value) => z.date().nullish().catch(value), new Date(0), new Date(1)],
+      [(value) => z.array(z.number()).optional().catch(value), [], [1]],
+    ];
+    for (const [index, [make, before, after]] of cases.entries()) {
+      const { findings } = await run(field(make, before), z.object({ same: make(before), other: make(after) }));
+      assert.deepEqual(findings.map(({ kind, path }) => kind + ' ' + path.replace(/\W.*/, '')), ['changed other'], index + ' ' + JSON.stringify(findings));
+    }
+  });
+
+  test(version + ': another value in .catch(), after a schema with a field of the same type', async () => {
+    const schema = (name: string, value: boolean) => z.object({ [name]: z.boolean().optional().catch(value) });
+    await expect(schema('open', true), schema('open', true));
+    await expect(schema('compact', true), schema('compact', false), ['changed', 'compact', '{"compact":1}']);
+  });
+
   test(version + ': instances of a class', () => {
     const row = (name: unknown) => z.object({ key: z.instanceof(Uint8Array), file: z.instanceof(File).nullable(), name });
     return expect(row(z.string()), row(z.string().max(5)), ['rejected', 'name', '{"key":Buffer.from("a"),"file":null,"name":"aaaaaa"}']);
