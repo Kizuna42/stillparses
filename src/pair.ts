@@ -64,11 +64,12 @@ export function pair(older: Named[], newer: Named[], renamed: Record<string, str
   }
 
   // A schema that moved to another file, if there can be no doubt about it. A name such as router.route.body only says where
-  // a schema stands, so that one has to be the same schema.
-  const [away, arrived] = left.map((some) => groups(some, ({ name, hash }) => (name.includes('.') ? name + ' ' + hash : name))) as [Map<string, Named[]>, Map<string, Named[]>];
+  // a schema stands, so that one has to be the same schema. And "default" says nothing about one that has a name as well.
+  const first = new Set([older, newer].flatMap(once));
+  const [away, arrived] = left.map((some) => groups(some.filter((one) => one.name !== 'default' || first.has(one)), ({ name, hash }) => (name.includes('.') ? name + ' ' + hash : name))) as [Map<string, Named[]>, Map<string, Named[]>];
   for (const [name, ones] of away) {
-    const twos = arrived.get(name) ?? [];
-    if (ones.length === 1 && twos.length === 1) pairs.push([ones[0]!, twos[0]!]);
+    const [[one, ...others], [two, ...rest]] = [once(ones), once(arrived.get(name) ?? [])];
+    if (one && two && !others.length && !rest.length) pairs.push([one, two]);
   }
 
   // One schema can have several names.
@@ -81,8 +82,14 @@ export function pair(older: Named[], newer: Named[], renamed: Record<string, str
     return true;
   });
   const taken = new Set(pairs.map(([, two]) => two.schema));
-  const [gone, added] = [[...left[0], ...alone[0]].filter(({ schema }) => !known.has(schema)), [...left[1], ...alone[1]].filter(({ schema }) => !taken.has(schema))].map((some) => [...new Map(some.map((one) => [one.schema, one])).values()]) as [Named[], Named[]];
+  const [gone, added] = [[...left[0], ...alone[0]].filter(({ schema }) => !known.has(schema)), [...left[1], ...alone[1]].filter(({ schema }) => !taken.has(schema))].map(once) as [Named[], Named[]];
   return { pairs: unique, gone, added };
+}
+
+/** Each schema by the first of its names. */
+function once(some: Named[]): Named[] {
+  const known = new Set<Schema>();
+  return some.filter(({ schema }) => !known.has(schema) && known.add(schema));
 }
 
 function groups<T>(items: T[], keyOf: (item: T) => string): Map<string, T[]> {

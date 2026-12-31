@@ -110,22 +110,34 @@ function find(program: Node, code: string): { schemas: Found[]; local: Node[] } 
   const local: Node[] = [];
   /** Zod, and the variables that seem to hold a schema. */
   const known = new Set(roots.keys());
+  const names = declared(program);
 
   // Anything that has a value can hold a schema, or an object of schemas.
   const add = (name: string, node: Node, text = name) => {
-    if (FUNCTION.test(node.type) || /^(?:Literal|Identifier|ClassDeclaration|ClassExpression)$/.test(node.type)) return;
-    const isChain = chainOf(node, roots) === node && isLikely(node, known);
-    if (isChain) known.add(name);
-    schemas.push({ name, likely: /schema/i.test(name) || isChain, own: true, node, text });
+    if (FUNCTION.test(node.type) || /^(?:Literal|ClassDeclaration|ClassExpression)$/.test(node.type)) return;
+    // Another name for something else in the module. Zod itself is no schema, and neither is anything global.
+    const isAlias = node.type === 'Identifier';
+    if (isAlias && (roots.has(node.name) || !names.has(node.name))) return;
+    const isSchema = isAlias ? known.has(node.name) || /schema/i.test(node.name) : chainOf(node, roots) === node && isLikely(node, known);
+    if (isSchema) known.add(name);
+    schemas.push({ name, likely: /schema/i.test(name) || isSchema, own: true, node, text });
   };
   for (const statement of program.body as Node[]) {
     // An export like this without a name is copied below if it is a schema as it stands.
-    if (statement.type === 'ExportDefaultDeclaration' && !chainOf(statement.declaration, roots)) add('default', statement.declaration, ITSELF + '.default');
+    if (statement.type === 'ExportDefaultDeclaration' && !chainOf(statement.declaration, roots)) add('default', statement.declaration, statement.declaration.type === 'Identifier' ? statement.declaration.name : ITSELF + '.default');
     const declaration = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
     if (declaration?.type !== 'VariableDeclaration') continue;
     for (const { id, init } of declaration.declarations) {
       // What another module has is found over there.
       if (init && !(id.type !== 'Identifier' && init.callee?.name === 'require')) for (const name of bound(id)) add(name, init);
+    }
+  }
+  // These come last, since the first name of a schema is the one that it gets, and such a list can stand at the top.
+  for (const { type, source, specifiers } of program.body as Node[]) {
+    if (type !== 'ExportNamedDeclaration' || source) continue;
+    for (const { local, exported } of specifiers) {
+      const name: string = exported.name ?? exported.value;
+      if (name !== local.name) add(name, local, local.name);
     }
   }
 

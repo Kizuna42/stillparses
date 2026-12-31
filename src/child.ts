@@ -183,7 +183,8 @@ async function work(job: Job): Promise<void> {
   if (unfit.length) return;
 
   const recorded = job.recorded?.map((line) => JSON.parse(line) as unknown);
-  const sources = new Map([...older.schemas, ...newer.schemas].map((one) => [one.schema, one]));
+  // Another name for a schema knows nothing about the code in it.
+  const sources = new Map([...older.schemas, ...newer.schemas].filter(({ code }) => code).map((one) => [one.schema, one]));
   const known = new Map<Named, unknown[]>();
   const mentions = (schema: Schema) => {
     const one = sources.get(schema);
