@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { bundle, packageName, rerouted, zodFor, zodRangeFor, zodRanges, type Bundle, type Tree, type Zod } from './bundle.ts';
 import type { Failure, Foreign, Result } from './child.ts';
 import type { Finding } from './compare.ts';
-import { DERIVE } from './instrument.ts';
-import { keyOf, type Name } from './pair.ts';
+import { DERIVE, OTHERS, VAGUE } from './instrument.ts';
+import { keyOf, namesAround, type Name } from './pair.ts';
 import { run, type Stuck } from './run.ts';
 import { mentioned } from './stand-in.ts';
 
@@ -98,7 +98,7 @@ const LIKELY = /from\s*['"](?:zod|@zod\/mini|@hono\/zod-openapi|zod-openapi|driz
  * only count on something that is imported. A list has includes() too, but there it is mostly asked about a variable. A
  * promise has catch(), and what a function returns may be one. Servers have register(), which leaves a schema as it is.
  */
-const DERIVING = [...DERIVE].filter((name) => !/^(?:catch|includes|normalize|register|with)$/.test(name)).join('|');
+const DERIVING = [...DERIVE].filter((name) => !VAGUE.test(name)).join('|');
 const DERIVED = new RegExp('\\.\\s*(?:' + DERIVING + '|catch|includes|normalize)\\b');
 // The limits keep a file with a very long line from taking forever.
 const [NAME, DOT, FIELD] = ['(?<![\\w$.])([A-Za-z_$][\\w$]*)', '[\\s!?]*\\.\\s*', '\\s*(?:\\?\\.\\s*)?\\[[^\\]]{0,200}\\]'];
@@ -107,9 +107,6 @@ const ROOTS = [
   new RegExp(NAME + '(?:' + DOT + '[\\w$]+|' + FIELD + ')*?' + DOT + 'catch\\s*\\(', 'g'),
 ];
 const IMPORTED = /\bimport\b([^'"();]*?)\bfrom\b(?:\s*['"]([^'"\n]*))?|\b(?:const|let|var)\b([^=;]*?)=\s*(?:await\s+import|require)\s*\((?:\s*['"]([^'"\n]*))?/g;
-
-/** Packages with methods of the same names, such as semver.gt(), faker.internet.url() and test.describe(). */
-const OTHERS = /^(?:semver|@?faker(?:-js)?(?:\/.*)?|@playwright\/test)$/;
 
 /** Comments, and strings, in which something can look like a comment. */
 const COMMENT = /'[^'\\\n]*(?:\\[^][^'\\\n]*)*'|"[^"\\\n]*(?:\\[^][^"\\\n]*)*"|`[^`\\]*(?:\\[^][^`\\]*)*`|\/\*[^]*?\*\/|\/\/.*/g;
@@ -284,6 +281,9 @@ export async function check(request: Request): Promise<Report> {
         const before = results.get(keyOf(result.schema));
         results.set(keyOf(result.schema), before ? joined(before, result, (from) => causes.get(from)?.filter((one) => real.has(one)) ?? [from]) : result);
       }
+      // What was compared on its own as long as nobody knew that it stands in a longer schema, as in User.and(z.object({ … })).
+      const whole = new Set(again.results.map(({ schema: { file, name } }) => file + '#' + name));
+      for (const one of again.covered) if (namesAround(one.file, one.name).slice(0, -1).some((name) => whole.has(name))) results.delete(keyOf(one));
       // With all of their fields known, two schemas in different files may turn out to have only the name in common.
       const names = new Set(again.gone.map(({ name }) => name));
       for (const one of again.added) if (names.has(one.name)) results.delete(keyOf(one));
