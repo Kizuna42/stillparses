@@ -124,7 +124,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
     findings.push({
       kind: note.kind,
       path: visible(showPath(note.path)),
-      reason: visible(note.reason.replace(/\s+/g, ' ')),
+      reason: visible(note.kind === 'changed' ? note.reason : onOneLine(note.reason)),
       values: [...new Set([note.value, ...values])].filter((value) => value !== undefined).map(visible),
       there: show(note.there),
       payload: visible(show(payload)),
@@ -150,6 +150,11 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
 
 /** A text that is cut may no longer match, and there are expressions that take ever longer to say so for each character above about this many. */
 const SHORT = 20;
+
+/** Puts a message on one line. Other spaces stay, as they may be in a value that it quotes. */
+function onOneLine(message: string): string {
+  return message.replace(/[ \t\n\v\f\r\u2028\u2029]+/g, (space) => (/[^ ]/.test(space) ? ' ' : space));
+}
 
 /** Makes a payload smaller for as long as it still shows the same. */
 async function shrink({ payload, note }: Confirmed, shows: (payload: unknown) => Promise<Note | undefined>, until: number): Promise<Confirmed> {

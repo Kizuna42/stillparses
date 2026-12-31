@@ -229,7 +229,7 @@ function explain(issue: Issue, model: Model | undefined, value: unknown): Issue[
   if (issue.code !== 'invalid_union') return [issue];
   if (issue.discriminator && Array.isArray(issue.options)) return [choose(path, issue.options)];
   // Zod 3 gives nested issues their full path, Zod 4 a path from the union on.
-  const nested = (issue.unionErrors as { issues: Issue[] }[] | undefined)?.map(({ issues }) => issues.map((one) => ({ ...one, path: one.path.slice(path.length) })));
+  const nested = (issue.unionErrors as { issues: Issue[] }[] | undefined)?.map(({ issues }) => issues.map((one) => cut(one, path.length)));
   const all = (issue.errors as Issue[][] | undefined) ?? nested ?? [];
   if (!all.length || all.some((issues) => !issues.length)) return [issue];
   const here = at(value, path);
@@ -247,6 +247,21 @@ function explain(issue: Issue, model: Model | undefined, value: unknown): Issue[
   // An option that does not even want this type of value says nothing about it.
   const [closest] = ranked(reasons, options, here).filter((index) => reasons[index]!.some((one) => one.path.length));
   return closest === undefined ? [issue] : reasons[closest]!.map((one) => ({ ...one, path: [...path, ...one.path] }));
+}
+
+/**
+ * An issue of Zod 3 with a path that begins later, and so do those in a union inside it. If their paths do not go on from
+ * that of the issue, a function has passed it on from another schema, and they begin there already.
+ */
+function cut(issue: Issue, length: number): Issue {
+  const { path } = issue;
+  const shorter = { ...issue, path: path.slice(length) };
+  // Only a function makes this one fatal.
+  if (issue.code !== 'invalid_union' || !issue.unionErrors || issue.fatal) return shorter;
+  const unionErrors = (issue.unionErrors as { issues: Issue[] }[]).map(({ issues }) => ({
+    issues: issues.map((one) => (path.every((key, index) => one.path[index] === key) ? cut(one, length) : one)),
+  }));
+  return { ...shorter, unionErrors };
 }
 
 function choose(path: PropertyKey[], choices: unknown[]): Issue {
