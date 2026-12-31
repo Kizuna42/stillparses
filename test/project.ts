@@ -66,6 +66,7 @@ export interface Json {
   notCompared: number;
   ignored: number;
   notChecked: string[];
+  zod: Record<'older' | 'newer', { version: string; installed: boolean }[]>;
 }
 
 export function json(cwd: string, ...args: string[]): Json {

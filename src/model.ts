@@ -1,10 +1,10 @@
-import { accept, ALWAYS, isAnything, isChoice, isStandIn, watchCheck, watchEffect, watchMaker, watchTransform, type Doubt } from './doubt.ts';
+import { accept, ALWAYS, hasStandIn, isAnything, isChoice, isStandIn, watchCheck, watchEffect, watchMaker, watchTransform, type Doubt } from './doubt.ts';
 import { fileValues } from './files.ts';
 import { LONGEST, stringValues, type StringRules } from './strings.ts';
 import { numberValues, type NumberRules } from './numbers.ts';
 import { describe } from './same.ts';
-import { standIn, standInLabel } from './stand-in.ts';
-import { isPlain } from './walk.ts';
+import { standIn, standInLabel, standInLabels } from './stand-in.ts';
+import { isPlain, labelsWithin } from './walk.ts';
 
 /** The part of a Zod schema that Zod 3, Zod 4 and Zod Mini have in common. */
 export interface Schema {
@@ -75,11 +75,11 @@ const MISSING: Model = {
 
 /** Reads schemas into models and remembers which stand-ins it met on the way. */
 export class Reader {
-  readonly #version: string;
+  readonly #version: (schema: Schema) => string;
 
   /** The version of Zod only matters to tell whether two schemas are the same. Zod 4 knows its own. */
-  constructor(version = '') {
-    this.#version = version;
+  constructor(version: string | ((schema: Schema) => string) = '') {
+    this.#version = typeof version === 'string' ? () => version : version;
   }
 
   /** Packages that were replaced by a stand-in but turned out to be part of a schema. */
@@ -104,23 +104,26 @@ export class Reader {
 
   /** Notes a stand-in that ended up inside a definition. */
   #plain<T>(value: T): T {
-    const label = standInLabel(value);
-    if (label) this.standIns.add(label);
+    for (const label of standInLabels(value)) this.standIns.add(label);
     return value;
   }
 
-  /** The same for values to try. A stand-in is not one of them. Nor is an instance of a class that only one version has. */
+  /** The same for values to try. One with a stand-in in it is not one of them. Nor is an instance of a class that only one version has. */
   #real(values: unknown[]): unknown[] {
-    return values.filter((value) => standInLabel(this.#plain(value)) === undefined && !isInstance(value));
+    return values.filter((value) => {
+      const labels = [...labelsWithin(value)];
+      for (const label of labels) this.standIns.add(label);
+      return !labels.length && !isInstance(value);
+    });
   }
 
   /** Whether a rule says all there is to know. With a stand-in in it, say as the limit of a number, it does not. */
   #isKnown(rule: Def): boolean {
     let known = true;
     for (const [key, value] of Object.entries(rule)) {
-      const label = Number.isNaN(value) ? 'NaN' : key === 'error' || key === 'message' ? undefined : standInLabel(value);
-      if (label === undefined) continue;
-      this.standIns.add(label);
+      const some = Number.isNaN(value) ? ['NaN'] : key === 'error' || key === 'message' ? [] : standInLabels(value);
+      if (!some.length) continue;
+      for (const label of some) this.standIns.add(label);
       known = false;
     }
     return known;
@@ -248,7 +251,7 @@ export class Reader {
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [null] };
       case 'default':
       case 'prefault':
-        accept(def.innerType, isStandIn);
+        accept(def.innerType, hasStandIn);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined, ...this.#real([def.defaultValue])] };
       case 'nonoptional':
       case 'readonly':
@@ -314,7 +317,7 @@ export class Reader {
     }
     const guesses = this.#makers(def);
     const own = def.typeName === 'ZodDefault' ? { defaultValue: attempt(def.defaultValue) } : { ...def, type: 0, ...Object.fromEntries(SIZES.map((key) => [key, 0])) };
-    const base: Base = { schema, functions, doubts, guesses, ...describe([{ name: def.typeName, version: this.#version, sizesOf: sizes.map((size) => size?.value) }, own, ...all]) };
+    const base: Base = { schema, functions, doubts, guesses, ...describe([{ name: def.typeName, version: this.#version(schema), sizesOf: sizes.map((size) => size?.value) }, own, ...all]) };
     const child = (inner: Schema) => () => this.read(inner);
     const values = checks.filter((check) => check.value !== undefined).map((check) => check.value);
 
@@ -390,7 +393,7 @@ export class Reader {
       case 'ZodNullable':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [null] };
       case 'ZodDefault':
-        accept(def.innerType, isStandIn);
+        accept(def.innerType, hasStandIn);
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [undefined, ...this.#real([attempt(def.defaultValue)])] };
       case 'ZodReadonly':
         return { ...base, kind: 'wrap', inner: child(def.innerType), extra: [] };

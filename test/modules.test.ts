@@ -87,7 +87,7 @@ export const upper = z.object({ event: z.literal(\`\${prefix}_x\`.toUpperCase())
     const { findings, notChecked } = json(root, '--base', 'main');
     assert.deepEqual(findings.map(({ schema, code }) => schema + ' ' + code).sort(), [
       ...['User', 'chosen.User', 'derived', 'forms.User', 'kinds.a', 'kinds.b', 'member', 'shown'].map((name) => name + ' {"name":"aaaaaa"}'),
-      'event {"type":"a","name":"aaaaaa"}', 'extra {"a":1,"undeclaredKey":"aaaaaa"}', 'fields.b "aaaaaa"', 'filtered "aaaaaa"', 'form {"a":"a","b":"aaaaaa"}',
+      'event {"type":"a","name":"aaaaaa"}', 'event {"type":"b","name":"aaaaaa"}', 'extra {"a":1,"undeclaredKey":"aaaaaa"}', 'fields.b "aaaaaa"', 'filtered "aaaaaa"', 'form {"a":"a","b":"aaaaaa"}',
       'mixed "aaaaaa"', 'row Array(9).fill(1)', 'upper {"event":"CRM_X","name":"aaaaaa"}',
     ].sort());
     assert.deepEqual(notChecked, [local]);
@@ -776,4 +776,55 @@ export class Users {
   const found = json(repository({ 'tsconfig.json': '{"extends":"@acme/tsconfig/nest.json"}', 'users.ts': source(9) }, { 'users.ts': source(5) }), '--base', 'main');
   assert.deepEqual(brief(found), ['rejected Users.create users.ts:6  "aaaaaa"']);
   assert.deepEqual(found.notChecked, []);
+});
+
+test('modules that import each other', () => {
+  for (const zod of ['zod', 'zod/v3']) {
+    // Which one is loaded first depends on their names.
+    for (const name of ['comment', 'reply']) {
+      const files = (most: number, page: number, isCircle = true): Files => ({
+        'post.ts': `import { z } from '${zod}';
+${isCircle ? `import { Comment } from './${name}.ts';` : ''}
+export const LONGEST = ${most}, PAGE = ${page};
+export function longest() { return LONGEST; }
+export const Author = z.object({ name: z.string().max(${most}) });
+export const Price = z.number().max(${most});
+${isCircle ? 'export const Post = z.object({ comments: z.lazy(() => Comment.array()) });' : ''}
+`,
+        [name + '.ts']: `import { z } from '${zod}';
+import { LONGEST, PAGE, longest, Author, Price } from './post.ts';
+export const Comment = z.string().max(LONGEST);
+export const Title = z.string().max(longest());
+export const List = z.object({ limit: z.number().default(PAGE) });
+export const Item = z.object({ author: Author, title: z.string().max(100) });
+export const Sale = z.object({ price: Price.optional() });
+`,
+      });
+      const found = json(repository(files(9, 20), files(5, 30)), '--base', 'main');
+      assert.deepEqual([brief(found), found.notChecked], [[
+        `changed List ${name}.ts:5 limit {}`,
+        'rejected Author post.ts:5 name {"name":"aaaaaa"}',
+        `rejected Comment ${name}.ts:3  "aaaaaa"`,
+        `rejected Item ${name}.ts:6 author.name {"author":{"name":"aaaaaa"},"title":"a"}`,
+        'rejected Post post.ts:7 comments[] {"comments":["aaaaaa"]}',
+        'rejected Price post.ts:6  6',
+        `rejected Sale ${name}.ts:7 price {"price":6}`,
+        `rejected Title ${name}.ts:4  "aaaaaa"`,
+      ], []]);
+      const same = json(repository(files(9, 20, false), files(9, 20)), '--base', 'main');
+      assert.deepEqual([same.findings, same.notChecked], [[], []]);
+    }
+  }
+});
+
+test('modules that import each other, and one with a top-level await', () => {
+  const files = (most: number, isCircle = true): Files => ({
+    'post.ts': `import { z } from 'zod';\n${isCircle ? "import { Comment } from './comment.ts';" : ''}\nimport { MOST } from './config.ts';\nexport const LONGEST = 50;\nexport const Post = z.object({ name: z.string().max(MOST) });\n${isCircle ? 'export const All = z.object({ comments: z.lazy(() => Comment.array()) });' : ''}\n`,
+    'comment.ts': "import { z } from 'zod';\nimport { LONGEST } from './post.ts';\nexport const Comment = z.string().max(LONGEST);\n",
+    'config.ts': `export const MOST = await Promise.resolve(${most});\n`,
+  });
+  const found = json(repository(files(9), files(5)), '--base', 'main');
+  assert.deepEqual([brief(found), found.notChecked], [['rejected Post post.ts:5 name {"name":"aaaaaa"}'], []]);
+  const same = json(repository(files(9, false), files(9)), '--base', 'main');
+  assert.deepEqual([same.findings, same.notChecked], [[], []]);
 });

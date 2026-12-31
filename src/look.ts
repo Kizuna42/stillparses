@@ -3,9 +3,9 @@ import { begin, isMatched, isRaised, isStandIn, type Doubt } from './doubt.ts';
 import type { Issue, Model, Schema } from './model.ts';
 import { children } from './same.ts';
 import { ANY, EACH, show, showPath } from './show.ts';
-import { blame, explained, standInLabel } from './stand-in.ts';
+import { blame, explained, standInLabel, touch } from './stand-in.ts';
 import { isByChance, restart } from './steady.ts';
-import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, own, ranked, set, STRANGER, unwrap } from './walk.ts';
+import { accepts, along, at, CHOICE, choicesOf, fit, isPlain, isWaiting, labelsWithin, own, prune, ranked, set, STRANGER, unwrap } from './walk.ts';
 
 /**
  * rejected: the old version accepts a payload that the new one rejects. Data written before the change is at risk.
@@ -94,7 +94,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
         : how === 'changed' ? show(difference.before, true) + ' is now ' + show(difference.after, true)
         : there === undefined ? 'was ' + show(difference.before, true) + ', is now missing' : 'is now dropped';
       const end = strange ? path.indexOf(STRANGER) : path.length;
-      notes.set(['changed', how, strange, ...path.slice(0, end).map(String)].join('|'), {
+      notes.set(['changed', how, strange, ...sides.map(([, steps]) => optionsOf(steps)), ...path.slice(0, end).map(String)].join('|'), {
         kind: 'changed',
         path: named.slice(0, end),
         there: strange ? STRANGER : there,
@@ -123,7 +123,9 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
       const code = String(issue.code);
       // Several rules can say the same, such as two patterns, or two refinements without a message.
       const rule = issue.rule ?? issue.pattern ?? (issue.validation === 'regex' ? issue.message : '');
-      const by = [kind, code, rule, typeof limit === 'object' ? show(limit) : limit, ...path.map(String)].join('|');
+      // The option that rejects a key does not have it, so the one that had it has to do.
+      const option = optionsOf((code === 'unrecognized_keys' ? written : steps).slice(0, steps.length - tagOf(issue)));
+      const by = [kind, code, rule, typeof limit === 'object' ? show(limit) : limit, option, ...path.map(String)].join('|');
       const isSaid = code === 'custom';
       // A payload can hold JSON as a text, in which there are no places.
       const isPlace = !place.length || typeof (at(payload, place.slice(0, -1)) ?? '') === 'object';
@@ -143,7 +145,7 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
 }
 
 /** What an issue has that depends on the payload, or that is given elsewhere. */
-const NOT_RULE = new Set('path message input received keys there fatal unionErrors errors issues'.split(' '));
+const NOT_RULE = new Set('path message input received keys there fatal unionErrors errors issues tag'.split(' '));
 
 /** Issues of Zod 3 that do not have everything the rule goes by, such as the pattern or the version of an address. */
 const VAGUE = /^(?:regex|ip|cidr|datetime|time|jwt)$/;
@@ -269,7 +271,7 @@ function explain(issue: Issue, model: Model | undefined, value: unknown): Issue[
   const { path } = issue;
   if (issue.code === 'unrecognized_keys') return (issue.keys as string[]).map((key) => (key === STRANGER ? { ...issue, message: 'undeclared keys are rejected', there: STRANGER } : { ...issue, path: [...path, key], message: 'Unrecognized key' }));
   if (issue.code !== 'invalid_union') return [issue];
-  if (issue.discriminator && Array.isArray(issue.options)) return [choose(path, issue.options)];
+  if (issue.discriminator && Array.isArray(issue.options)) return [{ ...choose(path, issue.options), tag: 1 }];
   // Zod 3 gives nested issues their full path, Zod 4 a path from the union on.
   const nested = (issue.unionErrors as { issues: Issue[] }[] | undefined)?.map(({ issues }) => issues.map((one) => cut(one, path.length)));
   const all = (issue.errors as Issue[][] | undefined) ?? nested ?? [];
@@ -284,7 +286,7 @@ function explain(issue: Issue, model: Model | undefined, value: unknown): Issue[
   const choices = reasons.map((issues) => issues.filter((one) => CHOICE.test(String(one.code)) && one.path.length <= 1));
   const isAt = (key: PropertyKey | undefined) => (one: Issue) => one.path[0] === key;
   const shared = choices[0]!.find((one) => choices.every((some) => some.some(isAt(one.path[0]))));
-  if (shared) return [choose([...path, ...shared.path], choices.flatMap((some) => some.filter(isAt(shared.path[0])).flatMap(choicesOf)))];
+  if (shared) return [{ ...choose([...path, ...shared.path], choices.flatMap((some) => some.filter(isAt(shared.path[0])).flatMap(choicesOf))), tag: shared.path.length }];
 
   // An option that does not even want this type of value says nothing about it.
   const [closest] = ranked(reasons, options, here).filter((index) => reasons[index]!.some((one) => one.path.length));
@@ -362,6 +364,7 @@ async function varies(version: Model, older: Model, payload: unknown, note: Note
 
 /** Whether a payload could have been written with this version in mind: every key in it is one that the version knows. */
 export function declares(model: Model, value: unknown): boolean {
+  if (typeof value === 'string') return declaresText(model, value);
   const inner = unwrap(model);
   switch (inner.kind) {
     case 'object':
@@ -371,20 +374,67 @@ export function declares(model: Model, value: unknown): boolean {
       });
     case 'both':
       return !isPlain(value) || Object.entries(value).every(([key, item]) => inner.sides.some((side) => declares(side(), { [key]: item })));
-    case 'union': {
-      const options = inner.options.map((option) => option());
-      const fitting = options.filter((option) => accepts(option, value));
-      return (fitting.length ? fitting : options).some((option) => declares(option, value));
-    }
+    case 'union':
+      return meant(inner.options, value).some((option) => declares(option, value));
     case 'array':
       return !Array.isArray(value) || value.every((item) => declares(inner.item(), item));
     case 'tuple':
       return !Array.isArray(value) || value.every((item, index) => declares(inner.items[index]?.() ?? inner, item));
     case 'record':
       return !isPlain(value) || Object.values(value).every((item) => declares(inner.value(), item));
+    case 'map':
+      return !(value instanceof Map) || [...value].every(([key, item]) => declares(inner.key(), key) && declares(inner.value(), item));
+    case 'set':
+      return !(value instanceof Set) || [...value].every((item) => declares(inner.item(), item));
     default:
       return true;
   }
+}
+
+/**
+ * The same for a text. If it is JSON, what is in there has to be known to the schema that comes after the function, or else to
+ * the function. "above" is where this has been with the same text, as a schema can contain itself.
+ */
+function declaresText(model: Model, text: string, above: Model[] = []): boolean {
+  if (above.includes(model)) return true;
+  const further = (inner: Model) => declaresText(inner, text, [...above, model]);
+  switch (model.kind) {
+    case 'wrap':
+      return further(model.inner());
+    case 'union':
+      return meant(model.options, text).some(further);
+    case 'pipe': {
+      const to = model.to();
+      if (!further(model.from()) || !further(to)) return false;
+      let value: unknown;
+      try {
+        value = JSON.parse(text);
+      } catch {
+        return true;
+      }
+      return declares(to, value) || reads(model, to, text, value);
+    }
+    default:
+      return true;
+  }
+}
+
+/** Whether a function makes use of a key in some JSON that the schema after it does not declare, as the result is another one without it. */
+function reads(model: Model, to: Model, text: string, value: unknown): boolean {
+  const known = prune(to, value);
+  // Not every kind of schema can be asked to leave a key out. If this one would not even take the value, the function has changed it.
+  if (known === value) return !accepts(to, value);
+  const [all, some] = [text, JSON.stringify(known)].map((one) => runNow(model.schema, one, 1));
+  if (!all?.ok || !some?.ok) return true;
+  // One that keeps every key has them in the result as well.
+  return !differences(prune(to, all.value), some.value).next().done;
+}
+
+/** The options of a union that accept a value, or all of them if none does. */
+function meant(all: (() => Model)[], value: unknown): Model[] {
+  const options = all.map((option) => option());
+  const fitting = options.filter((option) => accepts(option, value));
+  return fitting.length ? fitting : options;
 }
 
 /**
@@ -412,6 +462,19 @@ function doubtsOf(model: Model | undefined): Doubt[] {
 }
 
 type Steps = ReturnType<typeof along>;
+
+const numbers = new WeakMap<Model, number>();
+let last = 0;
+
+/** Tells apart the options of a union that have the same place. Each may have changed in its own way. */
+function optionsOf(steps: Steps): string {
+  return steps.map(({ outer }) => (outer ? (numbers.get(outer) ?? (numbers.set(outer, ++last), last)) : 0)).join();
+}
+
+/** How many steps at the end of the path are about the tag that no option of a union has. That is no matter of one of them. */
+function tagOf({ code, tag, discriminator }: Issue): number {
+  return code === 'invalid_value' && typeof tag === 'number' ? tag : code === 'invalid_union_discriminator' || discriminator ? 1 : 0;
+}
 
 /** A version, and what it has for each step to a place in the payload. */
 type Side = [Model, Steps];
@@ -579,22 +642,35 @@ function apart(difference: Difference, model: Model, payload: unknown): Differen
 /** Where two results differ. A key that holds undefined counts as missing. */
 export function* differences(before: unknown, after: unknown, path: PropertyKey[] = []): Generator<Difference> {
   if (before === after || (Number.isNaN(before) && Number.isNaN(after))) return;
-  // What a package would have made of the value is not known without the package.
-  if (standInLabel(before) !== undefined || standInLabel(after) !== undefined) return;
-  if (before === undefined) yield { path, after };
-  else if (after === undefined) yield { path, before };
-  else if (Array.isArray(before) && Array.isArray(after) && before.length === after.length) {
+  if (Array.isArray(before) && Array.isArray(after) && before.length === after.length) {
     for (const [index, item] of before.entries()) yield* differences(item, after[index], [...path, index]);
   } else if (isPlain(before) && isPlain(after)) {
-    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) yield* differences(own(before, key), own(after, key), [...path, key]);
+    const [isOlderCopy, isNewerCopy] = [isCopy(before), isCopy(after)];
+    for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      const [one, two] = [own(before, key), own(after, key)];
+      if (((one === undefined && isOlderCopy) || (two === undefined && isNewerCopy)) && standInLabel(key) === undefined) continue;
+      yield* differences(one, two, [...path, key]);
+    }
   } else if (before instanceof Map && after instanceof Map && before.size === after.size) {
     yield* whole(before, after, path, [...parts('key', [...before.keys()], [...after.keys()]), ...parts('item', [...before.values()], [...after.values()])]);
   } else if (before instanceof Set && after instanceof Set && before.size === after.size) {
     yield* whole(before, after, path, parts('item', [...before], [...after]));
   } else if (isInstance(before) && isInstance(after) && nameOf(before) === nameOf(after)) {
     yield* whole(before, after, path, [{ place: 'fields', index: 0, differences: [...differences({ ...before }, { ...after })] }]);
-  } else if (typeof before === 'function' && typeof after === 'function') return;
-  else if (show(before, false, false) !== show(after, false, false)) yield { path, before, after };
+  } else {
+    // What a package would have made of the value is not known without the package, nor how many items it would have added to a list.
+    const labels = new Set([...labelsWithin(before), ...labelsWithin(after)]);
+    if (labels.size) for (const label of labels) touch(label, true);
+    else if (before === undefined) yield { path, after };
+    else if (after === undefined) yield { path, before };
+    else if (typeof before === 'function' && typeof after === 'function') return;
+    else if (show(before, false, false) !== show(after, false, false)) yield { path, before, after };
+  }
+}
+
+/** Whether everything in a package that was not loaded has been copied into an object. Then it can have any other key as well. */
+function isCopy(value: object): boolean {
+  return Object.keys(value).some((key) => standInLabel(key) !== undefined);
 }
 
 function* whole(before: unknown, after: unknown, path: PropertyKey[], all: Part[]): Generator<Difference> {

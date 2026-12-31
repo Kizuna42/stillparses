@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { forgiving } from '../src/forgiving.ts';
 import { actual } from '../src/decisions.ts';
 import { start } from '../src/modules.ts';
-import { isGuessed, standIn, standInLabel } from '../src/stand-in.ts';
+import { explained, isGuessed, standIn, standInLabel } from '../src/stand-in.ts';
 
 /** Compiles modules like bundle.ts does, loads the first one, and returns what it exports and which statements failed. */
 async function load(files: Record<string, string>, labelOf: (path: string) => string | undefined = (path) => path): Promise<{ exports: Record<string, unknown>; failures: string[] }> {
@@ -20,7 +20,9 @@ async function load(files: Record<string, string>, labelOf: (path: string) => st
     }],
   });
   const failures: string[] = [];
-  Object.assign(globalThis, { __lost: (file: string, error: Error) => (failures.push(file + ': ' + error.message), 'stand-in') });
+  // It is called for each variable that a statement should have defined.
+  let last: Error | undefined;
+  Object.assign(globalThis, { __lost: (file: string, error: Error) => (error !== last && failures.push(file + ': ' + error.message), (last = error), 'stand-in') });
   // esbuild puts the namespace in front.
   const code = forgiving(outputFiles[0]!.text.replaceAll('"test:', '"'), labelOf);
   const { modules } = (await import('data:text/javascript,' + encodeURIComponent(code + '\n//' + Math.random()))) as { modules: { first: () => unknown } };
@@ -239,6 +241,14 @@ held.n++;
 let times = 0;
 const z = { enum: (all) => all }, once = { get [Symbol.iterator]() { const at = ++times; return function* () { yield at; yield this === once; }; } };
 export const choices = z.enum(['a', ...once]);
+const read = [], entry = (name, value) => ({ get 0() { read.push(name); return name; }, get 1() { read.push(value); return value; } });
+function* pairs() { const pair = ['a', 1]; yield pair; pair[0] = 'b'; pair[1] = 2; yield pair; yield entry('c', 3); read.push('end'); }
+export const made = [Object.fromEntries(pairs()), read];
+const stuck = { next() { throw new Error('stuck'); }, return() { read.push('closed'); return {}; }, [Symbol.iterator]() { return this; } };
+try { Object.fromEntries(stuck); } catch ({ message }) { read.push(message); }
+const spent = { next: () => ({ get done() { read.push('done'); return true; } }), [Symbol.iterator]() { return this; } };
+Object.fromEntries(spent);
+try { Object.fromEntries({ next: () => 1, [Symbol.iterator]() { return this; } }); } catch { read.push('no result'); }
 class Money {
   #cents;
   constructor(cents) { this.#cents = cents; }
@@ -249,7 +259,108 @@ export const next = ids.next, seen = reads, none = Money.of(null), some = Money.
 export const first = undefined || null || 0 || 'first', second = undefined ?? (null ?? 'second'), both = (1 && 0) || (2 && 'both');
 ` });
   assert.deepEqual(failures, []);
-  assert.deepEqual(Object.fromEntries(Object.entries(exports).map(([name, value]) => [name, actual(value)])), { choices: ['a', 1, true], next: 2, seen: 1, none: 0, some: 5, more: 8, first: 'first', second: 'second', both: 'both' });
+  assert.deepEqual(Object.fromEntries(Object.entries(exports).map(([name, value]) => [name, actual(value)])), { choices: ['a', 1, true], made: [{ a: 1, b: 2, c: 3 }, ['c', 3, 'end', 'closed', 'stuck', 'done', 'no result']], next: 2, seen: 1, none: 0, some: 5, more: 8, first: 'first', second: 'second', both: 'both' });
+});
+
+test('a module that is asked for a value before it has run goes on first', async () => {
+  Object.assign(globalThis, { __inherit: () => {} });
+  const { exports, failures } = await load({
+    'a.ts': `export * from 'e.ts';
+import { b, seen } from 'b.ts';
+import { d } from 'd.ts';
+note('a');
+export const one = 1, none = undefined;
+export function note(name) { (globalThis.order ??= []).push(name); }
+export function twice() { let [one, two] = [2, one2()]; one++; return { one, two }; }
+const one2 = () => one * 2;
+export enum Kind { A = 'a' }
+export class Base { static name2 = 'base'; }
+export { b, d, seen };
+export const later = () => seen.later();
+`,
+    'b.ts': `import * as a from 'a.ts';
+import { one, none, note, twice, Kind, Base } from 'a.ts';
+import { c } from 'c.ts';
+note('b');
+class Own extends Base {}
+export const b = [one, a['one'], c, Kind.A, new Own() instanceof Base, typeof one, twice()], names = Object.entries(a).length;
+export const seen = { one, none, [one]: one, later: () => one, label() { one: for (;;) break one; return { one: 5 }.one; } };
+`,
+    // This one asks while the first one is on its way already.
+    'c.ts': "import { one } from 'a.ts';\nimport { d } from 'd.ts';\nexport const c = [one, d];\n",
+    'd.ts': "import { one } from 'a.ts';\nexport const d = one + 1;\n",
+    'e.ts': "exports.e = 'e';\n",
+  });
+  assert.deepEqual(failures, []);
+  const { note, twice, Base, Kind, seen, later, ...rest } = exports as Record<string, any>;
+  assert.deepEqual([rest, (globalThis as any).order], [{ e: 'e', one: 1, none: undefined, b: [1, 1, [1, 2], 'a', true, 'number', { one: 3, two: 2 }], d: 2 }, ['a', 'b']]);
+  assert.deepEqual([seen.one, seen.none, seen[1], seen.label(), later()], [1, undefined, 1, 5, 1]);
+});
+
+test('the same with a top-level await', async () => {
+  const { exports, failures } = await load({
+    'a.ts': "import { b } from 'b.ts';\nexport const one = 1;\nexport const two = await Promise.resolve(2);\nexport { b };\n",
+    'b.ts': "import { one } from 'a.ts';\nexport const b = one + 1;\n",
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(exports, { one: 1, two: 2, b: 2 });
+});
+
+test('what a module that goes on early has to wait for comes first', async () => {
+  const { exports, failures } = await load({
+    'a.ts': "import { b } from 'b.ts';\nimport { c } from 'c.ts';\nimport { most } from 'config.ts';\nexport const one = most + c, __ahead0 = 1;\nexport { b };\n",
+    'b.ts': "import { one } from 'a.ts';\nexport const b = one + 1;\n",
+    'c.ts': "import { b } from 'b.ts';\nimport { least } from 'other.ts';\nexport const c = least, later = () => b;\n",
+    'config.ts': "import 'other.ts';\nexport const most = await Promise.resolve(9);\n",
+    'other.ts': 'export const least = await Promise.resolve(20);\n',
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(exports, { one: 29, __ahead0: 1, b: 30 });
+});
+
+test('modules with a top-level await that wait for each other', async () => {
+  const { exports, failures } = await load({
+    'a.ts': "import { b } from 'b.ts';\nimport { c } from 'c.ts';\nexport const one = 1;\nexport const two = await Promise.resolve(2);\nexport { b, c };\n",
+    'b.ts': "import { one } from 'a.ts';\nexport const b = one + 1;\n",
+    'c.ts': "import { one } from 'a.ts';\nexport const c = await Promise.resolve(one + 2);\n",
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(exports, { one: 1, two: 2, b: 2, c: 3 });
+});
+
+test('a value from behind a top-level await that is needed too early is not known', async () => {
+  const { exports, failures } = await load({
+    'a.ts': "import { b } from 'b.ts';\nexport const one = 1, two = await Promise.resolve(2);\nexport { b };\n",
+    'b.ts': "import { one, two } from 'a.ts';\nexport const b = [one, two];\n",
+  });
+  assert.deepEqual(failures, ['test:a.ts: a value of it is needed before its top-level await is over'].map((text) => text.replace('test:', '')));
+  assert.deepEqual(exports, { one: 1, two: 2, b: [1, 'stand-in'] });
+});
+
+test('a variable that is empty although it has got its value', async () => {
+  const { exports, failures } = await load({
+    'a.ts': "import { use } from 'b.ts';\nexport const none = null, open = undefined;\nawait Promise.resolve();\nexport const late = null;\nexport const used = use();\n",
+    'b.ts': "import { none, open, late } from 'a.ts';\nexport const use = () => [none, open, late];\n",
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual(exports.used, [null, undefined, null]);
+});
+
+test('names in such a module that are no variables', async () => {
+  const { exports, failures } = await load({
+    'a.ts': "import { b } from 'b.ts';\nexport const meta = 1, target = 2;\nexport function A() { return [new.target === A, target]; }\nexport { b };\n",
+    'b.ts': "import { meta, target } from 'a.ts';\nfunction B() { this.own = new.target === B; }\nexport const b = [typeof import.meta.url, new B().own, meta, target];\n",
+  });
+  assert.deepEqual(failures, []);
+  assert.deepEqual([exports.b, (exports.A as Function)()], [['string', true, 1, 2], [false, 2]]);
+});
+
+test('an error names a variable of such a module as the code does', async () => {
+  const { failures } = await load({
+    'a.ts': "import { b } from 'b.ts';\nexport const none = undefined;\nexport { b };\n",
+    'b.ts': "import { none } from 'a.ts';\nexport const b = [];\nb.push(none());\nb.push(new none(1));\n",
+  });
+  assert.deepEqual(failures.map(explained), ['is not a function', 'is not a constructor'].map((text) => 'b.ts: none ' + text));
 });
 
 test('packages are left as they are', async () => {

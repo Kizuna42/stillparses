@@ -1,6 +1,6 @@
 import { hash } from 'node:crypto';
 import { ask, clock, LONG, miss, misses } from './ask.ts';
-import { constants } from './constants.ts';
+import { constantsIn, toTry } from './constants.ts';
 import { remembered } from './doubt.ts';
 import { fileValues } from './files.ts';
 import { glance } from './look.ts';
@@ -11,6 +11,7 @@ import { equal, fingerprint } from './same.ts';
 import { EACH, made, show } from './show.ts';
 import { touched } from './stand-in.ts';
 import { REALISTIC } from './strings.ts';
+import { takeTurns } from './turns.ts';
 import { accepts, along, at, complaints, facing, ignores, inside, isPlain, keeps, like, opposite, prune, set, STRANGER, unwrap } from './walk.ts';
 
 /** Tried in every position, whatever the schema asks for. In an object, undefined means that the key is left out. */
@@ -121,8 +122,12 @@ interface Field {
 export interface Hints {
   /** Constants from outside the schemas, such as those on the lines that changed. */
   constants?: unknown[];
+  /** There are more of these, too many to try. */
+  cut?: boolean;
   /** Constants that belong to one schema, because its definition uses them. */
   mentions?: (schema: Schema) => unknown[];
+  /** What else its definition uses, as it is written, if that is too much to try. */
+  untried?: (schema: Schema) => string[];
 }
 
 export interface Limits {
@@ -683,7 +688,7 @@ export class Payloads {
     if (!model.functions.length) return { ...outer, around, mentioned, refined: nested, watched: outer.watched || opaque };
     let used = this.#used.get(model);
     if (!used) {
-      used = [...model.functions.flatMap((fn) => constants(Function.prototype.toString.call(fn))), ...this.#constants];
+      used = [...model.functions.flatMap((fn) => toTry(constantsIn(fn))), ...this.#constants];
       this.#used.set(model, used);
     }
     return { ...outer, around, mentioned, constants: [...new Set([...outer.constants, ...used, ...mentioned])], refined: true, watched: true };
@@ -805,21 +810,6 @@ export function isSimpler(one: string, two: string | undefined): boolean {
   const size = (text: string) => text.length + new Set(text.slice(0, 200).replaceAll('a', '')).size;
   const plain = (text: string) => text.replaceAll('a', ' ');
   return size(one) - size(two) < 0 || (size(one) === size(two) && plain(one) < plain(two));
-}
-
-/** One value from each generator, then the next from each. With a limit it stops early, and the generators can go on. */
-export function* takeTurns<T>(generators: Iterator<T>[], rounds = Infinity): Generator<T> {
-  let running = [...generators];
-  for (let round = 0; running.length && round < rounds; round++) {
-    const next: typeof running = [];
-    for (const generator of running) {
-      const { value, done } = generator.next();
-      if (done) continue;
-      next.push(generator);
-      yield value;
-    }
-    running = next;
-  }
 }
 
 function once<T>(make: () => T): () => T {
