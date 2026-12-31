@@ -309,7 +309,8 @@ export const both = z.intersection(z.object({ [PREFIX]: z.string() }), z.object(
     assert.match(missing.notChecked.join('\n'), /^Rules that use constants-kit, which is not installed: /m);
     put({ 'node_modules/constants-kit/index.js': 'module.exports = ' + constants + ';\n' }, root);
     const { findings, notChecked, compared } = json(root, '--base', 'main', '--forward');
-    assert.deepEqual([findings, notChecked, compared], [[], [], 46]);
+    // Two of them, in each file, are what the shape gets later.
+    assert.deepEqual([findings, notChecked, compared], [[], [], 50]);
   }
 });
 
