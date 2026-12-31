@@ -85,7 +85,7 @@ export const upper = z.object({ event: z.literal(\`\${prefix}_x\`.toUpperCase())
     const { findings, notChecked } = json(root, '--base', 'main');
     assert.deepEqual(findings.map(({ schema, code }) => schema + ' ' + code).sort(), [
       ...['User', 'chosen.User', 'derived', 'forms.User', 'kinds.a', 'kinds.b', 'member', 'shown'].map((name) => name + ' {"name":"aaaaaa"}'),
-      'event {"type":"a","name":"aaaaaa"}', 'extra {"a":1,"undeclaredKey":"aaaaaa"}', 'fields.b "aaaaaa"', 'filtered "aaaaaa"', 'form {"a":"a","b":"aaaaaa"}',
+      'event {"type":"a","name":"aaaaaa"}', 'event {"type":"b","name":"aaaaaa"}', 'extra {"a":1,"undeclaredKey":"aaaaaa"}', 'fields.b "aaaaaa"', 'filtered "aaaaaa"', 'form {"a":"a","b":"aaaaaa"}',
       'mixed "aaaaaa"', 'row Array(9).fill(1)', 'upper {"event":"CRM_X","name":"aaaaaa"}',
     ].sort());
     assert.deepEqual(notChecked, [local]);
