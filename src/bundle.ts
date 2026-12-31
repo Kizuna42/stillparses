@@ -293,6 +293,8 @@ function modules(tree: Tree, real: ReadonlySet<string>, everywhere: boolean, res
     const usable = { ...installed, errors: [] };
     // Generated code is often not under version control, and only there in the working tree. Both versions use that.
     const generated = own({ ...tree, root: tree.installed }, installed.path);
+    // If not even the tsconfig.json is under version control, only the working tree knows the aliases. The file is still that of this version.
+    if (generated && files.has(generated)) return special(importer, generated) ?? (source(generated) ? { path: join(tree.root, generated) } : standIn(path));
     if (result.unfit.has(installed.path)) result.refused.set(generated ?? name, result.unfit.get(installed.path)!);
     if (generated) return !source(installed.path) ? standIn(path) : isUsable(installed.path) ? usable : standIn(generated);
     return isUsable(installed.path) && (real.has(name) || BUILDERS.test(path)) ? usable : unused();
@@ -389,7 +391,7 @@ function foreignName({ installed }: Tree, path: string): string {
 
 const MODULES = /[\\/]node_modules[\\/]/;
 
-function isFile(path: string): boolean {
+export function isFile(path: string): boolean {
   return existsSync(path) && statSync(path).isFile();
 }
 
@@ -578,14 +580,11 @@ class Workspace {
     return isFile(path) ? new RegExp('^' + heading + ':.*(?:\\n(?:[ \\t#-].*)?)*', 'm').exec(readFileSync(path, 'utf8'))?.[0] : undefined;
   }
 
-  /** Reads a JSON file, which can have comments and commas where TypeScript allows them. */
   #read<T = Manifest>(path: string): T | undefined {
     if (!this.#known.has(path)) {
       let content: unknown;
       try {
-        // Some editors put a byte order mark at the start, which trim() removes.
-        const text = readFileSync(path, 'utf8').trim().replace(/("(?:[^"\\]|\\.)*")|\/\/.*|\/\*[^]*?\*\//g, '$1');
-        content = JSON.parse(text.replace(/("(?:[^"\\]|\\.)*")|,(?=\s*[}\]])/g, '$1'));
+        content = parse(readFileSync(path, 'utf8'));
       } catch {
         // It is not there, or it is not JSON.
       }
@@ -593,6 +592,13 @@ class Workspace {
     }
     return this.#known.get(path) as T | undefined;
   }
+}
+
+/** Reads JSON, which can have comments and commas where TypeScript allows them. */
+export function parse(json: string): unknown {
+  // Some editors put a byte order mark at the start, which trim() removes.
+  const text = json.trim().replace(/("(?:[^"\\]|\\.)*")|\/\/.*|\/\*[^]*?\*\//g, '$1');
+  return JSON.parse(text.replace(/("(?:[^"\\]|\\.)*")|,(?=\s*[}\]])/g, '$1'));
 }
 
 /** The versions of Zod that each package of a project asks for, or an empty string. */
