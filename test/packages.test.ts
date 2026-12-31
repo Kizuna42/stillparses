@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { candidates, check } from '../src/check.ts';
+import { candidates, check, type Report } from '../src/check.ts';
 import { unchecked } from '../src/report.ts';
 import { brief, git, installZod, installZod3, json, prefixed, put, repository, run, type Files } from './project.ts';
 
@@ -599,6 +599,52 @@ test('a project that moves to another version of Zod', () => {
   // Without any other change, there was nothing to compare.
   const alone = repository({ ...packages('^3.23.8'), 'a/a.ts': schema }, packages('^4.1.0'));
   assert.match(json(alone, '--base', 'main').notChecked.join(), /^The upgrade of Zod from \^3\.23\.8 to \^4\.1\.0\. To compare them: --zod 3\.23\.8\.\.4[\d.]+$/);
+
+  const commandOf = ({ notChecked }: { notChecked: string[] }) => /--zod (\S+)$/.exec(notChecked[0]!)?.[1];
+  const app = (range: string, note = ''): Files => ({ 'package.json': '{"name":"app","dependencies":{"zod":"' + range + '"}}', 'a.ts': schema + note });
+  // The new version is not installed yet.
+  const early = repository(app('^3.23.8'), app('^4.6.0', '// changed\n'));
+  rmSync(join(early, 'node_modules/zod'), { recursive: true });
+  installZod3(early);
+  assert.equal(commandOf(json(early, '--base', 'main')), '3.23.8..4.6.0');
+  // Two commits from before the version that is installed now.
+  const past = repository(app('^3.22.4'), app('^3.23.8', '// changed\n'));
+  git(past, 'commit', '-qam', 'two');
+  assert.equal(commandOf(json(past, 'main..change')), '3.22.4..3.23.8');
+  // Another package stays on Zod 3, and changes as well.
+  const files = (range: string, note = ''): Files => ({ ...packages(range), 'b/package.json': '{"name":"b","dependencies":{"zod":"^3.23.8"}}', 'a/a.ts': schema + note, 'b/b.ts': schema + note });
+  const both = repository(files('^3.23.8'), files('^4.1.0', '// changed\n'));
+  installZod3(join(both, 'b'));
+  const { zod, notChecked } = json(both, '--base', 'main');
+  const four = zod.newer.map(({ version }) => version).find((version) => version !== '3.25.76');
+  assert.deepEqual([zod.newer.length, commandOf({ notChecked })], [2, '3.23.8..' + four]);
+});
+
+test('the version that is proposed for an upgrade of Zod fits the new range', () => {
+  const proposed = (range: string, ...versions: string[]) => {
+    const report: Report = {
+      only: [], modules: 1, affected: 1, checked: [], failed: [], lost: [], gone: [], added: [], foreign: [], stuck: [], local: [], tests: [], unread: [], absent: [], submodules: [], available: new Set(),
+      zod: { older: [], newer: versions.map((version) => ({ version, installed: true })) }, ranges: { older: '^3.22.4', newer: range },
+    };
+    return /--zod 3\.22\.4\.\.(\S+)$/.exec(unchecked(report)[0]!)?.[1];
+  };
+  // Which one is first depends on the file that esbuild gets to first.
+  for (const versions of [['3.25.76', '4.1.12', '4.6.7'], ['4.6.7', '4.1.12', '3.25.76']]) {
+    const cases: [range: string, version: string][] = [
+      ['^4.1.0', '4.6.7'], ['^4.6.8', '4.6.8'], ['~4.1.0', '4.1.12'], ['~4.2.0', '4.2.0'], ['4.1.0', '4.1.0'], ['4.1.12', '4.1.12'], ['=v4.1.12', '4.1.12'], ['4', '4.6.7'], ['4.1', '4.1.12'], ['4.1.x', '4.1.12'], ['~3', '3.25.76'],
+      ['>=3.25.0', '4.6.7'], ['>=3.25.0 <4', '3.25.76'], ['>=3.25.0 <=4.1', '4.1.12'], ['>4.1 <5', '4.6.7'], ['3.25.0 - 4.2.0', '4.1.12'], ['^3.25.0 || ^4.0.0', '4.6.7'], ['^3.24.0||~4.1.0', '4.1.12'],
+      ['npm:zod@^3.25.0', '3.25.76'], ['workspace:^4.1.0', '4.6.7'], ['latest', '4.6.7'], ['*', '4.6.7'],
+    ];
+    assert.deepEqual(cases.map(([range]) => [range, proposed(range, ...versions)]), cases);
+  }
+  // npm only takes a version from before a release if the range names one of the same release.
+  const early: [range: string, installed: string[], version: string][] = [
+    ['^4.0.0', ['4.0.0-beta.2'], '4.0.0'], ['>=3.25.0', ['4.0.0-beta.2'], '3.25.0'], ['^4.0.0-beta.1', ['4.1.0-beta.2'], '4.0.0-beta.1'], ['^4.0.0-beta.1 || ^3.25.0', ['4.0.0-beta.2'], '4.0.0-beta.2'],
+    ['^4.0.0-beta.2', ['4.0.0-beta.1'], '4.0.0-beta.2'], ['4.0.0-beta.1', ['4.0.0-beta.2'], '4.0.0-beta.1'], ['<=4.0.0-beta.2', ['4.0.0-beta.1', '4.0.0-beta.3'], '4.0.0-beta.1'],
+    ['^4.0.0-beta.1', ['4.0.0-beta.2', '4.0.0-beta.10'], '4.0.0-beta.10'], ['^4.0.0-beta.1', ['4.0.0', '4.0.0-beta.2'], '4.0.0'],
+    ['canary', ['4.0.0-beta.2'], '4.0.0-beta.2'],
+  ];
+  for (const sorted of [(all: string[]) => all, (all: string[]) => all.toReversed()]) assert.deepEqual(early.map(([range, installed]) => [range, installed, proposed(range, ...sorted(installed))]), early);
 });
 
 test('an upgrade of Zod in one package of a monorepo, while another one stays on Zod 3', () => {
