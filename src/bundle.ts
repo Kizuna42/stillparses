@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'n
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isBuiltin } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { forgiving } from './forgiving.ts';
 import { instrument, loaderFor } from './instrument.ts';
 
@@ -63,6 +63,14 @@ const SOURCE = /\.[cm]?[jt]sx?$/;
 const NATIVE = /\.(?:node|wasm)$/;
 const HERE = dirname(fileURLToPath(import.meta.url));
 
+/**
+ * Where each file believes to be. Both versions are told the same place, and not the one where the compiled code is. It has
+ * some folders above it, so that "../data" does not lead to the same place as "data". The child process may not look there:
+ * a file that is missing here may well be there in the project.
+ */
+const FILE = (process.platform === 'win32' ? 'C:' : '') + ['', 'path', 'to', 'the', 'project', 'packages', 'app', 'src', 'index.js'].join(sep);
+const META = { url: pathToFileURL(FILE).href, dirname: dirname(FILE), filename: FILE };
+
 const OPTIONS = {
   bundle: true,
   format: 'esm',
@@ -76,8 +84,14 @@ const OPTIONS = {
   logLevel: 'silent',
   outExtension: { '.js': '.mjs' },
   // Where a file of a package is, only matters once somebody reads it, and that is not possible.
-  banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url), __resolve = require.resolve; require.resolve = Object.assign((path, options) => (path[0] === '.' ? path : __resolve(path, options)), __resolve);" },
-  define: { 'import.meta.env': '{}', 'import.meta.glob': 'globalThis.__standIn', __dirname: '"/"', __filename: '"/index.js"' },
+  banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url), __resolve = require.resolve; require.resolve = Object.assign((path, options) => (path[0] === '.' ? path : __resolve(path, options)), __resolve);"
+    // Most code asks for one of these by its name, which "define" takes care of. This is for the rest, such as const { url } = import.meta.
+    + ' { const { resolve } = import.meta; Object.assign(import.meta, ' + JSON.stringify(META) + ", { resolve: (path) => (/^(?:\\.{0,2}\\/|\\.\\.?$)/.test(path) ? new URL(path, import.meta.url).href : resolve(path)) }); }" },
+  define: {
+    'import.meta.env': '{}', 'import.meta.glob': 'globalThis.__standIn',
+    'import.meta.url': JSON.stringify(META.url), 'import.meta.dirname': JSON.stringify(META.dirname), 'import.meta.filename': JSON.stringify(META.filename),
+    __dirname: JSON.stringify(META.dirname), __filename: JSON.stringify(META.filename),
+  },
 } as const satisfies BuildOptions;
 
 /**
