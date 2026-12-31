@@ -1,5 +1,5 @@
 import { hash } from 'node:crypto';
-import { clock, LONG, miss, misses } from './ask.ts';
+import { ask, clock, LONG, miss, misses } from './ask.ts';
 import { constants } from './constants.ts';
 import { remembered } from './doubt.ts';
 import { fileValues } from './files.ts';
@@ -92,6 +92,8 @@ interface Place {
   flipped: boolean;
   /** Whether this is about what a function made of the payload, and not about the payload. */
   made: boolean;
+  /** The outermost schema with a function that sees this value, and an ordinary value for it. */
+  judge?: { model: Model; value: unknown };
 }
 
 interface Field {
@@ -439,6 +441,7 @@ export class Payloads {
     const place = this.#within(model, other, outer);
     const full = this.ordinary(model, other, 'full', outer);
     if (other && !place.searching && !place.made && !accepts(model, full) && isNews(model, other)) this.hollow = true;
+    if (model.functions.length) place.judge ??= { model, value: full };
     yield full;
     if (!outer.watched && this.#settled(model, other)) return;
 
@@ -492,15 +495,14 @@ export class Payloads {
         }
         if (place.watched) yield* this.#differing(model, its, item, late!);
         if (other && !place.searching) {
-          const there = unwrap(other);
-          const known = there.kind === model.kind && 'sizes' in there ? there.sizes : [];
-          // Zod 3 puts a schema with the rule around the list.
-          const from = outer.around.findLastIndex(({ kind }) => kind !== 'wrap') + 1;
-          const [further, whole] = [outer.around.slice(0, from), outer.around[from] ?? model];
+          const known = sizesIn(other, model.kind);
           const isTried = (limit: number) => {
             if (longest <= limit && !this.#row(model.item(), its, item, 2).finite) return false;
-            // If the rule for the list has nothing against the other lists, they are enough. A rule further out cannot be asked here.
-            if (!place.watched || (!further.some(({ functions }) => functions.length) && accepts(whole, this.#list(model, item, limit, place)))) return true;
+            const { judge } = place;
+            if (!judge) return true;
+            // If the rule has nothing against the other lists, they are enough.
+            const whole = swapped(judge.value, full, this.#list(model, item, limit, place));
+            if (whole !== judge.value && isSure(judge.model, whole)) return true;
             return (limit + 1) * size <= LATE && this.#row(model.item(), its, item, limit + 1).reach > limit;
           };
           this.#skipped(model.sizes.filter((limit) => !known.includes(limit) && isPossible(limit + 1, item) && !isTried(limit)));
@@ -656,14 +658,22 @@ export class Payloads {
   /** Lists in which all items differ, for a function that may compare them. */
   *#differing(model: Model & { kind: 'array' | 'set' }, its: Model | undefined, item: unknown, lengths: number[]): Generator<unknown> {
     if (!lengths.length) return;
-    const { values } = this.#row(model.item(), its, item, Math.max(...lengths));
-    for (const length of lengths) if (length <= values.length) yield model.kind === 'set' ? new Set(values.slice(0, length)) : values.slice(0, length);
+    // What does for the longest list does for the others.
+    this.#row(model.item(), its, item, Math.max(...lengths));
+    for (const length of lengths) {
+      const { values } = this.#row(model.item(), its, item, length);
+      if (length <= values.length) yield model.kind === 'set' ? new Set(values.slice(0, length)) : values.slice(0, length);
+    }
   }
 
   #row(model: Model, other: Model | undefined, item: unknown, length: number): Row {
     const known = this.#rows.get(model) ?? this.#rows.set(model, []).get(model)!;
-    let found = known.find((one) => one.other === other && one.length >= length);
-    if (!found) known.push((found = { other, length, row: rowOf(other ? [model, other] : [model], item, length) }));
+    let found = known.find((one) => one.other === other && (one.length === length || (one.length > length && one.row.reach >= length)));
+    if (!found) {
+      const [now, until] = [clock(), this.#busy.at(-1)?.until ?? this.#until];
+      const row = rowOf(other ? [model, other] : [model], item, length, now + Math.min((until - now) / 8, LONGEST_WAIT));
+      known.push((found = { other, length, row }));
+    }
     return found.row;
   }
 
@@ -677,8 +687,8 @@ export class Payloads {
         if (isFit(value) && accepts(model, value)) values.set(show(value), value);
       }
     }
-    if (values.size < length && first.length) {
-      for (const value of this.#row(model, undefined, first[0], Math.min(length, LONGEST_ROW)).values) if (isFit(value)) values.set(show(value), value);
+    if (values.size < length && first.length && length * (show(first[0]).length + 100) <= LATE) {
+      for (const value of this.#row(model, undefined, first[0], length).values) if (isFit(value)) values.set(show(value), value);
     }
     return [...values.values()].slice(0, length);
   }
@@ -791,7 +801,9 @@ const MANY = 1_000;
 /** How large a list may be in which all items differ, in characters and with something for each item: to be tried before other things, and at all. */
 const SOON = 20_000;
 const LATE = 500_000;
-const LONGEST_ROW = 5_000;
+
+/** Milliseconds to look for the items of such a list. */
+const LONGEST_WAIT = 500;
 
 /** Whether a list is small enough to be made: a million plain values, or fewer items if they are larger. */
 function isPossible(length: number, item: unknown): boolean {
@@ -801,6 +813,34 @@ function isPossible(length: number, item: unknown): boolean {
 /** Whether a value is the result of a function. */
 function isMade(model: Model): boolean {
   return model.functions.length > 0 || (model.kind === 'pipe' && [model.from(), model.to()].some(isMade)) || (model.kind === 'wrap' && isMade(model.inner()));
+}
+
+/** The limits on the number of items in any part of a schema that takes such a list. */
+function sizesIn(model: Model, kind: 'array' | 'set', depth = 0): number[] {
+  const inner = unwrap(model);
+  if (inner.kind === kind) return inner.sizes;
+  const further = depth > 8 ? [] : inner.kind === 'union' ? inner.options : inner.kind === 'both' ? inner.sides : [];
+  return further.flatMap((one) => sizesIn(one(), kind, depth + 1));
+}
+
+/** The same value with something else in the place of a part of it, or the value itself if the part is not there. */
+function swapped(value: unknown, part: unknown, other: unknown): unknown {
+  if (value === part) return other;
+  if (!isPlain(value) && !Array.isArray(value)) return value;
+  for (const [key, item] of Object.entries(value)) {
+    const next = swapped(item, part, other);
+    if (next !== item) return put(value, [Array.isArray(value) ? Number(key) : key], next);
+  }
+  return value;
+}
+
+/** Whether a schema accepts a value, and does not have to wait to say so. */
+function isSure({ schema }: Model, value: unknown): boolean {
+  try {
+    return ask(schema, () => value).success;
+  } catch {
+    return false;
+  }
 }
 
 /** What a schema tries for the plain values in it. */

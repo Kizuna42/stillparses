@@ -429,6 +429,11 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
       'ids in a union': list(z.discriminatedUnion('type', [z.object({ type: z.literal('a'), id: z.string() }), z.object({ type: z.literal('b'), id: z.string() })]), areNew),
       'items with a rule': list(z.object({ to: z.number(), from: z.number(), id: z.string() }).refine(({ from, to }: any) => from <= to), (items) => areUnique(items.map(({ from }) => from))),
       pairs: list(z.object({ a: z.enum(['a', 'b', 'c']), b: z.enum(['a', 'b', 'c']) }), (items) => areUnique(items.map(({ a, b }) => a + b))),
+      'pairs next to a price': list(z.object({ a: z.enum(['a', 'b', 'c']), b: z.enum(['a', 'b', 'c']), price: z.number() }), (items) => areUnique(items.map(({ a, b }) => a + b))),
+      'choices or null': list(z.enum(choices.slice(0, 5)).nullable()),
+      'lists of choices': list(z.array(z.enum(['a', 'b'])), (items) => areUnique(items.map((item) => item.join()))),
+      // The rule mentions a length for which there are not enough letters.
+      letters: list(z.string().length(1), (items) => areUnique(items) && items.length < 100),
       tuples: list(z.tuple([z.string(), z.number()]), (items) => areUnique(items.map(([key]) => key))),
       numbers: list(z.number()),
       'numbers from 0 to 1': list(z.number().min(0).max(1)),
@@ -465,10 +470,14 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     assert.deepEqual(await beyond((most) => z.array(code).max(most).refine(areUnique)), [5, 10]);
     assert.deepEqual(await beyond((most) => z.object({ codes: z.array(code).max(most) }).refine(({ codes }: any) => areUnique(codes))), [5, 10]);
     assert.deepEqual(await beyond((most) => z.set(code).max(most)), [5, 10]);
+    assert.deepEqual(await beyond((most) => z.array(code).max(most).refine(async (codes: string[]) => areUnique(codes))), [5, 10]);
+    assert.deepEqual(await beyond((most) => z.array(z.instanceof(URL)).max(most).refine((urls: URL[]) => areUnique(urls.map(String)))), [5, 10]);
     // There are no more than two choices, and the other rule does not mind if they are the same.
     assert.deepEqual(await beyond((most) => z.set(z.enum(['a', 'b'])).max(most)), []);
     assert.deepEqual(await beyond((most) => z.array(z.enum(['a', 'b'])).max(most).refine(areUnique)), []);
     assert.deepEqual(await beyond((most) => z.array(code).max(most).refine((codes: string[]) => codes[0] !== 'none')), []);
+    assert.deepEqual(await beyond((most) => z.object({ codes: z.array(code).max(most), name: z.string() }).refine(({ name }: any) => name !== 'none')), []);
+    assert.deepEqual(await beyond((most) => z.object({ codes: z.union([z.string(), z.array(code).max(7)]), name: z.string().max(most) }).refine(({ name }: any) => name !== 'none')), []);
   });
 
   test(version + ': long lists of large items do not take the place of other payloads', async () => {
@@ -477,6 +486,11 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const { findings, stopped, payloads } = await run(rows(9), rows(5));
     assert.deepEqual([findings.map(({ kind, path }) => [kind, path]), stopped], [[['rejected', '[].last']], false]);
     assert.ok(payloads > 5_000, String(payloads));
+
+    // Each item has a list of its own, as with the numbers that stand for a text.
+    const texts = (most: number) => z.array(z.object({ numbers: z.array(z.number()).length(1536), text: z.string().max(most) })).max(100).refine((items: any[]) => items.length !== 77);
+    const long = await run(texts(9), texts(5));
+    assert.deepEqual([long.findings.map(({ path }) => path), long.stopped], [['[].text'], false]);
   });
 
   test(version + ': a default that depends on chance or the clock is not a change', () =>
