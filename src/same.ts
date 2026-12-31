@@ -104,13 +104,15 @@ export function differs(one: Model, two: Model, paths: PropertyKey[][], assumed 
     const under = (index: number) => (items ? next.filter((_, at) => Math.min(Number(inside[at]![0]), items) === index) : next);
     return ones.some(([, child], index) => isMore(child, twos[index]![1], under(index)));
   }
-  const [before, after] = [new Map(ones), new Map(twos)];
-  const under = Map.groupBy(inside, ([first]) => String(first));
-  return [...new Set([...before.keys(), ...after.keys()])].some((key) => {
+  if (two.kind !== 'object') return true;
+  const under = Map.groupBy(inside, ([first]) => (one.keys.has(String(first)) || two.keys.has(String(first)) ? String(first) : undefined));
+  const isOther = (child: (() => Model) | undefined, other: (() => Model) | undefined, key?: string) => {
     const further = (under.get(key) ?? []).map((path) => path.slice(1));
-    const [child, other] = [before.get(key), after.get(key)];
     return child && other ? isMore(child, other, further) : further.every((path) => path.length);
-  });
+  };
+  // What a .catchall() is for has no name, and a field can have an empty one.
+  const [others, theirs] = [one, two].map(({ others }) => (typeof others === 'function' ? others : undefined));
+  return ((others || theirs) && isOther(others, theirs)) || [...new Set([...one.keys.keys(), ...two.keys.keys()])].some((key) => isOther(one.keys.get(key), two.keys.get(key), key));
 }
 
 const prints = new WeakMap<Model, string>();
