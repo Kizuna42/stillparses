@@ -4,7 +4,7 @@ import { z } from 'zod';
 import * as mini from 'zod/mini';
 import { z as z3 } from 'zod/v3';
 import { ask, TooSlow } from '../src/ask.ts';
-import { compare, type Finding, type Options } from '../src/compare.ts';
+import { compare, count, type Finding, type Options } from '../src/compare.ts';
 import type { Schema } from '../src/model.ts';
 import { standIn } from '../src/stand-in.ts';
 import { install, restart } from '../src/steady.ts';
@@ -32,6 +32,18 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     assert.deepEqual(await run(schema(), schema()), { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [] });
   });
 
+  test(version + ': recorded payloads for the same definition', async () => {
+    const schema = () => z.object({ name: z.string().max(5) });
+    const recorded = [{ name: 'Ann' }, { name: 'Ann' }, { name: 'Bob', id: 7 }, { name: 'Alexander' }, { total: 1 }];
+    // They are counted later, so until then it says that not all of them were tried.
+    const { same, stopped } = await run(schema(), schema(), { recorded });
+    assert.deepEqual([same, stopped], [true, true]);
+    assert.deepEqual(await count(schema(), recorded, Infinity), { recorded: 2, stopped: false });
+    assert.deepEqual(await count(schema(), recorded, 0), { recorded: 0, stopped: true });
+    const deep = JSON.parse('['.repeat(20_000) + ']'.repeat(20_000)) as unknown;
+    assert.deepEqual(await count(schema(), [deep, ...recorded], Infinity), { recorded: 2, stopped: true });
+  });
+
   test(version + ': a new optional field is no trouble', () => expect(z.object({ a: z.string() }), z.object({ a: z.string(), b: z.string().optional() })));
 
   test(version + ': a field with the name of a stand-in', async () => {
@@ -39,6 +51,34 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const row = (more: object, most: number) => z.object({ id: z.string().max(most), [String(standIn('tables'))]: z.string().optional(), ...more }).strict();
     const { findings, missing } = await run(row({}, 9), z.object({ id: z.string().max(5) }).strict());
     assert.deepEqual([findings.map(({ payload }) => payload), missing], [['{"id":"aaaaaa"}'], ['tables']]);
+  });
+
+  test(version + ': another value in .catch(), next to a field of the same type that has one, too', async () => {
+    const field = (make: (value: any) => unknown, value: unknown) => z.object({ same: make(value), other: make(value) });
+    const cases: [make: (value: any) => unknown, before: unknown, after: unknown][] = [
+      [(value) => z.boolean().optional().catch(value), true, false],
+      [(value) => z.number().nullish().catch(value), 20, 50],
+      [(value) => z.number().default(1).catch(value), 1, 50],
+      [(value) => z.number().catch(value).optional(), 20, 50],
+      [(value) => z.coerce.number().int().min(1).optional().catch(value), 20, 50],
+      [(value) => z.enum(['new', 'old']).optional().catch(value), 'new', 'old'],
+      [(value) => z.array(z.string().catch(value)), 'x', 'y'],
+      [(value) => z.record(z.string(), z.number().catch(value)), 1, 50],
+      // Values that JSON does not have, or does not tell apart.
+      [(value) => z.number().nullish().catch(value), undefined, null],
+      [(value) => z.date().nullish().catch(value), new Date(0), new Date(1)],
+      [(value) => z.array(z.number()).optional().catch(value), [], [1]],
+    ];
+    for (const [index, [make, before, after]] of cases.entries()) {
+      const { findings } = await run(field(make, before), z.object({ same: make(before), other: make(after) }));
+      assert.deepEqual(findings.map(({ kind, path }) => kind + ' ' + path.replace(/\W.*/, '')), ['changed other'], index + ' ' + JSON.stringify(findings));
+    }
+  });
+
+  test(version + ': another value in .catch(), after a schema with a field of the same type', async () => {
+    const schema = (name: string, value: boolean) => z.object({ [name]: z.boolean().optional().catch(value) });
+    await expect(schema('open', true), schema('open', true));
+    await expect(schema('compact', true), schema('compact', false), ['changed', 'compact', '{"compact":1}']);
   });
 
   test(version + ': instances of a class', () => {
@@ -818,6 +858,37 @@ test('Zod 3 to 4: what the upgrade does to the same source', async () => {
   await expect(...both((z) => z.record(z.enum(['a', 'b']), z.number())), ['rejected', '*', '{}']);
   await expect(...both((z) => z.object({ theme: z.object({ dark: z.boolean().default(true) }).default({}) })), ['changed', 'theme.dark', '{}', /was true, is now missing/]);
   await expect(...both((z) => z.object({ a: z.string().optional() })));
+});
+
+test('a record that needs more than 50 keys', async () => {
+  const names = (length: number, start = 'c') => Array.from({ length }, (_, index) => start + index);
+  const written = (keys: string[], first: number) => JSON.stringify(Object.fromEntries(keys.map((key, index) => [key, index ? 1 : first])));
+  const codes = z.enum(names(160));
+  const all = written(names(160), 1);
+  const note = (most: number) => z.object({ base: codes, rates: z.record(codes, z.number()), note: z.string().max(most) });
+  await expect(note(100), note(50), ['rejected', 'note', '{"base":"c0","rates":' + all + ',"note":"a".repeat(51)}']);
+  const limited = (most: number) => z.object({ rates: z.record(codes, z.number().max(most)).optional() });
+  await expect(limited(100), limited(50), ['rejected', 'rates.*', '{"rates":' + written(names(160), 51) + '}']);
+  const either = (most: number) => z.record(z.union([codes, z.enum(names(60, 'd'))]), z.number().max(most));
+  await expect(either(100), either(50), ['rejected', '*', written([...names(160), ...names(60, 'd')], 51)]);
+
+  const { findings, stopped, hollow } = await run(z.record(z.enum(names(250)), z.number().max(100)), z.record(z.enum(names(250)), z.number().max(50)));
+  assert.deepEqual([findings.map(({ path }) => path), stopped, hollow], [['*'], false, false]);
+});
+
+test('records in records that need many keys leave time for the rest', async () => {
+  const names = Array.from({ length: 250 }, (_, index) => 'c' + index);
+  const nested = z.record(z.enum(names), z.record(z.enum(names), z.record(z.enum(names), z.number())));
+  const note = (most: number) => z.object({ deep: nested.optional(), note: z.string().max(most) });
+  await expect(note(100), note(50), ['rejected', 'note', '{"note":"a".repeat(51)}']);
+});
+
+test('a record that has a long list of keys but does not need them all', async () => {
+  const names = Array.from({ length: 1_000 }, (_, index) => 'c' + index) as [string, ...string[]];
+  for (const make of [(most: number) => z.partialRecord(z.enum(names), z.number().max(most)), (most: number) => z3.record(z3.enum(names), z3.number().max(most))]) {
+    const { findings, stopped } = await run(make(100), make(50));
+    assert.deepEqual([findings.map(({ payload }) => payload), stopped], [['{"c0":51}'], false]);
+  }
 });
 
 test('Zod 3 to 4: a multiple that is off in the last digits', () => {

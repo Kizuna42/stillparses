@@ -69,9 +69,14 @@ export class Repository {
     const env = { GIT_INDEX_FILE: join(directory, '.stillparses-index'), GIT_LFS_SKIP_SMUDGE: '1' };
     await git(this.root, ['read-tree', commit], { env });
     await git(this.root, ['checkout-index', '-z', '--stdin', '--force', '--prefix=' + directory + '/'], { env, input: names.map((name) => name + '\0').join('') });
-    const tree = { root: directory, files: names, installed: this.root };
+    const tree = { root: directory, files: names, installed: this.root, isIgnored: (file: string) => this.#isIgnored(file) };
     addConfigs(tree);
     return tree;
+  }
+
+  /** Whether git has nothing to do with a file of the working tree. A new one that it would add is not meant. */
+  async #isIgnored(file: string): Promise<boolean> {
+    return !(await git(this.root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ':(top,literal)' + file]));
   }
 
   /** What changed between two commits, or between a commit and the working tree. The latter needs an empty directory. */

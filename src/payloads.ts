@@ -41,6 +41,12 @@ const AS_IS: Model = {
 /** Pairs of fields are only tried while there are fewer than this. */
 const MOST_PAIRS = 2_000;
 
+/** How many keys of a list a record gets, and how many if it is not accepted without the others. */
+const [FEW_KEYS, ALL_KEYS] = [50, 1_000];
+
+/** Characters in an ordinary record. It is in every payload for what is around it, and records in records multiply. */
+const LARGEST_RECORD = 200_000;
+
 /** The share of the time that the search for ordinary values may take, which comes before everything else. */
 const PREPARATION = 3 / 8;
 
@@ -352,8 +358,13 @@ export class Payloads {
       case 'record':
       case 'map': {
         const item = child(model.value(), EACH);
-        const keys = this.#keys(model.key(), place);
-        for (const some of [keys, keys.slice(0, 1), []]) yield collect(model.kind, some.map((key) => [key, item]));
+        const [few, all] = [FEW_KEYS, ALL_KEYS].map((most) => this.#keys(model.key(), place, most)) as [unknown[], unknown[]];
+        const each = show(item).length;
+        const fits = (keys: unknown[]) => keys.length * each <= LARGEST_RECORD;
+        // Every payload gets longer with all of the keys, so they are only for a record that needs them.
+        const more = all.length > few.length && fits(all) ? [all] : [];
+        const less = [few.slice(0, 1), []];
+        for (const some of fits(few) ? [few, ...more, ...less] : [...less, few]) yield collect(model.kind, some.map((key) => [key, item]));
         return;
       }
       case 'union':
@@ -504,14 +515,15 @@ export class Payloads {
       case 'record':
       case 'map': {
         const kind = model.kind;
-        const keys = this.#keys(model.key(), place);
+        const few = this.#keys(model.key(), place, FEW_KEYS);
+        const keys = kind === 'record' && isPlain(full) && Object.keys(full).length > few.length ? Object.keys(full) : few;
         const its = inside(other, EACH, like(model));
         const item = this.ordinary(model.value(), its, 'full', place);
         yield collect(kind, []);
         for (const length of [...model.sizes.flatMap((limit) => [limit - 1, limit, limit + 1]), ...counts(place, MANY)]) {
           if (length > 0 && isPossible(length, item)) yield collect(kind, this.#distinct(model.key(), keys, length, place, kind === 'map' ? undefined : isKey).map((key) => [key, item]));
         }
-        for (const left of keys) yield collect(kind, keys.filter((key) => key !== left).map((key) => [key, item]));
+        for (const left of keys.slice(0, few.length)) yield collect(kind, keys.filter((key) => key !== left).map((key) => [key, item]));
         for (const value of this.#explore(model.value(), its, place)) {
           yield collect(kind, keys.map((key, index) => [key, index === 0 ? value : item]));
         }
@@ -669,11 +681,11 @@ export class Payloads {
     return [...values.values()].slice(0, length);
   }
 
-  /** Keys for a record: all of them if the schema lists them, otherwise one. */
-  #keys(model: Model, place: Place): unknown[] {
+  /** Keys for a record: those that the schema lists, up to a number for each list, otherwise one. */
+  #keys(model: Model, place: Place, most: number): unknown[] {
     const key = unwrap(model);
-    if (key.kind === 'leaf' && key.complete) return key.values.filter((value) => accepts(key, value)).slice(0, 50);
-    if (key.kind === 'union') return key.options.flatMap((option) => this.#keys(option(), place));
+    if (key.kind === 'leaf' && key.complete) return key.values.filter((value) => accepts(key, value)).slice(0, most);
+    if (key.kind === 'union') return key.options.flatMap((option) => this.#keys(option(), place, most));
     return [this.ordinary(model, undefined, 'full', place)];
   }
 }
