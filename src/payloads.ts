@@ -124,6 +124,14 @@ interface Place {
   tried: Set<string> | undefined;
   /** The outermost schema with a function that sees this value, and an ordinary value for it. */
   judge?: { model: Model; value: unknown };
+  /** The outermost schema with a function in both versions, what is in this place of an ordinary value for it, and how to put something else here. */
+  spot?: Spot | undefined;
+}
+
+interface Spot {
+  models: Model[];
+  value: unknown;
+  make: (value: unknown) => unknown[];
 }
 
 /** Values about which a schema has to be asked that does not answer at once. */
@@ -433,7 +441,7 @@ export class Payloads {
     }
     // Where this only passes a value on, there is nothing to repair that has not been tried further in.
     if (!best || (['wrap', 'union'].includes(model.kind) && !model.functions.length)) return { value: best?.value, good: false };
-    const value = this.#repair(model, other, best.value, { ...this.#within(model, other, place), watched: true, searching: true });
+    const value = this.#repair(model, other, best.value, { ...this.#within(model, other, place), watched: true, searching: true, spot: undefined });
     const own = accepts(model, value);
     return own || !best.own ? { value, good: own && (!other || accepts(other, value)) } : { value: best.value, good: false };
   }
@@ -587,7 +595,10 @@ export class Payloads {
     const place = this.#within(model, other, outer);
     const full = yield* this.#known(model, other, 'full', outer);
     if (other && !place.searching && !place.made && !accepts(model, full) && isNews(model, other)) this.hollow = true;
-    if (model.functions.length) place.judge ??= { model, value: full };
+    if (model.functions.length) {
+      place.judge ??= { model, value: full };
+      if (!place.searching) place.spot ??= spotOf(model, other, full);
+    }
     place.trail = [...place.trail, full];
     yield full;
     if (!outer.watched && this.#settled(model, other)) return;
@@ -611,7 +622,7 @@ export class Payloads {
         if (isPlain(small)) {
           yield { ...small, [STRANGER]: 1 };
           if (typeof model.others === 'function') {
-            for (const value of this.#explore(model.others(), inside(other, EACH, like(model)), place)) yield { ...small, [STRANGER]: value };
+            yield* this.#each(model.others(), inside(other, EACH, like(model)), place, STRANGER, (value) => ({ ...small, [STRANGER]: value }));
           }
         }
         const last: Generator<unknown>[] = [];
@@ -644,8 +655,9 @@ export class Payloads {
         const [soon, late] = [[0, SOON], [SOON, LATE]].map(([from, to]) => [...lengths, ...more].filter((length) => length > 1 && length * size > from! && length * size <= to!));
         if (place.watched) yield* this.#differing(model, its, item, soon!);
         const rest = full instanceof Set || Array.isArray(full) ? [...full].slice(1) : [];
-        for (const value of this.#explore(model.item(), its, place)) {
-          yield model.kind === 'set' ? new Set([value, ...rest]) : [value, ...rest];
+        const make = (value: unknown) => model.kind === 'set' ? new Set([value, ...rest]) : [value, ...rest];
+        for (const value of this.#explore(model.item(), its, further(place, 0, (value) => [make(value)]))) {
+          yield make(value);
           // A rule for the list may compare its items, say to see whether they are in order.
           if (place.refined && model.kind === 'array') yield* [[value, item], [item, value]];
         }
@@ -671,13 +683,13 @@ export class Payloads {
         yield full.slice(0, -1);
         yield [...full, 'a'];
         for (const [index, inner] of model.items.entries()) {
-          if (index < full.length) for (const value of this.#explore(inner(), inside(other, index, like(model)), { ...place, trail: [...place.trail, index] })) yield full.with(index, value);
+          if (index < full.length) yield* this.#each(inner(), inside(other, index, like(model)), place, index, (value) => full.with(index, value));
         }
         if (model.rest) {
           const its = inside(other, model.items.length, like(model));
           const more = this.ordinary(model.rest(), its, 'full', place);
           yield* [[...full, more], [...full, more, more]];
-          for (const value of this.#explore(model.rest(), its, place)) yield [...full, value];
+          yield* this.#each(model.rest(), its, place, full.length, (value) => [...full, value]);
         }
         break;
       }
@@ -694,10 +706,8 @@ export class Payloads {
           if (length > 0 && isPossible(length, item)) yield withKeys(length);
         }
         for (const left of keys.slice(0, few.length)) yield collect(kind, keys.filter((key) => key !== left).map((key) => [key, item]));
-        for (const value of this.#explore(model.value(), its, place)) {
-          yield collect(kind, keys.map((key, index) => [key, index === 0 ? value : item]));
-        }
-        for (const key of this.#vary(model.key(), undefined, place)) {
+        yield* this.#each(model.value(), its, place, keys[0], (value) => collect(kind, keys.map((key, index) => [key, index === 0 ? value : item])));
+        for (const key of this.#vary(model.key(), undefined, { ...place, spot: undefined })) {
           if (isKey(key) || kind === 'map') yield collect(kind, [[key, item]]);
         }
         for (const length of this.#more(model, other, place, item)) yield withKeys(length);
@@ -725,7 +735,7 @@ export class Payloads {
         // See unwrap(): this is what z.preprocess() makes.
         const isPrepared = model.from().kind === 'anything';
         yield* this.#vary(model.from(), other, { ...place, made: place.made || isPrepared, constants: [...new Set([...place.constants, ...passed])] });
-        yield* this.#through(model.to(), other, { ...place, made: place.made || !isPrepared }, (value) => [value, ...asTexts(value)]);
+        yield* this.#through(model.to(), other, { ...place, made: place.made || !isPrepared, spot: isPrepared ? place.spot : undefined }, (value) => [value, ...asTexts(value)]);
         break;
       }
       case 'anything':
@@ -738,7 +748,10 @@ export class Payloads {
     yield* WRONG;
     // Where something around this is the same text to a rule, it has been done there.
     const outermost = outer.around.at(-1);
-    if (isMade(model) && !(outermost && unwrap(outermost) === unwrap(model))) yield* this.#lengths(model, other, full, place);
+    if (outermost && unwrap(outermost) === unwrap(model)) return;
+    if (isMade(model)) yield* this.#lengths(model, full, spotOf(model, other, full), place.searching, place);
+    // Asking a large object about each of its texts takes the time from what comes after it, so that is only for those that changed.
+    if (outer.spot && !(other && equal(model, other, 'same code'))) yield* this.#lengths(model, full, outer.spot, place.searching);
   }
 
   /** Texts that are only that long because some code mentions the number. They come last, as most numbers are no length. */
@@ -788,35 +801,39 @@ export class Payloads {
     return fits;
   }
 
-  /** A rule in code may only let a certain kind of text through. So the limits on its length are tried with texts that it lets through. */
-  *#lengths(model: Model, other: Model | undefined, full: unknown, place: Place): Generator<unknown> {
+  /**
+   * A rule in code, here or around this, may only let a certain kind of text through. So the limits on its length are tried
+   * with texts that it lets through. "mentions" is the place with the numbers of the rule, if they are to be tried as well.
+   */
+  *#lengths(model: Model, full: unknown, { models, value, make }: Spot, isSearching: boolean, mentions?: Place): Generator<unknown> {
     const inner = unwrap(model);
     if (inner.kind !== 'leaf' || !inner.lengths) return;
     const own = inner.lengths.flatMap((limit) => [limit, limit + 1, limit - 1]);
     // See #huge(). A limit of the schema itself is always worth it.
-    const huge = new Map(place.searching || !place.tried ? [] : between(place, HUGE, LONGEST).map(({ length, limit }) => [length, limit]));
-    const lengths = new Set([...own, ...counts(place, LONGEST_TEXT), ...huge.keys()]);
+    const huge = new Map(isSearching || !mentions?.tried ? [] : between(mentions, HUGE, LONGEST).map(({ length, limit }) => [length, limit]));
+    const lengths = new Set([...own, ...(mentions ? counts(mentions, LONGEST_TEXT) : []), ...huge.keys()]);
     const outer = this.#busy.at(-1);
     // A rule that takes its time may reject all of these, and then nobody else gets to look at the clock.
     const isLate = () => clock() > (outer?.until ?? this.#until) && ((outer ?? this).stopped = true);
-    const fits = (text: string) => !isLate() && this.#fitting([text], model, other).length > 0;
-    const canMake = (length: number) => length > 0 && (length <= (place.searching ? HUGE : LONGEST) || huge.has(length));
-    const models = other ? [model, other] : [model];
+    const fits = (text: string) => !isLate() && make(text).some((whole) => models.some((one) => accepts(one, whole)));
+    const usual = typeof value === 'string' ? value : full;
+    const canMake = (length: number) => length > 0 && (length <= (isSearching ? HUGE : LONGEST) || huge.has(length));
     // The answers are there when this goes on, see all().
     const ask = function* (this: Payloads, values: unknown[], enough: number): Generator<unknown> {
       if (!models.some(hasToWait) || !this.#isPatient) return;
-      this.#questions.push({ models, values, by: 'one', enough, until: this.#until });
+      this.#questions.push({ models, values: values.flatMap(make), by: 'one', enough: enough * make(full).length, until: this.#until });
       yield full;
     }.bind(this);
     // If the rule lets aaaa through, that has been tried with all of these lengths.
-    if (typeof full === 'string' && /^a+$/.test(full)) {
+    if (typeof usual === 'string' && /^a+$/.test(usual)) {
       const plain = inner.lengths.filter(canMake).map(plainText);
       yield* ask(plain, Infinity);
       if (plain.every(fits)) return;
     }
     const texts: string[] = [];
-    yield* ask([full, ...REALISTIC], 3);
-    for (const text of new Set([full, ...REALISTIC])) if (texts.length < 3 && typeof text === 'string' && text && fits(text)) texts.push(text);
+    const some = [...new Set([usual, full, ...REALISTIC])];
+    yield* ask(some, 3);
+    for (const text of some) if (texts.length < 3 && typeof text === 'string' && text && fits(text)) texts.push(text);
     const inOrder = [...lengths].filter(canMake).sort((a, b) => a - b);
     const made = new Set<number>();
     const isWorth = (length: number) => !made.has(length) && (own.includes(length) || this.#hasRoom(length, huge.get(length)!));
@@ -847,13 +864,19 @@ export class Payloads {
     ]));
   }
 
+  /** The values of what is under a key, in the value around it. */
+  *#each(inner: Model, other: Model | undefined, place: Place, key: unknown, make: (value: unknown) => unknown): Generator<unknown> {
+    const here = { ...place, trail: [...place.trail, key] };
+    for (const value of this.#explore(inner, other, further(here, key, (value) => [make(value)]))) yield make(value);
+  }
+
   /** The values of a part, and what to try for each of them. That goes for those that come later, too. */
   *#through(model: Model, other: Model | undefined, place: Place, make: (value: unknown) => unknown[]): Generator<unknown> {
     const each = function* (values: Iterable<unknown>) {
       for (const value of values) yield* make(value);
     };
     const later: Generator<unknown>[] = [];
-    yield* each(this.#vary(model, other, { ...place, later }));
+    yield* each(this.#vary(model, other, { ...further(place, undefined, make), later }));
     place.later.push(...later.map(each));
   }
 
@@ -955,10 +978,12 @@ export class Payloads {
     const twins = place.refined && typeof base[key] === 'string' ? Object.keys(base).filter((one) => one !== key && base[one] === base[key]) : [];
     // If the other version drops or rejects the key anyway, one value is enough. For one that keeps it, see #gone().
     const pointless = !place.watched && !field.other && ignores(other, key);
-    for (const value of pointless ? [this.ordinary(field.model, undefined, 'full', place)] : this.#explore(field.model, field.other, here)) {
+    const twice = (value: unknown) => [key, ...twins].reduce((copy, one) => replace(copy, one, value), base);
+    const make = (value: unknown) => [replace(base, key, value), ...(twins.length ? [twice(value)] : [])];
+    for (const value of pointless ? [this.ordinary(field.model, undefined, 'full', place)] : this.#explore(field.model, field.other, further(here, key, make))) {
       yield replace(base, key, value);
       const isHuge = typeof value === 'string' && value.length > HUGE;
-      if (twins.length && (!isHuge || this.#isWorth([key, ...twins], base, value, outer, other, here))) yield [key, ...twins].reduce((copy, one) => replace(copy, one, value), base);
+      if (twins.length && (!isHuge || this.#isWorth([key, ...twins], base, value, outer, other, here))) yield twice(value);
       if (place.refined && few.length < 6 && accepts(field.model, value) && !few.some((one) => show(one) === show(value))) few.push(value);
     }
   }
@@ -1028,7 +1053,7 @@ export class Payloads {
     const values = new Map(first.map((value) => [show(value), value]));
     const most = first.some((value) => longest(value) > LONG) ? Infinity : LONG;
     const numbered = Array.from({ length: values.size < length ? length : 0 }, (_, index) => ['a' + index, index]).flat();
-    for (const some of [this.#vary(model, undefined, { ...place, tried: most === LONG ? undefined : new Set() }), numbered]) {
+    for (const some of [this.#vary(model, undefined, { ...place, spot: undefined, tried: most === LONG ? undefined : new Set() }), numbered]) {
       for (const value of some) {
         if (values.size >= length) break;
         // A payload with a long text only gets so much time, and one like that would be in all of them. So it has to be necessary.
@@ -1127,6 +1152,18 @@ function repeats(model: Model, { around }: Place): boolean {
   // A function can make a new schema of the same kind each time that it is asked for what is inside.
   const keys = [...model.keys.keys()].join();
   return around.filter((one) => one.kind === 'object' && one.rules === model.rules && [...one.keys.keys()].join() === keys).length > 2;
+}
+
+function spotOf(model: Model, other: Model | undefined, value: unknown): Spot {
+  return { models: other ? [model, other] : [model], value, make: (value) => [value] };
+}
+
+/** The place of what is under a key, or of a part that shares its place. "make" puts something else there. */
+function further(place: Place, key: unknown, make: (value: unknown) => unknown[]): Place {
+  const { spot } = place;
+  if (!spot) return place;
+  const around = spot.value instanceof Set ? [...spot.value] : spot.value;
+  return { ...place, spot: { ...spot, value: key === undefined ? around : at(around, [key as PropertyKey]), make: (value) => make(value).flatMap(spot.make) } };
 }
 
 /** Whole numbers that a rule mentions. They may stand for the length of something. */
