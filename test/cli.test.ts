@@ -505,6 +505,49 @@ test('a schema is asked for by its name, and its file does not load', () => {
   assert.deepEqual([outcome(away, 'Order'), outcome(away, 'Shop')], [[0], [2, now]]);
 });
 
+test('a schema is asked for by its name, and its file ends the process in one version, or does not load in either', () => {
+  const file = (...schemas: string[]) => "import { z } from 'zod';\n" + schemas.map((schema) => 'export const ' + schema + ';\n').join('');
+  const lines = file('OrderLine = z.object({ sku: z.string() })');
+  const longer = lines.replace(' })', ', note: z.string().optional() })');
+  const outcome = (root: string, ...only: string[]) => {
+    const { code, out } = run(root, '--base', 'main', ...only.flatMap((one) => ['--only', one]));
+    return [code, ...(out.match(/(?<=\n {2})\S+ did not load(?: in the old version)?(?=: )/g) ?? [])];
+  };
+  const between = (older: string, newer: string) => repository({ 'shop.ts': older, 'lines.ts': lines }, { 'shop.ts': newer, 'lines.ts': longer });
+  const shop = file('Order = z.object({ id: z.string() })', 'routes = { post: z.string() }');
+  const [ends, broken] = [shop + '(process as any).reallyExit(3);\n', shop + '(;\n'];
+  const [now, before] = ['shop.ts did not load', 'shop.ts did not load in the old version'];
+
+  // The other version still loads, and knows the names.
+  for (const [older, newer, said] of [[shop, ends, now], [ends, shop, before]] as const) {
+    const root = between(older, newer);
+    assert.deepEqual(['Order', 'routes.post', 'OrderLine', 'lines.ts'].map((only) => outcome(root, only)), [[2, said], [2, said], [0], [0]], said);
+  }
+
+  // Nobody knows the names, so what counts is whether the file mentions the one that was asked for.
+  for (const [older, newer] of [[broken, broken + '// changed\n'], [ends, ends + '// changed\n'], [broken, ends]] as const) {
+    const root = between(older, newer);
+    for (const only of ['Order', 'order', 'shop.ts#Order', 'routes.post']) assert.deepEqual(outcome(root, only, 'OrderLine'), [2, now], only);
+    for (const only of ['OrderLine', 'lines.ts', 'lines.ts#Order']) assert.deepEqual(outcome(root, only), [0], only);
+  }
+  // It is enough if one of the versions does, and the file can have another name now.
+  const other = broken.replace('Order', 'Purchase');
+  assert.deepEqual([outcome(between(broken, other), 'Order', 'OrderLine'), outcome(between(other, broken), 'Order', 'OrderLine')], [[2, now], [2, now]]);
+  const moved = repository({ 'old/shop.ts': broken, 'old/lines.ts': lines }, { 'old/shop.ts': null, 'old/lines.ts': null, 'new/shop.ts': broken, 'new/lines.ts': longer });
+  for (const only of ['Order', 'old/shop.ts#Order', 'new/shop.ts#Order']) assert.deepEqual(outcome(moved, only, 'OrderLine'), [2, 'new/' + now, 'old/' + before], only);
+  assert.deepEqual(outcome(moved, 'OrderLine'), [0]);
+});
+
+test('several files that end the process in both versions', () => {
+  const files = (most: number): Files => ({
+    'a.ts': `import { z } from 'zod';\nexport const a = z.string().max(${most});\n`,
+    ...Object.fromEntries(Array.from({ length: 7 }, (_, index) => ['ends' + index + '.ts', `import { z } from 'zod';\nexport const one = z.string().max(${most});\n(process as any).reallyExit(3);\n`])),
+  });
+  const found = json(repository(files(9), files(5)), '--base', 'main');
+  assert.deepEqual(brief(found), ['rejected a a.ts:2  "aaaaaa"']);
+  assert.deepEqual(found.notChecked, Array.from({ length: 7 }, (_, index) => 'ends' + index + '.ts did not load: its process ended with code 3'));
+});
+
 test('the exit code when nothing was compared', () => {
   const user = (name: string, rule = '') => "import { z } from 'zod';\nexport const " + name + ' = z.object({ name: z.string()' + rule + ' });\n';
   const index = "export * from './user';\n";
