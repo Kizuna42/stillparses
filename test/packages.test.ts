@@ -398,6 +398,47 @@ export const plain = z.object({ other: base, text: z.string().max(${most}) });
   assert.deepEqual(installed.notChecked, []);
 });
 
+test('what Object.assign() takes from a package', () => {
+  /** The same limit as before, now from the package. */
+  const same = {
+    first: 'const sizes = Object.assign({ name: 5 }, limits);',
+    later: 'const sizes = { name: 5 };\nObject.assign(sizes, limits);',
+    inside: 'const withDefaults = (given) => Object.assign({ name: 5 }, given), sizes = withDefaults(limits);',
+    empty: 'const sizes = Object.assign({}, limits);',
+    pairs: 'const sizes = Object.fromEntries(Object.entries(limits));',
+    listed: 'const all = [{ name: 5 }, limits], sizes = Object.assign({}, ...all);',
+    made: 'class Sizes { name = 5; constructor(given) { Object.assign(this, given); } }\nconst sizes = new Sizes(limits);',
+  };
+  // In each of these, something shows that the package is in there, or what it has does not matter.
+  const others = (most: number) => `export const titled = Object.assign(z.string().max(${most}), { title: limits.name });
+export const all = z.object({ marked: Object.assign(z.string().max(${most}), limits) });
+export const fields = z.object(Object.assign({ note: z.string().max(${most}) }, shape));
+export const more = z.object({ note: z.string().max(${most}) }).extend(Object.assign({}, shape));
+`;
+  const files = (zod: string, isNew: boolean): Files => {
+    const start = `import { z } from '${zod}';\nimport { limits, shape } from 'shop-kit';\n`;
+    return {
+      ...Object.fromEntries(Object.entries(same).map(([name, code]) => [name + '.js', start + (isNew ? code + '\n' : '') + 'export const ' + name + ' = z.string().max(' + (isNew ? 'sizes.name' : 9) + ');\n'])),
+      'lost.js': start + 'const sizes = Object.assign({ name: 100 }, limits);\nexport const lost = z.string().max(' + (isNew ? 'sizes.name' : 100) + ');\n',
+      'others.js': start + others(isNew ? 5 : 9),
+    };
+  };
+  for (const zod of ['zod', 'zod/v3']) {
+    const root = repository(files(zod, false), files(zod, true));
+    const found = () => {
+      const { findings, notChecked } = json(root, '--base', 'main', '--forward');
+      return [[...new Set(findings.map(({ schema, code }) => schema + ' ' + code))].sort(), notChecked];
+    };
+    const expected = ['all {"marked":"aaaaaa"}', 'fields {"note":"aaaaaa"}', 'more {"note":"aaaaaa"}', 'titled "aaaaaa"', 'titled.assign "aaaaaa"'];
+    const [findings, notChecked] = found();
+    assert.deepEqual(findings, expected, zod);
+    // The eight whose limit is up to the package, and the two with fields from it.
+    assert.match(notChecked!.join('\n'), /^Rules that use shop-kit, which is not installed: \w+, \w+, \w+ and 7 more$/);
+    put({ 'node_modules/shop-kit/index.js': `const { z } = require('${zod}');\nexports.limits = { name: 9 };\nexports.shape = { size: z.number().optional() };\n` }, root);
+    assert.deepEqual(found(), [[...expected.slice(0, 2), 'lost "aaaaaaaaaa"', ...expected.slice(2)], []], zod);
+  }
+});
+
 test('messages from a package that is not loaded', () => {
   const source = (most: number, version: 3 | 4) => `import { z } from '${version === 3 ? 'zod/v3' : 'zod'}';
 import { t } from 'i18n';
