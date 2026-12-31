@@ -356,6 +356,14 @@ test('recorded payloads for a schema that did not change', () => {
   assert.match(same, /\nOf the 1 recorded payload, the old version accepts 1 as User\.\n/);
   assert.match(same, /Both versions define them the same way\./);
   assert.doesNotMatch(same, /Not checked/);
+  // To count them is worth less than the result, which stays as it is if a pattern never comes to an end.
+  const slow = (note: string) => "import { z } from 'zod';\n" + note + 'export const Slug = z.object({ slug: z.string().regex(/^(a+)+$/) });\n';
+  const stuck = repository({ 'a.ts': slow('') }, { 'a.ts': slow('// Only this is new.\n'), 'log.jsonl': JSON.stringify({ slug: 'a'.repeat(60) + '!' }) + '\n' });
+  const { code, out } = run(stuck, '--base', 'main', '--payloads', 'log.jsonl');
+  assert.equal(code, 0);
+  assert.match(out, /No difference found in 1 schema /);
+  assert.match(out, /with one that takes too long: Slug\n/);
+  assert.doesNotMatch(out, /The recorded payloads, as/);
 });
 
 test('being stopped halfway', { skip: process.platform === 'win32' && 'there are no signals' }, async (context) => {

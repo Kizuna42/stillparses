@@ -4,7 +4,7 @@ import { z } from 'zod';
 import * as mini from 'zod/mini';
 import { z as z3 } from 'zod/v3';
 import { ask, TooSlow } from '../src/ask.ts';
-import { compare, type Finding, type Options } from '../src/compare.ts';
+import { compare, count, type Finding, type Options } from '../src/compare.ts';
 import type { Schema } from '../src/model.ts';
 import { standIn } from '../src/stand-in.ts';
 import { install, restart } from '../src/steady.ts';
@@ -35,13 +35,13 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
   test(version + ': recorded payloads for the same definition', async () => {
     const schema = () => z.object({ name: z.string().max(5) });
     const recorded = [{ name: 'Ann' }, { name: 'Ann' }, { name: 'Bob', id: 7 }, { name: 'Alexander' }, { total: 1 }];
-    const count = async (options: Options) => {
-      const { same, recorded, stopped } = await run(schema(), schema(), options);
-      return { same, recorded, stopped };
-    };
-    assert.deepEqual(await count({ recorded }), { same: true, recorded: 2, stopped: false });
-    // A long file is no reason to give up on the schema, but it says that not all of it was tried.
-    assert.deepEqual(await count({ recorded, time: -1 }), { same: true, recorded: 0, stopped: true });
+    // They are counted later, so until then it says that not all of them were tried.
+    const { same, stopped } = await run(schema(), schema(), { recorded });
+    assert.deepEqual([same, stopped], [true, true]);
+    assert.deepEqual(await count(schema(), recorded, Infinity), { recorded: 2, stopped: false });
+    assert.deepEqual(await count(schema(), recorded, 0), { recorded: 0, stopped: true });
+    const deep = JSON.parse('['.repeat(20_000) + ']'.repeat(20_000)) as unknown;
+    assert.deepEqual(await count(schema(), [deep, ...recorded], Infinity), { recorded: 2, stopped: true });
   });
 
   test(version + ': a new optional field is no trouble', () => expect(z.object({ a: z.string() }), z.object({ a: z.string(), b: z.string().optional() })));
