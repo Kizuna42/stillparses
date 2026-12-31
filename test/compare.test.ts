@@ -128,6 +128,12 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await rejected(z.object({ a: z.number().min(0.3).max(0.32).multipleOf(0.1), b: z.string() }), z.object({ a: z.number().min(0.3).max(0.32).multipleOf(0.1), b: z.string().max(5) }), '{"a":0.3,"b":"aaaaaa"}', 'b');
     const { findings } = await run(z.coerce.number().positive(), z.coerce.number().min(0.01));
     assert.deepEqual(findings.map(({ kind, short }) => [kind, short]), [['rejected', '0.005']]);
+    // A limit that is new, where the step stays or goes.
+    await rejected(z.number().gt(14).multipleOf(7), z.number().gt(14).multipleOf(7).max(100), '112');
+    // What a number and a text have in common is still seen if there are many limits.
+    const page = z.object({ page: z.coerce.number().positive().min(10).max(1000).multipleOf(10), name: z.string().max(9) });
+    const either = z.union([z.object({ page: z.boolean(), name: z.string() }), z.object({ page: z.string(), name: z.string().max(5) })]);
+    assert.ok((await run(page, either)).findings.some(({ kind, path }) => kind === 'rejected' && path === 'name'));
     // The same rule in other words, and a step that stays.
     await expect(z.number().positive(), z.number().gt(0));
     await expect(z.object({ price: z.number().min(5).multipleOf(0.01) }), z.object({ price: z.number().min(5).multipleOf(0.01), note: z.string().optional() }));
@@ -583,6 +589,11 @@ test('Zod 3 to 4: what the upgrade does to the same source', async () => {
   await expect(...both((z) => z.record(z.enum(['a', 'b']), z.number())), ['rejected', '*', '{}']);
   await expect(...both((z) => z.object({ theme: z.object({ dark: z.boolean().default(true) }).default({}) })), ['changed', 'theme.dark', '{}', /was true, is now missing/]);
   await expect(...both((z) => z.object({ a: z.string().optional() })));
+});
+
+test('Zod 3 to 4: a multiple that is off in the last digits', () => {
+  const share = (z: any) => z.number().min(0.3).max(1).multipleOf(0.1);
+  return expect(share(z3), share(z), ['accepted', '', '0.30000000000000004']);
 });
 
 test('words that stand for yes and no', () => {
