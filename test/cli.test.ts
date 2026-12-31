@@ -127,6 +127,52 @@ test('a payload is given once for everything that is wrong with it', () => {
   ]);
 });
 
+test('the text only calls two things the same if they are', () => {
+  const source = (zod: string, isNew: boolean) => {
+    const [state, on, text] = [isNew ? '' : ", 'late'", isNew ? '' : ", 'daily'", (rule: string) => 'z.string()' + (isNew ? rule : '')];
+    const [stuck, weekly] = isNew ? ['', ''] : [", 'stuck'", ", 'weekly'"];
+    return `import { z } from '${zod}';
+const State = z.enum(['new', 'done'${state}]);
+export const Task = z.object({ state: State });
+export const Ticket = z.object({ state: z.enum(['new', 'done'${state}${stuck}]), title: z.string() });
+export const Todo = z.object({ state: State.optional(), title: z.string(), text: z.string() });
+export const Prefs = z.object({ mail: z.enum(['on', 'off'${on}]), post: z.enum(['on', 'off'${on}]), push: z.enum(['on', 'off'${on}${weekly}]) });
+export const Post = z.object({ slug: ${text('.refine((s) => s.length >= 3)')} });
+export const Page = z.object({ slug: ${text(".refine((s) => s.startsWith('/'))")}, title: z.string() });
+export const Link = z.object({ url: ${text(".regex(/^\\/\\w/, 'Invalid link')")} });
+export const Anchor = z.object({ url: ${text(".regex(/^#\\w/, 'Invalid link')")}, title: z.string() });
+export const Tag = z.object({ tag: ${text('.regex(/^[a-z]{3}$/)')} });
+export const Label = z.object({ tag: ${text('.regex(/^[A-Z]{3}$/)')}, title: z.string() });
+export const Short = z.object({ code: ${text(".min(3, 'Invalid code')")} });
+export const Long = z.object({ code: ${text(".min(9, 'Invalid code')")}, title: z.string() });
+export const Names = z.object({ first: ${text('.refine((s) => s.length >= 3)')}, last: ${text('.refine((s) => s.length >= 3)')} });
+`;
+  };
+  for (const zod of ['zod', 'zod/v3']) {
+    const root = installZod(put({ 'old.ts': source(zod, false), 'new.ts': source(zod, true) }));
+    const { out } = run(root, 'old.ts', 'new.ts');
+    const entries = out.split('\n\n').slice(1, -1).map((entry) => entry.split('\n').map((line) => line.trim())).map(([name, , , ...more]) => [name!.split(' ')[0]!, ...more]);
+    // Two patterns are different rules. Zod 3 does not say which one it was, and nobody knows what a function does.
+    const patterns = zod === 'zod' ? [['Link'], ['Anchor'], ['Tag'], ['Label']] : [['Link', 'also rejected in Anchor'], ['Tag', 'also rejected in Label']];
+    assert.deepEqual(entries.sort(), [
+      ['State'],
+      ['Task', 'the same in Todo'],
+      ['Ticket', 'also "stuck"'],
+      ['Prefs', 'the same for post'],
+      ['Prefs', 'also "weekly"'],
+      ['Post', 'also rejected in Page'],
+      ['Names', 'also rejected for last'],
+      ['Short'],
+      ['Long'],
+      ...patterns,
+    ].sort(), zod);
+    // With --json, there is one for each place anyway.
+    const found = json(root, 'old.ts', 'new.ts').findings;
+    assert.equal(found.length, 17, zod);
+    assert.deepEqual(Object.keys(found[0]!), ['kind', 'schema', 'file', 'line', 'path', 'reason', 'values', 'payload', 'code', 'through', 'missing']);
+  }
+});
+
 test('a payload that would fill the screen is cut in the text', () => {
   const source = (kind: string) => "import { z } from 'zod';\nconst names = [...Array(400)].map((_, index) => 'field' + index);\nexport const wide = z.object({ ...Object.fromEntries(names.map((name) => [name, z.string()])), last: z." + kind + ' });\n';
   const root = installZod(put({ 'old.ts': source('string()'), 'new.ts': source('string().max(5)') }));

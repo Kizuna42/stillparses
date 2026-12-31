@@ -16,6 +16,8 @@ export interface Finding {
   reason: string;
   /** The values that are not one of the choices, or the types that are wrong. The first is the one in the payload. */
   values: string[];
+  /** Which rule rejects it. Undefined if that is not known, as for a function. Empty if the result changed. */
+  rule?: string | undefined;
   /** What the payload has in that place. */
   there: string;
   /** The smallest payload that shows it. */
@@ -126,6 +128,7 @@ export async function compare(older: Schema, newer: Schema, { recorded = [], fir
       path: visible(showPath(note.path)),
       reason: visible(note.reason.replace(/\s+/g, ' ')),
       values: [...new Set([note.value, ...values])].filter((value) => value !== undefined).map(visible),
+      rule: note.rule ? note.rule() : '',
       there: show(note.there),
       payload: visible(show(payload)),
       short: visible(showShort(payload)),

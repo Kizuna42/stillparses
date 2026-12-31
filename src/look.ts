@@ -24,6 +24,8 @@ export interface Note {
   reason: string;
   /** The value, if it was one of the choices and is not any more. The type of the value, if that is wrong. */
   value: string | undefined;
+  /** For a rejection, which rule it comes from. See ruleOf(). */
+  rule?: () => string | undefined;
   /** What a function says, which can quote the payload, and the signature without that. */
   said?: { message: string; by: string } | undefined;
   /** The old version asked for a random number or the time, so another look may show something else. */
@@ -126,11 +128,29 @@ function judge(older: Model, newer: Model, payload: unknown, before: Outcome, af
         there,
         reason: explained(issue.message),
         value: CHOICE.test(code) ? (isListed(written.length ? written.at(-1)!.inner : writer) ? show(there, true) : undefined) : code === 'invalid_type' && isPlace ? typeOf(there) : undefined,
+        rule: () => ruleOf(issue),
         said: isSaid ? { message: issue.message, by } : undefined,
       });
     }
   }
   return { accepted: before.ok, notes };
+}
+
+/** What an issue has that depends on the payload, or that is given elsewhere. */
+const NOT_RULE = new Set('path message input received keys there fatal unionErrors errors issues'.split(' '));
+
+/**
+ * Describes the rule behind an issue, so that two of them can be told apart even if their messages are the same. There is
+ * no description if only a function knows what it wants, or for a pattern in Zod 3, which does not say which one it was.
+ */
+function ruleOf(issue: Issue): string | undefined {
+  if (issue.rule !== undefined || issue.code === 'custom' || issue.code === 'threw' || issue.validation === 'regex') return undefined;
+  const own = Object.entries(issue).filter(([key, value]) => !NOT_RULE.has(key) && value !== undefined).sort(([a], [b]) => (a < b ? -1 : 1));
+  // What the options of a union say, or the key of a record. In Zod 3, their paths begin at the payload.
+  const nested = [...((issue.unionErrors as { issues: Issue[] }[] | undefined)?.map(({ issues }) => issues.map((one) => ({ ...one, path: one.path.slice(issue.path.length) }))) ?? []), ...((issue.errors as Issue[][] | undefined) ?? []), (issue.issues as Issue[] | undefined) ?? []];
+  const inner = nested.map((issues) => issues.map((one) => [one.path.map(String), ruleOf(one)] as const));
+  if (inner.flat().some(([, rule]) => rule === undefined)) return undefined;
+  return show([Object.fromEntries(own), inner]);
 }
 
 /** Whether a schema gives all the values that it accepts. */
