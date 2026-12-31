@@ -1374,7 +1374,9 @@ export const sameSet = z.set(z.string()).default(new Set([${code}]));
   const files = (currency: string, code: string) => ({ 'four.ts': source('zod', currency, code), 'three.ts': source('zod/v3', currency, code) });
   const root = repository(files('euro', "'EUR'"), files('yen', 'Currency.euro'));
   const missing = json(root, '--base', 'main');
-  assert.deepEqual([brief(missing), missing.notChecked, missing.compared], [[], ['Rules that use shop-kit, which is not installed: piped, pre, map and 13 more'], 16]);
+  assert.deepEqual(brief(missing), []);
+  // All that piped gives is what comes from the package, so nobody knows whether the old version accepts anything.
+  assert.deepEqual([missing.notChecked, missing.compared], [['Rules that use shop-kit, which is not installed: piped, pre, map and 13 more', 'Schemas for which no payload was found that the old version accepts: piped, piped'], 14]);
   put({ 'node_modules/shop-kit/index.js': "exports.Currency = { euro: 'EUR', yen: 'JPY' };\n" }, root);
   const { findings, notChecked } = json(root, '--base', 'main');
   assert.deepEqual(notChecked, []);
