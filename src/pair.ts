@@ -34,9 +34,12 @@ export function isAsked(only: string[], file: string, name = ''): boolean {
 
 /**
  * Finds out which schema of the old version became which one of the new version, and which ones are gone or new. "unknown"
- * has the variables, as in old.ts#name, of which one of the versions cannot tell what they hold.
+ * has the variables, as in old.ts#name, of which one of the versions cannot tell what they hold. "isAlike" says whether one
+ * schema can be what became of another one with the same name in another file, if they are not written the same way.
  */
-export function pair(older: Named[], newer: Named[], renamed: Record<string, string>, unknown: ReadonlySet<string> = new Set()): { pairs: [Named, Named][]; gone: Named[]; added: Named[] } {
+export async function pair(
+  older: Named[], newer: Named[], renamed: Record<string, string>, unknown: ReadonlySet<string> = new Set(), isAlike: (one: Named, two: Named) => boolean | Promise<boolean> = () => true,
+): Promise<{ pairs: [Named, Named][]; gone: Named[]; added: Named[] }> {
   const pairs: [Named, Named][] = [];
   const before = groups(older, ({ file, name }) => file + '#' + name);
   const after = groups(newer, ({ file, name }) => (renamed[file] ?? file) + '#' + name);
@@ -64,12 +67,18 @@ export function pair(older: Named[], newer: Named[], renamed: Record<string, str
   }
 
   // A schema that moved to another file, if there can be no doubt about it. A name such as router.route.body only says where
-  // a schema stands, so that one has to be the same schema. And "default" says nothing about one that has a name as well.
+  // a schema stands, so that one has to be the same schema. Any other name can be one that many files use, such as bodySchema.
+  // And "default" says nothing about a schema that has a name as well.
   const first = new Set([older, newer].flatMap(once));
   const [away, arrived] = left.map((some) => groups(some.filter((one) => one.name !== 'default' || first.has(one)), ({ name, hash }) => (name.includes('.') ? name + ' ' + hash : name))) as [Map<string, Named[]>, Map<string, Named[]>];
+  /** Those that only have the name in common. They are listed even if the same schema has another name as well. */
+  const strangers = new Set<Named>();
   for (const [name, ones] of away) {
-    const [[one, ...others], [two, ...rest]] = [once(ones), once(arrived.get(name) ?? [])];
-    if (one && two && !others.length && !rest.length) pairs.push([one, two]);
+    const [[one, ...others], [two, ...more]] = [once(ones), once(arrived.get(name) ?? [])];
+    if (!one || !two || others.length || more.length) continue;
+    // The source of another name is only a name.
+    if ((one.hash === two.hash && one.code !== null) || (await isAlike(one, two))) pairs.push([one, two]);
+    else strangers.add(one).add(two);
   }
 
   // One schema can have several names.
@@ -82,7 +91,7 @@ export function pair(older: Named[], newer: Named[], renamed: Record<string, str
     return true;
   });
   const taken = new Set(pairs.map(([, two]) => two.schema));
-  const [gone, added] = [[...left[0], ...alone[0]].filter(({ schema }) => !known.has(schema)), [...left[1], ...alone[1]].filter(({ schema }) => !taken.has(schema))].map(once) as [Named[], Named[]];
+  const [gone, added] = [[...left[0], ...alone[0]].filter((one) => strangers.has(one) || !known.has(one.schema)), [...left[1], ...alone[1]].filter((one) => strangers.has(one) || !taken.has(one.schema))].map(once) as [Named[], Named[]];
   return { pairs: unique, gone, added };
 }
 

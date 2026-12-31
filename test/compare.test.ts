@@ -4,7 +4,7 @@ import { z } from 'zod';
 import * as mini from 'zod/mini';
 import { z as z3 } from 'zod/v3';
 import { ask, TooSlow } from '../src/ask.ts';
-import { compare, type Finding, type Options } from '../src/compare.ts';
+import { compare, count, type Finding, type Options } from '../src/compare.ts';
 import type { Schema } from '../src/model.ts';
 import { standIn } from '../src/stand-in.ts';
 import { install, restart } from '../src/steady.ts';
@@ -30,6 +30,18 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
   test(version + ': the same definition is not run at all', async () => {
     const schema = () => z.object({ id: z.string().uuid(), tags: z.array(z.enum(['a', 'b'])).max(5), at: z.coerce.date(), more: z.record(z.string(), z.number()).optional() }).strict();
     assert.deepEqual(await run(schema(), schema()), { same: true, payloads: 0, accepted: 0, recorded: 0, findings: [], missing: [], stopped: false, hollow: false, rejected: [], beyond: [] });
+  });
+
+  test(version + ': recorded payloads for the same definition', async () => {
+    const schema = () => z.object({ name: z.string().max(5) });
+    const recorded = [{ name: 'Ann' }, { name: 'Ann' }, { name: 'Bob', id: 7 }, { name: 'Alexander' }, { total: 1 }];
+    // They are counted later, so until then it says that not all of them were tried.
+    const { same, stopped } = await run(schema(), schema(), { recorded });
+    assert.deepEqual([same, stopped], [true, true]);
+    assert.deepEqual(await count(schema(), recorded, Infinity), { recorded: 2, stopped: false });
+    assert.deepEqual(await count(schema(), recorded, 0), { recorded: 0, stopped: true });
+    const deep = JSON.parse('['.repeat(20_000) + ']'.repeat(20_000)) as unknown;
+    assert.deepEqual(await count(schema(), [deep, ...recorded], Infinity), { recorded: 2, stopped: true });
   });
 
   test(version + ': a new optional field is no trouble', () => expect(z.object({ a: z.string() }), z.object({ a: z.string(), b: z.string().optional() })));
@@ -170,6 +182,42 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     const rejected = /^undeclared keys are rejected$/;
     await expect(z.object({ m: z.record(z.string(), z.object(shape)) }), z.object({ m: z.record(z.string(), z.object(shape).strict()) }), ['rejected', 'm.*', '{"m":{"a":{"a":"a","undeclaredKey":1}}}', rejected]);
     await expect(z.map(z.string(), z.object(shape)), z.map(z.string(), z.object(shape).strict()), ['rejected', '*', 'new Map([["a",{"a":"a","undeclaredKey":1}]])', rejected]);
+  });
+
+  test(version + ': a field that is gone from an object that keeps other keys', async () => {
+    type Pair = [older: unknown, newer: unknown];
+    const [shape, only, kept] = [{ a: z.string() }, z.object({ id: z.string() }), (object: any) => object.passthrough()];
+    const gone = (b: any, make = kept): Pair => [make(z.object({ ...shape, b: b.optional() })), make(z.object(shape))];
+    await expect(kept(z.object({ ...shape, b: z.coerce.date() })), kept(z.object(shape)), ['accepted', 'b', '{"a":"a"}'], ['changed', 'b', '{"a":"a","b":1}', /^new Date\(.*\) is now 1$/]);
+    await expect(...gone(z.coerce.date()), ['changed', 'b', '{"a":"a","b":1}']);
+    await expect(...gone(z.coerce.number()), ['changed', 'b', '{"a":"a","b":""}', /^0 is now ""$/]);
+    await expect(...gone(z.string().trim()), ['changed', 'b', '{"a":"a","b":" "}', /^"" is now " "$/]);
+    await expect(...gone(z.string().toLowerCase()), ['changed', 'b', '{"a":"a","b":"A"}', /^"a" is now "A"$/]);
+    await expect(...gone(only), ['changed', 'b', '{"a":"a","b":{"id":"a","undeclaredKey":1}}', /^undeclared keys are now kept$/]);
+    await expect(...gone(z.array(kept(z.object({ at: z.coerce.date() })))), ['changed', 'b[].at', '{"a":"a","b":[{"at":1}]}']);
+    // Without a conversion the value stays what it was. A new field is not in what the old version wrote.
+    for (const b of [z.string(), z.number().max(5), z.array(z.enum(['a', 'b'])), kept(only)]) await expect(...gone(b));
+    for (const b of [z.string(), z.coerce.date(), only]) await expect(...(gone(b).reverse() as Pair));
+    // Where the key is dropped or rejected, that is all there is to say.
+    for (const b of [z.string(), z.coerce.date(), only]) {
+      for (const [make, kind] of [[(object: any) => object, 'changed'], [(object: any) => object.strict(), 'rejected']] as const) {
+        const { findings } = await run(...gone(b, make));
+        assert.deepEqual(findings.map((one) => [one.kind, one.path]), [[kind, 'b']]);
+      }
+    }
+  });
+
+  test(version + ': fields that are gone leave enough room for what is still there', async () => {
+    const address = (most: number) => z.object(Object.fromEntries(Array.from({ length: 9 }, (_, index) => ['line' + index, z.string().max(most)])));
+    const item = (most: number) => z.object({ name: z.string().max(most), note: z.string().min(2).max(most) });
+    const all = (length: number, make: (index: number) => [string, unknown]) => Object.fromEntries(Array.from({ length }, (_, index) => make(index)));
+    const rejected = async (make: (object: any) => unknown, from: number) => {
+      const row = (less: number, more = {}) => make(z.object({ ...more, ...all(8, (index) => ['item' + index, item(from + index - less)]) }));
+      const { findings } = await run(row(0, all(12, (index) => ['address' + index, address(from + index).optional()])), row(9), { most: 700 });
+      return findings.filter(({ kind }) => kind === 'rejected').length;
+    };
+    // An object that drops these fields has nothing more to try. The limits differ, since what is known about a part is kept.
+    assert.equal(await rejected((object) => object.passthrough(), 20), await rejected((object) => object, 50));
   });
 
   test(version + ': a type that no data has', () => expect(z.object({ a: z.string() }), z.object({ a: z.symbol() }), ['rejected', 'a', '{"a":"a"}']));
@@ -506,6 +554,38 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
     await expect(from(new Date('2020-01-01')), from(new Date()), ['rejected', 'start', '{"start":"2020-01-01"}']);
   });
 
+  test(version + ': a class that extends Date', async () => {
+    const day = (length: number) => class Day extends Date {
+      override toJSON() { return this.toISOString().slice(0, length); }
+      addDays(days: number) { return new Day(+this + days * 86_400_000); }
+    };
+    const [Day, Month] = [day(10), day(7)];
+    const text = (change: (at: string) => unknown) => z.string().datetime().transform(change);
+    const short = version === 'Zod 3' ? '"2024-01-02T03:04Z"' : '"2024-01-02T03:04:05Z"';
+    const written = text((at) => new Day(at).toJSON());
+    await expect(written, text((at) => new Month(at).toJSON()), ['changed', '', short, /^"2024-01-02" is now "2024-01"$/]);
+    await expect(text((at) => new Date(at).toISOString().slice(0, 10)), written);
+    // These call a method that only the class has.
+    const later = (days: number) => text((at) => new Day(at).addDays(days).toJSON());
+    await expect(later(7), later(8), ['changed', '', short, /^"2024-01-09" is now "2024-01-10"$/]);
+    const until = (year: number) => z.coerce.date().refine((at: Date) => new Day(at).addDays(1).getUTCFullYear() < year);
+    await expect(until(2101), until(2100), ['rejected', '', '"2100-01-01"']);
+    // Its own methods are not asked when a result is written down.
+    class Local extends Date {
+      override toISOString(): string { throw new Error('This one has no time zone'); }
+      override [Symbol.toPrimitive](): never { throw new Error('This one is not a number'); }
+    }
+    const moved = (by: number) => text((at) => new Local(new Date(at).getTime() + by));
+    await expect(moved(0), text((at) => new Local(at)));
+    await expect(moved(0), moved(1000), ['changed', '', short, /^new Date\("2024-01-02T03:04:0\d\.000Z"\) is now new Date\("2024-01-02T03:04:0\d\.000Z"\)$/]);
+    // This one is a Date only by its class, and the methods of Date do not work with it.
+    const around = (by: number) => text((at) => new Proxy(new Date(new Date(at).getTime() + by), {
+      get: (date, key) => { const value = Reflect.get(date, key); return typeof value === 'function' ? value.bind(date) : value; },
+    }));
+    await expect(around(0), text((at) => new Date(at)));
+    await expect(around(0), around(1000), ['changed', '', short, /^new Date\("2024-01-02T03:04:0\d\.000Z"\) is now new Date\("2024-01-02T03:04:0\d\.000Z"\)$/]);
+  });
+
   test(version + ': objects that keep what they hold to themselves', () =>
     expect(z.string().url().transform((text: string) => new URL(text)), z.string().url().transform((text: string) => new URL(text.toLowerCase())),
       ['changed', '', '"https://example.com/A?B=C"', /^new URL\("https:\/\/example\.com\/A\?B=C"\) is now new URL\("https:\/\/example\.com\/a\?b=c"\)$/]));
@@ -536,6 +616,62 @@ for (const [version, z] of [['Zod 4', (await import('zod')).z], ['Zod 3', z3]] a
       z.object({ id: z.string().default(() => crypto.randomUUID()), at: z.date().default(() => new Date()), n: z.number().optional() }),
       ['accepted', 'n', '{}'],
     ));
+
+  test(version + ': a default that asks for the time, and that has changed', async () => {
+    const HOUR = 3_600_000;
+    const session = (time: number) => z.object({ expiresAt: z.number().default(() => Date.now() + time) });
+    await expect(session(HOUR), session(24 * HOUR), ['changed', 'expiresAt', '{}']);
+    await expect(session(HOUR), session(HOUR));
+    await expect(z.number().transform((s: number) => Date.now() + s * 1000), z.number().transform((s: number) => Date.now() + s), ['changed', '', '1']);
+    const trial = (days: number) => z.date().default(() => new Date(Date.now() + days * 24 * HOUR));
+    await expect(trial(7), trial(14), ['changed', '', 'undefined']);
+    await expect(z.object({ until: trial(7) }), z.object({ until: trial(14) }), ['changed', 'until', '{}']);
+    const at = (make: () => string) => z.object({ at: z.string().default(make) });
+    await expect(at(() => new Date().toISOString()), at(() => new Date().toISOString().slice(0, 10)), ['changed', 'at', '{}']);
+    await expect(at(() => new Date().toISOString()), at(() => 'never'), ['changed', 'at', '{}', /is now "never"$/]);
+    const { findings } = await run(z.object({ at: z.coerce.date().catch(() => new Date()) }), z.object({ at: z.coerce.date().catch(() => new Date(0)) }));
+    assert.deepEqual(findings.map(({ kind, path }) => [kind, path]), [['changed', 'at']]);
+  });
+
+  test(version + ': a random default that is always the same now, and the other way round', async () => {
+    const job = (id: unknown) => z.object({ id: z.string().default(id) });
+    await expect(job(() => crypto.randomUUID()), job('none'), ['changed', 'id', '{}', /^".{36}" is now "none"$/]);
+    await expect(job('none'), job(() => crypto.randomUUID()), ['changed', 'id', '{}', /^"none" is now ".{36}"$/]);
+  });
+
+  test(version + ': the same random default after another one that is new', async () => {
+    const more = { token: z.string().default(() => crypto.randomUUID()) };
+    const makes: (() => unknown)[] = [
+      () => crypto.randomUUID(),
+      () => Date.now() + '-' + Math.random(),
+      // These only have a few values, so the same one can come twice in a row.
+      () => 'abc'[Math.floor(Math.random() * 3)],
+      () => String(Math.floor(Math.random() * 10)),
+    ];
+    for (const make of makes) {
+      const post = (more: object) => z.object({ ...more, id: z.string().default(make) });
+      const { findings } = await run(post({}), post(more));
+      assert.deepEqual(findings.filter(({ path }) => path === 'id'), [], String(make));
+    }
+  });
+
+  test(version + ': a record with a random key', async () => {
+    const token = { token: z.string().default(() => crypto.randomUUID()) };
+    const post = (make: () => object, more = {}) => z.object({ ...more, m: z.record(z.string(), z.number()).default(make), n: z.number().default(1) });
+    const random = () => ({ [crypto.randomUUID()]: 1 });
+    const about = async (older: unknown, newer: unknown) => (await run(older, newer)).findings.map(({ path, reason }) => path.replace(/[\w-]{36}/, 'ID') + ' ' + reason).filter((text) => text.startsWith('m'));
+    assert.deepEqual(await about(post(random), post(random, token)), []);
+    assert.equal((await about(post(random), post(() => ({})))).length, 1);
+    assert.equal((await about(post(() => ({})), post(random))).length, 1);
+    // Something else that comes and goes in the same place is no reason to drop this one.
+    const coin = (more: object) => () => ({ ...(Math.random() < 0.5 && { a: 1 }), ...more });
+    assert.deepEqual(await about(post(coin({ b: 1 })), post(coin({}))), ['m.b was 1, is now missing']);
+    // Neither is it if this one comes and goes as well, as long as its name stays the same.
+    const two = () => { const more = coin({})(); return { ...more, ...(Math.random() < 0.5 && { b: 1 }) }; };
+    assert.deepEqual(await about(post(coin({})), post(two)), ['m.b was missing, is now 1']);
+    assert.deepEqual(await about(post(two), post(coin({}))), ['m.b was 1, is now missing']);
+    assert.deepEqual(await about(post(two), post(two)), []);
+  });
 
   test(version + ': a function that sees the whole object', async () => {
     const whole = (change: (value: any) => unknown) => z.object({ name: z.string(), role: z.enum(['user', 'admin']), n: z.number() }).transform(change);
@@ -891,6 +1027,33 @@ test('a default that depends on chance, with a rule that is slow the second time
   assert.deepEqual([findings.map(({ path, short }) => path + ' ' + short), stopped], [[], true]);
 });
 
+test('a slow function that draws a random number does not hold up the other findings', async () => {
+  let calls = 0;
+  const slow = z.string().transform((text) => {
+    calls++;
+    const salt = crypto.randomUUID();
+    for (const until = performance.now() + 100; performance.now() < until; );
+    return salt + text;
+  });
+  const post = (count: number) => z.object({ password: slow, ...Object.fromEntries(Array.from({ length: 4 }, (_, index) => ['n' + index, z.number().default(count + index)])) });
+  const { findings } = await run(post(10), post(50), { time: 1, recorded: [{ password: '' }] });
+  assert.equal(findings.length, 4);
+  // With each finding tried with all the random numbers there would be 83 calls. There is time for ten of these 28.
+  assert.ok(calls < 75, String(calls));
+});
+
+test('a random number with few values, after a slow function has used up the time', async () => {
+  const slow = z.string().transform((text) => {
+    for (const until = performance.now() + 100; performance.now() < until; );
+    return text + Math.random();
+  });
+  const digit = z.string().default(() => String(Math.floor(Math.random() * 10)));
+  // The old version has another digit for the second seed, and the new one has the same.
+  const post = (count: number, more: object) => z.object({ a: z.number().default(count), b: z.number().default(count), ...more, digit, slow });
+  const { findings } = await run(post(1, { token: z.string().default(() => String(Math.random())) }), post(2, {}), { time: 1, recorded: [{ slow: '' }] });
+  assert.deepEqual(findings.map(({ path }) => path).toSorted(), ['a', 'b', 'token']);
+});
+
 test('one rule is one finding, whatever its message quotes', async () => {
   const id = z.string().superRefine((id, context) => {
     if (!/^[a-z]+$/.test(id)) context.addIssue({ code: 'custom', message: 'The id ' + id + ' can only have letters' });
@@ -938,4 +1101,20 @@ test('the clock and the random numbers repeat', () => {
   assert.deepEqual(draw(), one);
   restart(8);
   assert.notDeepEqual(draw(), one);
+});
+
+test('the clock also stands still for a class that extends Date', () => {
+  class Day extends Date {}
+  class Deadline extends Date { constructor() { super(); } }
+  restart(7);
+  const now = Date.now();
+  assert.deepEqual([new Day(), new Deadline()].map((date) => [date.getTime(), date.constructor.name]), [[now, 'Day'], [now, 'Deadline']]);
+  assert.ok(new Day() instanceof Day);
+  assert.equal(new Day(5).getTime(), 5);
+});
+
+test('Zod 4: a limit of a class that extends Date and counts in seconds', async () => {
+  class Seconds extends Date { override getTime() { return Math.floor(super.getTime() / 1000); } }
+  const from = (date: string) => z.date().min(new Seconds(date));
+  await expect(from('2024-02-02'), from('2024-03-02'), ['rejected', '', 'new Date("2024-02-02T00:00:00.000Z")']);
 });
